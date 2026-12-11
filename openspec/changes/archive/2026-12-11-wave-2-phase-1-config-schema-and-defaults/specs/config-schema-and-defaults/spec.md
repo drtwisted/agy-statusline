@@ -1,0 +1,46 @@
+# Spec Delta
+
+## Purpose
+
+Defines the versioned `schemaVersion: 1` configuration data model, canonical v1 widget type identifiers, color/padding/formatting/hiding value encodings, lossless v2 extension preservation, and zero-config default layout for `agy-statusline`.
+
+## ADDED Requirements
+
+### Requirement: Versioned root configuration structure and JSON naming
+The configuration schema SHALL serialize and deserialize a root configuration object with `"schemaVersion": 1`, `"lines"` (ordered list of line objects), `"title"` (plain-text window title strip configuration), and `"globals"` (global visual and formatting overrides), using `snake_case` keys for all nested fields and `"type"` for widget type identifiers.
+
+#### Scenario: Round-tripping a complete v1 configuration
+- **WHEN** a `Config` containing multiple lines, styled widgets, hide conditions, global overrides, and a title strip is serialized to JSON and deserialized back
+- **THEN** the root JSON key is `"schemaVersion": 1`, nested keys use `snake_case`, and the deserialized `Config` equals the original
+
+### Requirement: Canonical v1 widget type identifiers with forward-compatible unknown types
+The configuration module SHALL expose canonical `snake_case` string constants for all v1 built-in widget types while allowing arbitrary unknown widget type strings (such as future v2 widgets) to deserialize and serialize without error.
+
+#### Scenario: Deserializing an unknown future widget type
+- **WHEN** a configuration JSON contains a widget with `"type": "custom_command"` and widget-specific `"options"`
+- **THEN** deserialization succeeds and preserves both the widget type string and its `"options"` map verbatim
+
+### Requirement: Color, padding, merge, number-format, and hide-rule value encodings
+The schema SHALL support Basic 16 named colors, 256-color palette indices (`0..=255` or `"ansi256:<n>"`), and `#RRGGBB` truecolor hex strings; uniform integer or `{ "left", "right" }` padding specifications; merge modes (`off`, `merge`, `merge_no_padding`); number formatting modes (`precise`, `compact`, `whole` with optional decimal places); and conditional hide rules (`zero`, `no_vcs`, `no_data`, `empty`, `default_value`, `idle`, `merge_target_hidden`).
+
+#### Scenario: Parsing valid color encodings and rejecting malformed colors
+- **WHEN** a widget specifies `"fg": "bright_cyan"`, `"bg": "#1e1e2e"`, or `"fg": 196` (or `"ansi256:196"`)
+- **THEN** each color deserializes to its corresponding Basic 16, Truecolor RGB, or Ansi256 representation, whereas an invalid hex string like `"#zzzzzz"` or unknown color name returns a deserialization error
+
+#### Scenario: Parsing uniform and asymmetric padding specifications
+- **WHEN** `globals.default_padding` is specified as `1` or as `{ "left": 2, "right": 0 }`
+- **THEN** both forms deserialize cleanly into equivalent left/right padding values
+
+### Requirement: Lossless preservation of unknown forward-compatible fields
+Every extensible configuration object (root config, line config, title config, global config, and widget instance) SHALL capture unrecognized JSON keys in a deterministic key-ordered `extra` map so future v2 fields (such as `gradient`, `powerline`, or `custom_commands`) survive load-and-save round-trips without data loss.
+
+#### Scenario: Preserving v2 extension fields across round-trip serialization
+- **WHEN** a configuration JSON includes unknown keys at the root (`"powerline"`), line (`"gradient"`), title (`"custom_flag"`), globals (`"v2_theme"`), and widget (`"gradient_stops"`) levels
+- **THEN** loading and re-serializing the configuration retains every unknown key and value at its exact nesting level
+
+### Requirement: Zero-config default configuration layout
+`Config::default()` SHALL return a valid `schemaVersion: 1` balanced single-line status bar configuration and paired plain-text window title strip using only canonical v1 widget identifiers and ASCII/standard-Unicode-safe separators with no Nerd Font glyphs required.
+
+#### Scenario: Constructing and serializing zero-config defaults
+- **WHEN** `Config::default()` is created without reading any file from disk
+- **THEN** it sets `schema_version` to `1`, defines a non-empty default line with canonical v1 widgets and a flex spacer, defines a non-empty default `title` widget strip, and round-trips cleanly through JSON serialization
