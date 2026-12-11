@@ -6,7 +6,7 @@
 
 ## 2. Round Investigations and Phase Decomposition
 
-- [ ] 2.1 Complete investigation (`specs/`, `design.md`, `tasks.md`) for `round-1-runtime-packaging-harness` (resolving stack selection, cold-start budget, packaging, and payload replay harness) and scaffold its atomic `round-1-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate round-1-runtime-packaging-harness` and `openspec list --json`
+- [x] 2.1 Complete investigation (`specs/`, `design.md`, `tasks.md`) for `round-1-runtime-packaging-harness` (resolving stack selection, cold-start budget, packaging, and payload replay harness) and scaffold its atomic `round-1-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate round-1-runtime-packaging-harness` and `openspec list --json`
 - [ ] 2.2 Complete investigation for `round-2-configuration-system` (schema, migrations, safe recovery `F8`, presets `F4`, import/export `F6`, v2 schema slots) and scaffold its `round-2-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate round-2-configuration-system`
 - [ ] 2.3 Complete investigation for `round-3-data-ingestion-and-cache` (`stdin` adapter, `B1` line-1 peek, Git `C1`–`C3`, `D5` memory, disk TTL cache, v2 collector hooks) and scaffold its `round-3-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate round-3-data-ingestion-and-cache`
 - [ ] 2.4 Complete investigation for `round-4-host-integration-bridge` (atomic `statusLine` + `title` management in `~/.gemini/antigravity-cli/settings.json`) and scaffold its `round-4-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate round-4-host-integration-bridge`
