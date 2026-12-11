@@ -44,3 +44,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --all-targets
+      - name: Run cold-start benchmark diagnostics
+        if: runner.os != 'Windows'
+        env:
+          MAX_P95_MS: "100"
+        run: ./scripts/bench-cold-start.sh
