@@ -1,0 +1,1169 @@
+//! Versioned configuration data model, canonical widget IDs, and zero-config defaults.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
+
+use serde::de::{self, MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+
+/// Current configuration schema version supported by this binary.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+const fn default_schema_version() -> u32 {
+    CURRENT_SCHEMA_VERSION
+}
+
+/// Canonical `snake_case` widget type identifiers shared across presets and built-in widgets.
+pub mod widget_ids {
+    /// Current Antigravity agent execution state indicator.
+    pub const AGENT_STATE: &str = "agent_state";
+    /// Pending tool confirmation prompt indicator.
+    pub const TOOL_CONFIRMATION: &str = "tool_confirmation";
+    /// Active LLM model name.
+    pub const MODEL: &str = "model";
+    /// Context window usage percentage/tokens summary.
+    pub const CONTEXT_WINDOW: &str = "context_window";
+    /// Visual progress bar for context window occupancy.
+    pub const CONTEXT_BAR: &str = "context_bar";
+    /// Input/output/cached token counters.
+    pub const TOKENS: &str = "tokens";
+    /// Usage quota remaining / consumption indicator.
+    pub const QUOTA: &str = "quota";
+    /// Estimated session cost.
+    pub const COST: &str = "cost";
+    /// Active turn/tool activity indicator.
+    pub const ACTIVITY: &str = "activity";
+    /// Active CLI/agent modes indicator.
+    pub const MODES: &str = "modes";
+    /// Session metadata summary (ID, title, or workspace label).
+    pub const SESSION_INFO: &str = "session_info";
+    /// Current working directory path.
+    pub const CWD: &str = "cwd";
+    /// Current terminal width in columns.
+    pub const TERMINAL_WIDTH: &str = "terminal_width";
+    /// Elapsed session duration or wall-clock time.
+    pub const SESSION_CLOCK: &str = "session_clock";
+    /// Git branch and working-tree dirty/ahead/behind status.
+    pub const GIT_STATUS: &str = "git_status";
+    /// Git worktree name or indicator.
+    pub const GIT_WORKTREE: &str = "git_worktree";
+    /// Git remote tracking summary.
+    pub const GIT_REMOTE: &str = "git_remote";
+    /// User-supplied static text segment.
+    pub const CUSTOM_TEXT: &str = "custom_text";
+    /// Explicit separator between adjacent widgets.
+    pub const SEPARATOR: &str = "separator";
+    /// Flexible expanding spacer that pushes subsequent widgets rightward.
+    pub const FLEX_SPACER: &str = "flex_spacer";
+    /// Clickable OSC-8 hyperlink widget.
+    pub const LINK: &str = "link";
+    /// Process or system memory usage indicator.
+    pub const MEMORY: &str = "memory";
+
+    /// Complete list of all canonical v1 widget type identifiers.
+    pub const ALL: &[&str] = &[
+        AGENT_STATE,
+        TOOL_CONFIRMATION,
+        MODEL,
+        CONTEXT_WINDOW,
+        CONTEXT_BAR,
+        TOKENS,
+        QUOTA,
+        COST,
+        ACTIVITY,
+        MODES,
+        SESSION_INFO,
+        CWD,
+        TERMINAL_WIDTH,
+        SESSION_CLOCK,
+        GIT_STATUS,
+        GIT_WORKTREE,
+        GIT_REMOTE,
+        CUSTOM_TEXT,
+        SEPARATOR,
+        FLEX_SPACER,
+        LINK,
+        MEMORY,
+    ];
+
+    /// Returns `true` if `widget_type` matches one of the canonical v1 widget IDs.
+    #[must_use]
+    pub fn is_canonical(widget_type: &str) -> bool {
+        ALL.contains(&widget_type)
+    }
+}
+
+/// Standard 16 ANSI terminal palette colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BasicColor {
+    /// Standard ANSI black (color 0).
+    Black,
+    /// Standard ANSI red (color 1).
+    Red,
+    /// Standard ANSI green (color 2).
+    Green,
+    /// Standard ANSI yellow (color 3).
+    Yellow,
+    /// Standard ANSI blue (color 4).
+    Blue,
+    /// Standard ANSI magenta (color 5).
+    Magenta,
+    /// Standard ANSI cyan (color 6).
+    Cyan,
+    /// Standard ANSI white (color 7).
+    White,
+    /// Bright ANSI black / dark gray (color 8).
+    BrightBlack,
+    /// Bright ANSI red (color 9).
+    BrightRed,
+    /// Bright ANSI green (color 10).
+    BrightGreen,
+    /// Bright ANSI yellow (color 11).
+    BrightYellow,
+    /// Bright ANSI blue (color 12).
+    BrightBlue,
+    /// Bright ANSI magenta (color 13).
+    BrightMagenta,
+    /// Bright ANSI cyan (color 14).
+    BrightCyan,
+    /// Bright ANSI white (color 15).
+    BrightWhite,
+}
+
+impl BasicColor {
+    const ALL_NAMES: &[(Self, &str)] = &[
+        (Self::Black, "black"),
+        (Self::Red, "red"),
+        (Self::Green, "green"),
+        (Self::Yellow, "yellow"),
+        (Self::Blue, "blue"),
+        (Self::Magenta, "magenta"),
+        (Self::Cyan, "cyan"),
+        (Self::White, "white"),
+        (Self::BrightBlack, "bright_black"),
+        (Self::BrightRed, "bright_red"),
+        (Self::BrightGreen, "bright_green"),
+        (Self::BrightYellow, "bright_yellow"),
+        (Self::BrightBlue, "bright_blue"),
+        (Self::BrightMagenta, "bright_magenta"),
+        (Self::BrightCyan, "bright_cyan"),
+        (Self::BrightWhite, "bright_white"),
+    ];
+
+    /// Returns the canonical lowercase `snake_case` name of this color.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Black => "black",
+            Self::Red => "red",
+            Self::Green => "green",
+            Self::Yellow => "yellow",
+            Self::Blue => "blue",
+            Self::Magenta => "magenta",
+            Self::Cyan => "cyan",
+            Self::White => "white",
+            Self::BrightBlack => "bright_black",
+            Self::BrightRed => "bright_red",
+            Self::BrightGreen => "bright_green",
+            Self::BrightYellow => "bright_yellow",
+            Self::BrightBlue => "bright_blue",
+            Self::BrightMagenta => "bright_magenta",
+            Self::BrightCyan => "bright_cyan",
+            Self::BrightWhite => "bright_white",
+        }
+    }
+}
+
+impl fmt::Display for BasicColor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Error returned when parsing a [`BasicColor`] from a string fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseBasicColorError {
+    input: String,
+}
+
+impl fmt::Display for ParseBasicColorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown basic color name {:?}", self.input)
+    }
+}
+
+impl std::error::Error for ParseBasicColorError {}
+
+impl FromStr for BasicColor {
+    type Err = ParseBasicColorError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        for &(color, name) in Self::ALL_NAMES {
+            if s.eq_ignore_ascii_case(name) {
+                return Ok(color);
+            }
+        }
+        Err(ParseBasicColorError {
+            input: s.to_owned(),
+        })
+    }
+}
+
+impl Serialize for BasicColor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for BasicColor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.parse::<Self>().map_err(de::Error::custom)
+    }
+}
+
+/// Terminal color specification supporting Basic 16, 256-color palette, and 24-bit RGB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorSpec {
+    /// Standard 16-color ANSI palette entry.
+    Basic(BasicColor),
+    /// 8-bit xterm 256-color palette index (`0..=255`).
+    Ansi256(u8),
+    /// 24-bit truecolor RGB value.
+    Rgb {
+        /// Red channel (`0..=255`).
+        r: u8,
+        /// Green channel (`0..=255`).
+        g: u8,
+        /// Blue channel (`0..=255`).
+        b: u8,
+    },
+}
+
+impl From<BasicColor> for ColorSpec {
+    fn from(color: BasicColor) -> Self {
+        Self::Basic(color)
+    }
+}
+
+impl Serialize for ColorSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Basic(color) => serializer.serialize_str(color.as_str()),
+            Self::Ansi256(index) => serializer.serialize_u8(index),
+            Self::Rgb { r, g, b } => serializer.serialize_str(&format!("#{r:02x}{g:02x}{b:02x}")),
+        }
+    }
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = input.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        Some(&input[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+impl<'de> Deserialize<'de> for ColorSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ColorSpecVisitor;
+
+        impl Visitor<'_> for ColorSpecVisitor {
+            type Value = ColorSpec;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a basic color name, an ANSI 256 index (0..=255 or \"ansi256:<n>\"), or a \"#RRGGBB\" hex string",
+                )
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                let index = u8::try_from(value)
+                    .map_err(|_| E::invalid_value(de::Unexpected::Unsigned(value), &"0..=255"))?;
+                Ok(ColorSpec::Ansi256(index))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                let index = u8::try_from(value)
+                    .map_err(|_| E::invalid_value(de::Unexpected::Signed(value), &"0..=255"))?;
+                Ok(ColorSpec::Ansi256(index))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if let Some(hex) = value.strip_prefix('#') {
+                    let (r, g, b) = parse_hex_rgb(hex).ok_or_else(|| {
+                        E::invalid_value(de::Unexpected::Str(value), &"a 6-digit #RRGGBB hex color")
+                    })?;
+                    return Ok(ColorSpec::Rgb { r, g, b });
+                }
+
+                if let Some(rest) = strip_ascii_prefix_ignore_case(value, "ansi256:") {
+                    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(E::invalid_value(
+                            de::Unexpected::Str(value),
+                            &"\"ansi256:<0..=255>\"",
+                        ));
+                    }
+                    let index = rest.parse::<u8>().map_err(|_| {
+                        E::invalid_value(de::Unexpected::Str(value), &"\"ansi256:<0..=255>\"")
+                    })?;
+                    return Ok(ColorSpec::Ansi256(index));
+                }
+
+                value
+                    .parse::<BasicColor>()
+                    .map(ColorSpec::Basic)
+                    .map_err(|_| {
+                        E::invalid_value(
+                            de::Unexpected::Str(value),
+                            &"a Basic 16 color name, \"ansi256:<n>\", or \"#RRGGBB\"",
+                        )
+                    })
+            }
+        }
+
+        deserializer.deserialize_any(ColorSpecVisitor)
+    }
+}
+
+/// Color capability ceiling applied when rendering status lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorLevel {
+    /// Detect terminal color support automatically from environment/TTY.
+    #[default]
+    Auto,
+    /// Disable all ANSI color sequences.
+    None,
+    /// Restrict output to the standard 16 ANSI colors.
+    Basic16,
+    /// Restrict output to the 256-color palette.
+    Ansi256,
+    /// Emit 24-bit truecolor sequences.
+    Truecolor,
+}
+
+/// Controls how a widget merges visually with its adjacent neighbor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMode {
+    /// Render independently with standard separators and padding.
+    #[default]
+    Off,
+    /// Merge with the adjacent widget while keeping padding.
+    Merge,
+    /// Merge with the adjacent widget without padding between them.
+    MergeNoPadding,
+}
+
+/// Horizontal cell padding applied around rendered widgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PaddingSpec {
+    /// Leading space count in terminal cells.
+    pub left: u8,
+    /// Trailing space count in terminal cells.
+    pub right: u8,
+}
+
+impl PaddingSpec {
+    /// Creates an explicit left/right padding specification.
+    #[must_use]
+    pub const fn new(left: u8, right: u8) -> Self {
+        Self { left, right }
+    }
+
+    /// Creates a symmetric padding specification (`left == right`).
+    #[must_use]
+    pub const fn uniform(padding: u8) -> Self {
+        Self {
+            left: padding,
+            right: padding,
+        }
+    }
+}
+
+impl Default for PaddingSpec {
+    fn default() -> Self {
+        Self::uniform(1)
+    }
+}
+
+impl Serialize for PaddingSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.left == self.right {
+            serializer.serialize_u8(self.left)
+        } else {
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry("left", &self.left)?;
+            map.serialize_entry("right", &self.right)?;
+            map.end()
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PaddingSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PaddingMap {
+            left: u8,
+            right: u8,
+        }
+
+        struct PaddingSpecVisitor;
+
+        impl<'de> Visitor<'de> for PaddingSpecVisitor {
+            type Value = PaddingSpec;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a non-negative integer (0..=255) or {\"left\": n, \"right\": m}")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                let padding = u8::try_from(value)
+                    .map_err(|_| E::invalid_value(de::Unexpected::Unsigned(value), &"0..=255"))?;
+                Ok(PaddingSpec::uniform(padding))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                let padding = u8::try_from(value)
+                    .map_err(|_| E::invalid_value(de::Unexpected::Signed(value), &"0..=255"))?;
+                Ok(PaddingSpec::uniform(padding))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                let parsed = PaddingMap::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(PaddingSpec::new(parsed.left, parsed.right))
+            }
+        }
+
+        deserializer.deserialize_any(PaddingSpecVisitor)
+    }
+}
+
+/// Numeric formatting style for token counts, costs, and metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NumberFormatMode {
+    /// Full unrounded precision.
+    Precise,
+    /// Abbreviated SI/compact suffixes (e.g., `12.4k`).
+    #[default]
+    Compact,
+    /// Rounded whole numbers without fractional digits.
+    Whole,
+}
+
+/// Number formatting preference applied globally or per widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NumberFormatConfig {
+    /// Formatting mode (`precise`, `compact`, or `whole`).
+    pub mode: NumberFormatMode,
+    /// Optional explicit decimal precision override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
+}
+
+/// Conditional rule controlling when a widget suppresses itself from output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HideCondition {
+    /// Hide when the numeric metric equals zero.
+    Zero,
+    /// Hide when not inside a version-controlled repository.
+    NoVcs,
+    /// Hide when the backing metric/source is unavailable.
+    NoData,
+    /// Hide when the rendered string value is empty.
+    Empty,
+    /// Hide when the value matches its nominal/default state.
+    DefaultValue,
+    /// Hide while the agent is idle.
+    Idle,
+    /// Hide when the widget's merge target itself is hidden.
+    MergeTargetHidden,
+}
+
+/// Root versioned configuration document (`schemaVersion: 1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Configuration schema version (`1` for v1).
+    #[serde(rename = "schemaVersion", default = "default_schema_version")]
+    pub schema_version: u32,
+    /// Ordered status bar line definitions.
+    pub lines: Vec<LineConfig>,
+    /// Plain-text terminal window title configuration (`--title`).
+    pub title: TitleConfig,
+    /// Global styling, padding, and formatting overrides.
+    pub globals: GlobalConfig,
+    /// Forward-compatible container for unrecognized v2+ root fields.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            lines: vec![LineConfig {
+                widgets: vec![
+                    WidgetInstance::new(widget_ids::AGENT_STATE),
+                    WidgetInstance::new(widget_ids::TOOL_CONFIRMATION)
+                        .with_hide_when(vec![HideCondition::DefaultValue]),
+                    WidgetInstance::new(widget_ids::CWD),
+                    WidgetInstance::new(widget_ids::GIT_STATUS)
+                        .with_hide_when(vec![HideCondition::NoVcs]),
+                    WidgetInstance::new(widget_ids::FLEX_SPACER),
+                    WidgetInstance::new(widget_ids::MODEL),
+                    WidgetInstance::new(widget_ids::CONTEXT_WINDOW),
+                    WidgetInstance::new(widget_ids::COST).with_hide_when(vec![HideCondition::Zero]),
+                ],
+                extra: BTreeMap::new(),
+            }],
+            title: TitleConfig::default(),
+            globals: GlobalConfig::default(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Single status bar line containing ordered widgets and forward-compatible metadata.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LineConfig {
+    /// Ordered widgets rendered on this line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<WidgetInstance>,
+    /// Forward-compatible container for unrecognized v2+ line fields (e.g., `gradient`, `powerline`).
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Plain-text window title strip configuration (`--title`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TitleConfig {
+    /// Ordered widgets concatenated into the window title.
+    pub widgets: Vec<WidgetInstance>,
+    /// Plain-text separator placed between non-empty title widgets.
+    pub separator: Option<String>,
+    /// Maximum character/column length before title truncation.
+    pub max_length: Option<usize>,
+    /// Forward-compatible container for unrecognized v2+ title fields.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for TitleConfig {
+    fn default() -> Self {
+        Self {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                WidgetInstance::new(widget_ids::CWD),
+                WidgetInstance::new(widget_ids::MODEL),
+            ],
+            separator: Some(" - ".to_owned()),
+            max_length: Some(80),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Global visual and formatting defaults applied across status bar lines.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalConfig {
+    /// Default horizontal cell padding applied to widgets.
+    pub default_padding: PaddingSpec,
+    /// Default separator inserted between adjacent widgets.
+    pub default_separator: Option<String>,
+    /// Propagate foreground/background styling from adjacent widgets when enabled.
+    pub inherit_colors: bool,
+    /// Render all widgets in bold unless overridden.
+    pub global_bold: bool,
+    /// Strip decorative labels/icons for a minimalist layout.
+    pub minimalist: bool,
+    /// Optional global foreground color override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<ColorSpec>,
+    /// Optional global background color override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<ColorSpec>,
+    /// Maximum ANSI color depth emitted during rendering.
+    pub color_level: ColorLevel,
+    /// Default numeric formatting applied when a widget does not override it.
+    pub number_format: NumberFormatConfig,
+    /// Forward-compatible container for unrecognized v2+ global fields.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for GlobalConfig {
+    fn default() -> Self {
+        Self {
+            default_padding: PaddingSpec::uniform(1),
+            default_separator: Some(" | ".to_owned()),
+            inherit_colors: false,
+            global_bold: false,
+            minimalist: false,
+            fg: None,
+            bg: None,
+            color_level: ColorLevel::Auto,
+            number_format: NumberFormatConfig::default(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Configured instance of a widget within a status bar line or title strip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WidgetInstance {
+    /// Optional stable instance identifier for presets, TUI selection, or merge targeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Canonical or future extension widget type identifier (JSON key `"type"`).
+    #[serde(rename = "type")]
+    pub widget_type: String,
+    /// Optional foreground color override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg: Option<ColorSpec>,
+    /// Optional background color override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<ColorSpec>,
+    /// Optional bold text toggle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    /// Optional dim text toggle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dim: Option<bool>,
+    /// Dim surrounding parentheses/brackets when supported by the widget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dim_parens: Option<bool>,
+    /// Render the widget's raw value without decorative prefixes/labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<bool>,
+    /// Visual merge behavior with the adjacent widget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<MergeMode>,
+    /// Per-widget numeric formatting override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_format: Option<NumberFormatConfig>,
+    /// Conditions under which this widget hides itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hide_when: Vec<HideCondition>,
+    /// Width-truncation priority (lower values survive narrow terminals longer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+    /// Free-form widget-specific options interpreted by Wave 5 widgets or future versions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, Value>,
+    /// Forward-compatible container for unrecognized v2+ widget fields.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl WidgetInstance {
+    /// Creates a new [`WidgetInstance`] with the given widget type and default optional settings.
+    #[must_use]
+    pub fn new(widget_type: impl Into<String>) -> Self {
+        Self {
+            id: None,
+            widget_type: widget_type.into(),
+            fg: None,
+            bg: None,
+            bold: None,
+            dim: None,
+            dim_parens: None,
+            raw: None,
+            merge: None,
+            number_format: None,
+            hide_when: Vec::new(),
+            priority: None,
+            options: BTreeMap::new(),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    /// Attaches conditional hide rules to this widget instance.
+    #[must_use]
+    pub fn with_hide_when(mut self, hide_when: Vec<HideCondition>) -> Self {
+        self.hide_when = hide_when;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn basic_color_case_insensitive_deserialize_and_canonical_serialize() {
+        let cases = [
+            ("\"black\"", BasicColor::Black, "\"black\""),
+            ("\"BRIGHT_CYAN\"", BasicColor::BrightCyan, "\"bright_cyan\""),
+            (
+                "\"Bright_Magenta\"",
+                BasicColor::BrightMagenta,
+                "\"bright_magenta\"",
+            ),
+            ("\"white\"", BasicColor::White, "\"white\""),
+        ];
+
+        for (raw, expected, serialized) in cases {
+            let parsed: ColorSpec = serde_json::from_str(raw).expect("valid basic color");
+            assert_eq!(parsed, ColorSpec::Basic(expected));
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), serialized);
+
+            let standalone: BasicColor = serde_json::from_str(raw).expect("standalone basic color");
+            assert_eq!(standalone, expected);
+            assert_eq!(serde_json::to_string(&standalone).unwrap(), serialized);
+        }
+    }
+
+    #[test]
+    fn color_spec_ansi256_and_rgb_codecs_round_trip() {
+        assert_eq!(
+            serde_json::from_str::<ColorSpec>("0").unwrap(),
+            ColorSpec::Ansi256(0)
+        );
+        assert_eq!(
+            serde_json::from_str::<ColorSpec>("196").unwrap(),
+            ColorSpec::Ansi256(196)
+        );
+        assert_eq!(
+            serde_json::from_str::<ColorSpec>("255").unwrap(),
+            ColorSpec::Ansi256(255)
+        );
+        assert_eq!(
+            serde_json::from_str::<ColorSpec>("\"ansi256:196\"").unwrap(),
+            ColorSpec::Ansi256(196)
+        );
+        assert_eq!(
+            serde_json::from_str::<ColorSpec>("\"ANSI256:42\"").unwrap(),
+            ColorSpec::Ansi256(42)
+        );
+        assert_eq!(
+            serde_json::to_string(&ColorSpec::Ansi256(196)).unwrap(),
+            "196"
+        );
+
+        let rgb: ColorSpec = serde_json::from_str("\"#1E1e2E\"").unwrap();
+        assert_eq!(
+            rgb,
+            ColorSpec::Rgb {
+                r: 0x1e,
+                g: 0x1e,
+                b: 0x2e,
+            }
+        );
+        assert_eq!(serde_json::to_string(&rgb).unwrap(), "\"#1e1e2e\"");
+    }
+
+    #[test]
+    fn color_spec_rejects_malformed_encodings() {
+        let invalid = [
+            "\"#zzzzzz\"",
+            "\"#fff\"",
+            "\"#1234567\"",
+            "\"#+12345\"",
+            "\"unknown_color\"",
+            "\"ansi256:\"",
+            "\"ansi256:256\"",
+            "\"ansi256:-1\"",
+            "\"ansi256:+5\"",
+            "-1",
+            "256",
+            "1.5",
+            "true",
+        ];
+
+        for raw in invalid {
+            let result = serde_json::from_str::<ColorSpec>(raw);
+            assert!(result.is_err(), "expected error for color {raw}");
+        }
+    }
+
+    #[test]
+    fn padding_spec_uniform_and_asymmetric_codecs() {
+        let uniform: PaddingSpec = serde_json::from_str("1").unwrap();
+        assert_eq!(uniform, PaddingSpec::uniform(1));
+        assert_eq!(serde_json::to_string(&uniform).unwrap(), "1");
+
+        let symmetric_obj: PaddingSpec = serde_json::from_str(r#"{"left":2,"right":2}"#).unwrap();
+        assert_eq!(symmetric_obj, PaddingSpec::uniform(2));
+        assert_eq!(serde_json::to_string(&symmetric_obj).unwrap(), "2");
+
+        let asymmetric: PaddingSpec = serde_json::from_str(r#"{"left":2,"right":0}"#).unwrap();
+        assert_eq!(asymmetric, PaddingSpec::new(2, 0));
+        assert_eq!(
+            serde_json::to_string(&asymmetric).unwrap(),
+            r#"{"left":2,"right":0}"#
+        );
+
+        let invalid = [
+            "-1",
+            "256",
+            "\"1\"",
+            r#"{"left":1}"#,
+            r#"{"left":1,"right":2,"top":3}"#,
+            r#"{"left":300,"right":0}"#,
+        ];
+        for raw in invalid {
+            assert!(
+                serde_json::from_str::<PaddingSpec>(raw).is_err(),
+                "expected error for padding {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn enums_serialize_in_expected_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&ColorLevel::Auto).unwrap(),
+            "\"auto\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ColorLevel::None).unwrap(),
+            "\"none\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ColorLevel::Basic16).unwrap(),
+            "\"basic16\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ColorLevel::Ansi256).unwrap(),
+            "\"ansi256\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ColorLevel::Truecolor).unwrap(),
+            "\"truecolor\""
+        );
+
+        assert_eq!(serde_json::to_string(&MergeMode::Off).unwrap(), "\"off\"");
+        assert_eq!(
+            serde_json::to_string(&MergeMode::Merge).unwrap(),
+            "\"merge\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MergeMode::MergeNoPadding).unwrap(),
+            "\"merge_no_padding\""
+        );
+
+        let conditions = [
+            (HideCondition::Zero, "\"zero\""),
+            (HideCondition::NoVcs, "\"no_vcs\""),
+            (HideCondition::NoData, "\"no_data\""),
+            (HideCondition::Empty, "\"empty\""),
+            (HideCondition::DefaultValue, "\"default_value\""),
+            (HideCondition::Idle, "\"idle\""),
+            (HideCondition::MergeTargetHidden, "\"merge_target_hidden\""),
+        ];
+        for (cond, json_str) in conditions {
+            assert_eq!(serde_json::to_string(&cond).unwrap(), json_str);
+            assert_eq!(
+                serde_json::from_str::<HideCondition>(json_str).unwrap(),
+                cond
+            );
+        }
+
+        let default_nf: NumberFormatConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            default_nf,
+            NumberFormatConfig {
+                mode: NumberFormatMode::Compact,
+                decimals: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&default_nf).unwrap(),
+            r#"{"mode":"compact"}"#
+        );
+
+        let precise_nf = NumberFormatConfig {
+            mode: NumberFormatMode::Precise,
+            decimals: Some(3),
+        };
+        assert_eq!(
+            serde_json::to_string(&precise_nf).unwrap(),
+            r#"{"mode":"precise","decimals":3}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<NumberFormatConfig>(r#"{"mode":"whole","decimals":0}"#).unwrap(),
+            NumberFormatConfig {
+                mode: NumberFormatMode::Whole,
+                decimals: Some(0),
+            }
+        );
+    }
+
+    #[test]
+    fn full_v1_config_round_trip_and_json_naming() {
+        let mut custom_options = BTreeMap::new();
+        custom_options.insert("show_dirty".to_owned(), json!(true));
+        custom_options.insert("branch_max_len".to_owned(), json!(24));
+
+        let config = Config {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            lines: vec![
+                LineConfig {
+                    widgets: vec![
+                        WidgetInstance {
+                            id: Some("w-agent".to_owned()),
+                            widget_type: widget_ids::AGENT_STATE.to_owned(),
+                            fg: Some(ColorSpec::Basic(BasicColor::BrightCyan)),
+                            bg: Some(ColorSpec::Rgb {
+                                r: 0x1e,
+                                g: 0x1e,
+                                b: 0x2e,
+                            }),
+                            bold: Some(true),
+                            dim: Some(false),
+                            dim_parens: Some(true),
+                            raw: Some(false),
+                            merge: Some(MergeMode::Merge),
+                            number_format: Some(NumberFormatConfig {
+                                mode: NumberFormatMode::Precise,
+                                decimals: Some(2),
+                            }),
+                            hide_when: vec![HideCondition::Idle, HideCondition::NoData],
+                            priority: Some(1),
+                            options: custom_options,
+                            extra: BTreeMap::new(),
+                        },
+                        WidgetInstance::new(widget_ids::FLEX_SPACER),
+                        WidgetInstance::new(widget_ids::GIT_STATUS)
+                            .with_hide_when(vec![HideCondition::NoVcs, HideCondition::Empty]),
+                    ],
+                    extra: BTreeMap::new(),
+                },
+                LineConfig {
+                    widgets: vec![WidgetInstance {
+                        fg: Some(ColorSpec::Ansi256(196)),
+                        merge: Some(MergeMode::MergeNoPadding),
+                        number_format: Some(NumberFormatConfig {
+                            mode: NumberFormatMode::Whole,
+                            decimals: None,
+                        }),
+                        hide_when: vec![HideCondition::MergeTargetHidden],
+                        ..WidgetInstance::new(widget_ids::COST)
+                    }],
+                    extra: BTreeMap::new(),
+                },
+            ],
+            title: TitleConfig {
+                widgets: vec![
+                    WidgetInstance::new(widget_ids::CWD),
+                    WidgetInstance::new(widget_ids::MODEL),
+                ],
+                separator: Some(" :: ".to_owned()),
+                max_length: Some(100),
+                extra: BTreeMap::new(),
+            },
+            globals: GlobalConfig {
+                default_padding: PaddingSpec::new(2, 0),
+                default_separator: Some(" | ".to_owned()),
+                inherit_colors: true,
+                global_bold: true,
+                minimalist: false,
+                fg: Some(ColorSpec::Basic(BasicColor::White)),
+                bg: Some(ColorSpec::Ansi256(235)),
+                color_level: ColorLevel::Truecolor,
+                number_format: NumberFormatConfig {
+                    mode: NumberFormatMode::Compact,
+                    decimals: Some(1),
+                },
+                extra: BTreeMap::new(),
+            },
+            extra: BTreeMap::new(),
+        };
+
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value.get("schemaVersion"), Some(&json!(1)));
+        assert!(value.get("schema_version").is_none());
+        assert_eq!(
+            value["lines"][0]["widgets"][0]["type"],
+            json!("agent_state")
+        );
+        assert!(value["lines"][0]["widgets"][0].get("widget_type").is_none());
+        assert_eq!(
+            value["globals"]["default_padding"],
+            json!({"left": 2, "right": 0})
+        );
+
+        let round_tripped: Config = serde_json::from_value(value).unwrap();
+        assert_eq!(round_tripped, config);
+    }
+
+    #[test]
+    fn empty_and_partial_json_fill_defaults_and_preserve_explicit_empty_or_none() {
+        let from_empty: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_empty, Config::default());
+
+        let partial: Config = serde_json::from_str(
+            r#"{
+                "globals": {
+                    "minimalist": true
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(partial.schema_version, 1);
+        assert_eq!(partial.lines, Config::default().lines);
+        assert_eq!(partial.title, Config::default().title);
+        assert!(partial.globals.minimalist);
+        assert_eq!(partial.globals.default_padding, PaddingSpec::uniform(1));
+        assert_eq!(partial.globals.default_separator.as_deref(), Some(" | "));
+
+        // Explicitly empty lines and explicitly null title/global option fields must round-trip.
+        let explicit_empty = Config {
+            lines: Vec::new(),
+            title: TitleConfig {
+                widgets: Vec::new(),
+                separator: None,
+                max_length: None,
+                extra: BTreeMap::new(),
+            },
+            globals: GlobalConfig {
+                default_separator: None,
+                ..GlobalConfig::default()
+            },
+            ..Config::default()
+        };
+        let json_str = serde_json::to_string(&explicit_empty).unwrap();
+        let parsed: Config = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed, explicit_empty);
+    }
+
+    #[test]
+    fn unknown_future_widget_type_and_v2_extra_fields_round_trip_losslessly() {
+        let raw_v2_json = json!({
+            "schemaVersion": 1,
+            "powerline": { "enabled": true, "separator": ">" },
+            "lines": [
+                {
+                    "gradient": { "from": "#ff00aa", "to": "#00aaff" },
+                    "widgets": [
+                        {
+                            "type": "custom_command",
+                            "options": {
+                                "command": "uptime",
+                                "interval_ms": 5000
+                            },
+                            "gradient_stops": ["#112233", "#445566"]
+                        }
+                    ]
+                }
+            ],
+            "title": {
+                "widgets": [{ "type": "cwd" }],
+                "separator": " - ",
+                "max_length": 64,
+                "custom_flag": true
+            },
+            "globals": {
+                "v2_theme": "tokyo_night"
+            }
+        });
+
+        let parsed: Config = serde_json::from_value(raw_v2_json.clone()).unwrap();
+        assert_eq!(
+            parsed.extra.get("powerline"),
+            Some(&json!({ "enabled": true, "separator": ">" }))
+        );
+        assert_eq!(
+            parsed.lines[0].extra.get("gradient"),
+            Some(&json!({ "from": "#ff00aa", "to": "#00aaff" }))
+        );
+        assert_eq!(parsed.lines[0].widgets[0].widget_type, "custom_command");
+        assert_eq!(
+            parsed.lines[0].widgets[0].options.get("command"),
+            Some(&json!("uptime"))
+        );
+        assert_eq!(
+            parsed.lines[0].widgets[0].extra.get("gradient_stops"),
+            Some(&json!(["#112233", "#445566"]))
+        );
+        assert_eq!(parsed.title.extra.get("custom_flag"), Some(&json!(true)));
+        assert_eq!(
+            parsed.globals.extra.get("v2_theme"),
+            Some(&json!("tokyo_night"))
+        );
+
+        let reserialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(reserialized["powerline"], raw_v2_json["powerline"]);
+        assert_eq!(
+            reserialized["lines"][0]["gradient"],
+            raw_v2_json["lines"][0]["gradient"]
+        );
+        assert_eq!(
+            reserialized["lines"][0]["widgets"][0]["type"],
+            json!("custom_command")
+        );
+        assert_eq!(
+            reserialized["lines"][0]["widgets"][0]["options"],
+            raw_v2_json["lines"][0]["widgets"][0]["options"]
+        );
+        assert_eq!(
+            reserialized["lines"][0]["widgets"][0]["gradient_stops"],
+            raw_v2_json["lines"][0]["widgets"][0]["gradient_stops"]
+        );
+        assert_eq!(reserialized["title"]["custom_flag"], json!(true));
+        assert_eq!(reserialized["globals"]["v2_theme"], json!("tokyo_night"));
+    }
+
+    #[test]
+    fn default_config_uses_canonical_widget_ids_and_is_ascii_safe() {
+        let cfg = Config::default();
+        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(cfg.lines.len(), 1);
+        assert!(!cfg.lines[0].widgets.is_empty());
+        assert!(
+            cfg.lines[0]
+                .widgets
+                .iter()
+                .any(|w| w.widget_type == widget_ids::FLEX_SPACER)
+        );
+
+        for widget in &cfg.lines[0].widgets {
+            assert!(
+                widget_ids::is_canonical(&widget.widget_type),
+                "non-canonical default line widget: {}",
+                widget.widget_type
+            );
+        }
+
+        assert!(!cfg.title.widgets.is_empty());
+        for widget in &cfg.title.widgets {
+            assert!(
+                widget_ids::is_canonical(&widget.widget_type),
+                "non-canonical default title widget: {}",
+                widget.widget_type
+            );
+        }
+
+        assert!(cfg.globals.default_separator.as_deref().unwrap().is_ascii());
+        assert!(cfg.title.separator.as_deref().unwrap().is_ascii());
+
+        let json_str = serde_json::to_string_pretty(&cfg).unwrap();
+        let decoded: Config = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(decoded, cfg);
+    }
+}
