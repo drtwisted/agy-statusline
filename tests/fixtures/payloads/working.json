@@ -1,0 +1,78 @@
+{
+  "cwd": "/Users/shyguy/playground/agy-statusline/src",
+  "session_id": "sess-working-002",
+  "conversation_id": "conv-working-002",
+  "conversation_title": "Implement payload replay harness",
+  "transcript_path": "tests/fixtures/transcripts/valid_line1.jsonl",
+  "workspace": {
+    "current_dir": "/Users/shyguy/playground/agy-statusline/src",
+    "project_dir": "/Users/shyguy/playground/agy-statusline"
+  },
+  "version": "2.4.0",
+  "product": "antigravity-cli",
+  "terminal_width": 120,
+  "model": {
+    "id": "claude-sonnet-4-5",
+    "display_name": "Claude Sonnet 4.5",
+    "effort": "high"
+  },
+  "context_window": {
+    "total_input_tokens": 64200,
+    "total_output_tokens": 9450,
+    "context_window_size": 200000,
+    "used_percentage": 36.82,
+    "remaining_percentage": 63.18,
+    "current_usage": {
+      "input_tokens": 41200,
+      "output_tokens": 3100,
+      "cache_read_input_tokens": 23000
+    }
+  },
+  "exceeds_200k_tokens": false,
+  "agent_state": "WORKING",
+  "agent": {
+    "name": "coder",
+    "step_index": 12
+  },
+  "subagents": [
+    {
+      "id": "sub-research-1",
+      "role": "Codebase Researcher",
+      "state": "WORKING"
+    },
+    {
+      "id": "sub-verify-2",
+      "role": "Test Runner",
+      "state": "IDLE"
+    }
+  ],
+  "artifact_count": 3,
+  "task_count": 5,
+  "pending_input_count": 0,
+  "tool_confirmation_pending": false,
+  "cycle_mode": "plan",
+  "sandbox": "workspace-write",
+  "vim": {
+    "enabled": true,
+    "mode": "NORMAL"
+  },
+  "email": "dev@example.com",
+  "plan_tier": "max",
+  "quota": {
+    "claude-sonnet-4-5": {
+      "remaining_fraction": 0.74,
+      "remaining_amount": 740,
+      "reset_time": "2026-12-12T00:00:00Z",
+      "reset_in_seconds": 14400,
+      "disabled": false
+    }
+  },
+  "cost": {
+    "total_usd": 0.64,
+    "subagent_usd": 0.19,
+    "estimated": true
+  },
+  "vcs": {
+    "type": "git"
+  }
+}

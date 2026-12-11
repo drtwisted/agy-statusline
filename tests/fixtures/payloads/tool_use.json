@@ -1,0 +1,74 @@
+{
+  "cwd": "/Users/shyguy/playground/agy-statusline",
+  "session_id": "sess-tool-003",
+  "conversation_id": "conv-tool-003",
+  "conversation_title": "Run cargo clippy diagnostics",
+  "transcript_path": "tests/fixtures/transcripts/valid_line1.jsonl",
+  "workspace": {
+    "current_dir": "/Users/shyguy/playground/agy-statusline",
+    "project_dir": "/Users/shyguy/playground/agy-statusline"
+  },
+  "version": "2.4.0",
+  "product": "antigravity-cli",
+  "terminal_width": 110,
+  "model": {
+    "id": "gemini-2.5-pro",
+    "display_name": "Gemini 2.5 Pro",
+    "effort": "high"
+  },
+  "context_window": {
+    "total_input_tokens": 98500,
+    "total_output_tokens": 14200,
+    "context_window_size": 1000000,
+    "used_percentage": 11.27,
+    "remaining_percentage": 88.73,
+    "current_usage": {
+      "input_tokens": 55000,
+      "output_tokens": 4200,
+      "cache_read_input_tokens": 43500
+    }
+  },
+  "exceeds_200k_tokens": false,
+  "agent_state": "TOOL_USE",
+  "agent": {
+    "name": "coder",
+    "current_tool": "run_command",
+    "step_index": 18
+  },
+  "subagents": [
+    {
+      "id": "sub-lint-1",
+      "role": "Clippy Verifier",
+      "state": "TOOL_USE"
+    }
+  ],
+  "artifact_count": 2,
+  "task_count": 4,
+  "pending_input_count": 0,
+  "tool_confirmation_pending": false,
+  "cycle_mode": "auto",
+  "sandbox": "workspace-write",
+  "vim": {
+    "enabled": false,
+    "mode": "INSERT"
+  },
+  "email": "dev@example.com",
+  "plan_tier": "pro",
+  "quota": {
+    "gemini-2.5-pro": {
+      "remaining_fraction": 0.81,
+      "remaining_amount": 810,
+      "reset_time": "2026-12-12T00:00:00Z",
+      "reset_in_seconds": 12600,
+      "disabled": false
+    }
+  },
+  "cost": {
+    "total_usd": 0.42,
+    "subagent_usd": 0.07,
+    "estimated": false
+  },
+  "vcs": {
+    "type": "git"
+  }
+}

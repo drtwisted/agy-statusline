@@ -1,0 +1,46 @@
+{
+  "cwd": "/Users/shyguy/playground/hg-repo",
+  "session_id": "sess-hg-010",
+  "conversation_id": "conv-hg-010",
+  "conversation_title": "Verify Mercurial VCS fallback behavior",
+  "transcript_path": "tests/fixtures/transcripts/empty.jsonl",
+  "workspace": {
+    "current_dir": "/Users/shyguy/playground/hg-repo",
+    "project_dir": "/Users/shyguy/playground/hg-repo"
+  },
+  "version": "2.5.0-alpha.2",
+  "product": "antigravity-cli",
+  "terminal_width": 100,
+  "model": {
+    "id": "claude-sonnet-4-5",
+    "display_name": "Claude Sonnet 4.5",
+    "effort": "medium",
+    "future_capability": "adaptive-thinking"
+  },
+  "context_window": {
+    "total_input_tokens": 31000,
+    "total_output_tokens": 4500,
+    "context_window_size": 200000,
+    "used_percentage": 17.75,
+    "remaining_percentage": 82.25
+  },
+  "exceeds_200k_tokens": false,
+  "agent_state": "WORKING",
+  "agent": {
+    "name": "coder",
+    "step_index": 7
+  },
+  "subagents": [],
+  "artifact_count": 1,
+  "task_count": 2,
+  "pending_input_count": 0,
+  "tool_confirmation_pending": false,
+  "vcs": {
+    "type": "hg",
+    "future_bookmark": "default"
+  },
+  "future_flag": false,
+  "future_client_hints": {
+    "supports_osc8": true
+  }
+}

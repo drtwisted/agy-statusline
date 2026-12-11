@@ -1,0 +1,90 @@
+{
+  "cwd": "/Users/shyguy/playground/agy-statusline",
+  "session_id": "sess-wide-007",
+  "conversation_id": "conv-wide-007",
+  "conversation_title": "Full-width 160-column live workbench and multi-widget layout verification",
+  "transcript_path": "tests/fixtures/transcripts/valid_line1.jsonl",
+  "workspace": {
+    "current_dir": "/Users/shyguy/playground/agy-statusline",
+    "project_dir": "/Users/shyguy/playground/agy-statusline"
+  },
+  "version": "2.4.0",
+  "product": "antigravity-cli",
+  "terminal_width": 160,
+  "model": {
+    "id": "claude-opus-4-1",
+    "display_name": "Claude Opus 4.1",
+    "effort": "high"
+  },
+  "context_window": {
+    "total_input_tokens": 142000,
+    "total_output_tokens": 24800,
+    "context_window_size": 200000,
+    "used_percentage": 83.4,
+    "remaining_percentage": 16.6,
+    "current_usage": {
+      "input_tokens": 108000,
+      "output_tokens": 12400,
+      "cache_read_input_tokens": 64000
+    }
+  },
+  "exceeds_200k_tokens": false,
+  "agent_state": "WORKING",
+  "agent": {
+    "name": "orchestrator",
+    "step_index": 26
+  },
+  "subagents": [
+    {
+      "id": "sub-1",
+      "role": "Researcher",
+      "state": "IDLE"
+    },
+    {
+      "id": "sub-2",
+      "role": "Implementer",
+      "state": "WORKING"
+    },
+    {
+      "id": "sub-3",
+      "role": "Reviewer",
+      "state": "WORKING"
+    }
+  ],
+  "artifact_count": 5,
+  "task_count": 8,
+  "pending_input_count": 1,
+  "tool_confirmation_pending": false,
+  "cycle_mode": "auto",
+  "sandbox": "workspace-write",
+  "vim": {
+    "enabled": false,
+    "mode": "NORMAL"
+  },
+  "email": "dev@example.com",
+  "plan_tier": "max",
+  "quota": {
+    "claude-opus-4-1": {
+      "remaining_fraction": 0.58,
+      "remaining_amount": 580,
+      "reset_time": "2026-12-12T00:00:00Z",
+      "reset_in_seconds": 7200,
+      "disabled": false
+    },
+    "gemini-2.5-flash": {
+      "remaining_fraction": 0.99,
+      "remaining_amount": 9900,
+      "reset_time": "2026-12-12T00:00:00Z",
+      "reset_in_seconds": 7200,
+      "disabled": false
+    }
+  },
+  "cost": {
+    "total_usd": 3.78,
+    "subagent_usd": 1.12,
+    "estimated": false
+  },
+  "vcs": {
+    "type": "git"
+  }
+}

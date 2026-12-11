@@ -1,0 +1,68 @@
+{
+  "cwd": "/Users/shyguy/playground/agy-statusline",
+  "session_id": "sess-error-005",
+  "conversation_id": "conv-error-005",
+  "conversation_title": "Investigate context overflow error",
+  "transcript_path": "tests/fixtures/transcripts/malformed_line1.jsonl",
+  "workspace": {
+    "current_dir": "/Users/shyguy/playground/agy-statusline",
+    "project_dir": "/Users/shyguy/playground/agy-statusline"
+  },
+  "version": "2.4.0",
+  "product": "antigravity-cli",
+  "terminal_width": 96,
+  "model": {
+    "id": "claude-sonnet-4-5",
+    "display_name": "Claude Sonnet 4.5",
+    "effort": "max"
+  },
+  "context_window": {
+    "total_input_tokens": 198400,
+    "total_output_tokens": 16200,
+    "context_window_size": 200000,
+    "used_percentage": 99.2,
+    "remaining_percentage": 0.8,
+    "current_usage": {
+      "input_tokens": 182200,
+      "output_tokens": 16200,
+      "cache_read_input_tokens": 120000
+    }
+  },
+  "exceeds_200k_tokens": true,
+  "agent_state": "ERROR",
+  "agent": {
+    "name": "default",
+    "step_index": 37,
+    "error_message": "Upstream tool execution timed out"
+  },
+  "subagents": [],
+  "artifact_count": 4,
+  "task_count": 6,
+  "pending_input_count": 2,
+  "tool_confirmation_pending": false,
+  "cycle_mode": "manual",
+  "sandbox": "workspace-write",
+  "vim": {
+    "enabled": true,
+    "mode": "NORMAL"
+  },
+  "email": "dev@example.com",
+  "plan_tier": "pro",
+  "quota": {
+    "claude-sonnet-4-5": {
+      "remaining_fraction": 0.05,
+      "remaining_amount": 50,
+      "reset_time": "2026-12-12T00:00:00Z",
+      "reset_in_seconds": 3600,
+      "disabled": false
+    }
+  },
+  "cost": {
+    "total_usd": 2.34,
+    "subagent_usd": 0.58,
+    "estimated": true
+  },
+  "vcs": {
+    "type": "git"
+  }
+}

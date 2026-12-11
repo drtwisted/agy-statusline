@@ -1,0 +1,68 @@
+{
+  "cwd": "/Users/shyguy/playground/agy-statusline",
+  "session_id": "sess-confirm-004",
+  "conversation_id": "conv-confirm-004",
+  "conversation_title": "Approve release script execution",
+  "transcript_path": "tests/fixtures/transcripts/valid_line1.jsonl",
+  "workspace": {
+    "current_dir": "/Users/shyguy/playground/agy-statusline",
+    "project_dir": "/Users/shyguy/playground/agy-statusline"
+  },
+  "version": "2.4.0",
+  "product": "antigravity-cli",
+  "terminal_width": 100,
+  "model": {
+    "id": "claude-opus-4-1",
+    "display_name": "Claude Opus 4.1",
+    "effort": "high"
+  },
+  "context_window": {
+    "total_input_tokens": 112000,
+    "total_output_tokens": 18500,
+    "context_window_size": 200000,
+    "used_percentage": 65.25,
+    "remaining_percentage": 34.75,
+    "current_usage": {
+      "input_tokens": 72000,
+      "output_tokens": 6500,
+      "cache_read_input_tokens": 40000
+    }
+  },
+  "exceeds_200k_tokens": false,
+  "agent_state": "WAITING_FOR_CONFIRMATION",
+  "agent": {
+    "name": "default",
+    "current_tool": "run_command",
+    "step_index": 21
+  },
+  "subagents": [],
+  "artifact_count": 2,
+  "task_count": 3,
+  "pending_input_count": 1,
+  "tool_confirmation_pending": true,
+  "cycle_mode": "ask",
+  "sandbox": "read-only",
+  "vim": {
+    "enabled": false,
+    "mode": "NORMAL"
+  },
+  "email": "dev@example.com",
+  "plan_tier": "max",
+  "quota": {
+    "claude-opus-4-1": {
+      "remaining_fraction": 0.45,
+      "remaining_amount": 450,
+      "reset_time": "2026-12-12T00:00:00Z",
+      "reset_in_seconds": 10800,
+      "disabled": false
+    }
+  },
+  "cost": {
+    "total_usd": 1.15,
+    "subagent_usd": 0.0,
+    "estimated": false
+  },
+  "vcs": {
+    "type": "git"
+  }
+}

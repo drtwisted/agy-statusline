@@ -1,0 +1,73 @@
+{
+  "cwd": "/Users/shyguy/playground/agy-statusline/crates/extremely-long-workspace-segment-for-width-testing",
+  "session_id": "sess-narrow-006",
+  "conversation_id": "conv-narrow-006",
+  "conversation_title": "Check narrow 40-column statusline truncation and wrapping",
+  "transcript_path": "tests/fixtures/transcripts/valid_line1.jsonl",
+  "workspace": {
+    "current_dir": "/Users/shyguy/playground/agy-statusline/crates/extremely-long-workspace-segment-for-width-testing",
+    "project_dir": "/Users/shyguy/playground/agy-statusline"
+  },
+  "version": "2.4.0",
+  "product": "antigravity-cli",
+  "terminal_width": 40,
+  "model": {
+    "id": "gemini-2.5-pro",
+    "display_name": "Gemini 2.5 Pro",
+    "effort": "medium"
+  },
+  "context_window": {
+    "total_input_tokens": 84000,
+    "total_output_tokens": 11200,
+    "context_window_size": 1000000,
+    "used_percentage": 9.52,
+    "remaining_percentage": 90.48,
+    "current_usage": {
+      "input_tokens": 84000,
+      "output_tokens": 11200,
+      "cache_read_input_tokens": 30000
+    }
+  },
+  "exceeds_200k_tokens": false,
+  "agent_state": "WORKING",
+  "agent": {
+    "name": "coder",
+    "step_index": 9
+  },
+  "subagents": [
+    {
+      "id": "sub-narrow-1",
+      "role": "Verifier",
+      "state": "WORKING"
+    }
+  ],
+  "artifact_count": 1,
+  "task_count": 3,
+  "pending_input_count": 0,
+  "tool_confirmation_pending": false,
+  "cycle_mode": "auto",
+  "sandbox": "workspace-write",
+  "vim": {
+    "enabled": true,
+    "mode": "INSERT"
+  },
+  "email": "dev@example.com",
+  "plan_tier": "pro",
+  "quota": {
+    "gemini-2.5-pro": {
+      "remaining_fraction": 0.67,
+      "remaining_amount": 670,
+      "reset_time": "2026-12-12T00:00:00Z",
+      "reset_in_seconds": 9200,
+      "disabled": false
+    }
+  },
+  "cost": {
+    "total_usd": 0.31,
+    "subagent_usd": 0.05,
+    "estimated": false
+  },
+  "vcs": {
+    "type": "git"
+  }
+}
