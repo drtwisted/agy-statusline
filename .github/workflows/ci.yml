@@ -49,3 +49,16 @@ jobs:
         env:
           MAX_P95_MS: "100"
         run: ./scripts/bench-cold-start.sh
+      - name: Verify packaging (dry-run)
+        if: runner.os != 'Windows'
+        run: ./scripts/verify-packaging.sh
+      - name: Validate install.ps1 syntax
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_ }
+            exit 1
+          }
