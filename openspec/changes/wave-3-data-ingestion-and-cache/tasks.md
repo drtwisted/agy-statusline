@@ -6,7 +6,7 @@
 
 ## 2. Phase Planning and Execution Tracking
 
-- [ ] 2.1 Plan, implement, verify, and archive `wave-3-phase-1-stdin-adapter-and-demand-model` (tolerant `StdinPayload` decoder, `RenderContext` & v2 `Collector` trait, `DataDemand` planner & `.git` VCS gating) and verify with `cargo test --all-targets` and `cargo clippy --all-targets -- -D warnings`
+- [x] 2.1 Plan, implement, verify, and archive `wave-3-phase-1-stdin-adapter-and-demand-model` (tolerant `StdinPayload` decoder, `RenderContext` & v2 `Collector` trait, `DataDemand` planner & `.git` VCS gating) and verify with `cargo test --all-targets` and `cargo clippy --all-targets -- -D warnings`
 - [ ] 2.2 Plan, implement, verify, and archive `wave-3-phase-2-disk-cache-transcript-and-memory` (cross-platform cache path & atomic disk TTL cache with negative caching, `B1` line-1 transcript peek + RFC 3339 parser, `D5` memory collector via minimal `sysinfo`) and verify with `cargo test --all-targets` and `cargo clippy --all-targets -- -D warnings`
 - [ ] 2.3 Plan, implement, verify, and archive `wave-3-phase-3-git-collectors-and-pipeline` (timeout-bounded lock-safe Git `C1`–`C3` collectors, demand-driven `ingest_context` orchestrator, and real temp-git-repo + fixture-backed integration tests) and verify with `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`, and `openspec validate wave-3-data-ingestion-and-cache --strict`
 
