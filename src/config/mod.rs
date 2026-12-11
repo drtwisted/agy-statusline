@@ -1,1 +1,1 @@
-//! Configuration schema, defaults, migrations, safe recovery, and presets (Round 2).
+//! Configuration schema, defaults, migrations, safe recovery, and presets (Wave 2).

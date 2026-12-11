@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the top-level architectural contracts, Antigravity CLI integration boundaries, feature scope partitions (v1, v2, dropped), and 3-tier OpenSpec Round-to-Phase planning conventions for `agy-statusline`.
+Defines the top-level architectural contracts, Antigravity CLI integration boundaries, feature scope partitions (v1, v2, dropped), and 3-tier OpenSpec Wave-to-Phase planning conventions for `agy-statusline`.
 
 ## ADDED Requirements
 
@@ -53,9 +53,9 @@ The interactive configuration utility SHALL present a split-pane visual workbenc
 - **WHEN** a user clicks or selects a widget in the multi-column gallery, edits its properties in the inspector, and triggers add-to-line
 - **THEN** the inspector preview updates immediately on each property change and the configured widget appears live in the bottom status line preview bar
 
-### Requirement: 3-Tier OpenSpec Round-to-Phase handoff convention
-Architectural exploration and implementation planning SHALL follow a 3-tier OpenSpec cascade where this root change maps to 8 dependency-ordered Round Investigation OpenSpec changes (`round-1-*` through `round-8-*`), and each Round Investigation OpenSpec decomposes its design into atomic Phase Implementation OpenSpec changes named `round-<round-number>-phase-<number>-<phase-title>`.
+### Requirement: 3-Tier OpenSpec Wave-to-Phase handoff convention
+Architectural exploration and implementation planning SHALL follow a 3-tier OpenSpec cascade where this root change maps to 8 dependency-ordered Wave Investigation OpenSpec changes (`wave-1-*` through `wave-8-*`), and each Wave Investigation OpenSpec decomposes its design into atomic Phase Implementation OpenSpec changes named `wave-<wave-number>-phase-<number>-<phase-title>`.
 
-#### Scenario: Decomposing a round investigation into implementation phases
-- **WHEN** a Round Investigation OpenSpec (for example, `round-3-data-ingestion-and-cache`) completes design investigation
-- **THEN** it produces concrete atomic implementation OpenSpec changes matching `round-3-phase-<number>-<phase-title>`
+#### Scenario: Decomposing a wave investigation into implementation phases
+- **WHEN** a Wave Investigation OpenSpec (for example, `wave-3-data-ingestion-and-cache`) completes design investigation
+- **THEN** it produces concrete atomic implementation OpenSpec changes matching `wave-3-phase-<number>-<phase-title>`

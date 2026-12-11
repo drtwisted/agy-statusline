@@ -26,13 +26,13 @@ Inspection of Antigravity's `transcript.jsonl` also confirms that line 1 (`step_
 ## Goals / Non-Goals
 
 **Goals:**
-- Define crisp boundaries, dependencies, and data contracts across 8 independent architectural elements (Rounds 1–8) so each can be investigated and decomposed into atomic phases cleanly.
+- Define crisp boundaries, dependencies, and data contracts across 8 independent architectural elements (Waves 1–8) so each can be investigated and decomposed into atomic phases cleanly.
 - Share one widget & rendering core across `statusLine` (multi-line ANSI), `--title` (single-line plain text), and the interactive Live Workbench TUI (with mouse hit-testing spans).
 - Keep cold-start latency well below Antigravity's 300ms repaint cadence by making external collectors demand-driven and TTL-cached.
 - Preserve clean extension seams for every deferred v2 feature (`B2`–`B5`, `C4`, `D4`, `E4`, `E8`) without prematurely paying their implementation complexity in v1.
 
 **Non-Goals:**
-- Selecting the concrete implementation language/TUI framework in this root document (deferred intentionally to Round 1).
+- Selecting the concrete implementation language/TUI framework in this root document (deferred intentionally to Wave 1).
 - Supporting non-Git VCS (`jj`, `hg`) or replicating Claude-Code-specific OAuth/API polling hacks.
 - Implementing source code from this master architecture change.
 
@@ -52,16 +52,16 @@ Inspection of Antigravity's `transcript.jsonl` also confirms that line 1 (`step_
                         timeout)           |  breaker)
                                            v
 +------------------------------------------------------------------------------+
-|  ROUND 7: CLI ENTRYPOINT & EXECUTION MODES (Unified Binary)                  |
+|  WAVE 7: CLI ENTRYPOINT & EXECUTION MODES (Unified Binary)                   |
 |   - Piped Status Line Mode    - Piped --title Mode                           |
 |   - Interactive TUI Mode      - Utility Subcommands (install/preview/doctor) |
 +----------------+--------------------------------------------+----------------+
                  |                                            |
                  v                                            v
 +-----------------------------------+        +---------------------------------+
-|  RUNTIME RENDERING PIPELINE       |        |  ROUND 8: LIVE WORKBENCH TUI    |
+|  RUNTIME RENDERING PIPELINE       |        |  WAVE 8: LIVE WORKBENCH TUI     |
 |                                   |        |  - Top Window Title preview     |
-|  ROUND 3: Data Ingestion & Cache  |        |  - Multi-col Widget Gallery     |
+|  WAVE 3: Data Ingestion & Cache   |        |  - Multi-col Widget Gallery     |
 |   - Stdin JSON adapter            |        |    w/ live per-widget previews  |
 |   - B1 line-1 transcript peek     |        |  - Live Property Inspector      |
 |   - Git collectors (C1-C3) + TTL  |        |  - Bottom Status Line preview   |
@@ -69,14 +69,14 @@ Inspection of Antigravity's `transcript.jsonl` also confirms that line 1 (`step_
 |   - [v2 hooks: B2-B5, C4, D4]     |        |  - Themes, Import/Export, Host  |
 |                 |                 |        +----------------+----------------+
 |                 v                 |                         |
-|  ROUND 5: Widget System           |                         |
+|  WAVE 5: Widget System            |                         |
 |   - Widget contract + option meta |                         |
 |   - Mock state scenarios          |                         |
 |   - Built-ins (A1-A13,B1,C1-C3,D) |                         |
 |   - Conditional hide rules (E7)   |                         |
 |                 |                 |                         |
 |                 v                 |                         |
-|  ROUND 6: Layout & Render Engine  |                         |
+|  WAVE 6: Layout & Render Engine   |                         |
 |   - Multi-line ANSI + flex/width  |                         |
 |   - Plain-text --title mode (E10) |                         |
 |   - Span coords for TUI mouse hit |                         |
@@ -88,14 +88,14 @@ Inspection of Antigravity's `transcript.jsonl` also confirms that line 1 (`step_
               +-------------------------+-------------------------+
               v                                                   v
 +-----------------------------------+        +---------------------------------+
-|  ROUND 2: CONFIGURATION SYSTEM    |        |  ROUND 4: HOST BRIDGE (agy)     |
+|  WAVE 2: CONFIGURATION SYSTEM     |        |  WAVE 4: HOST BRIDGE (agy)      |
 |   - Versioned settings.json       |        |   - Atomic read/backup/write    |
 |   - Migrations & safe recovery    |        |     of agy settings.json        |
 |   - Presets & import/export (F6)  |        |   - statusLine & title blocks   |
 +-----------------------------------+        +---------------------------------+
 
 +------------------------------------------------------------------------------+
-|  ROUND 1: RUNTIME, PACKAGING & TEST HARNESS (Foundation — resolved first)    |
+|  WAVE 1: RUNTIME, PACKAGING & TEST HARNESS (Foundation — resolved first)     |
 |   - Language & mouse-TUI framework selection, cold-start budget, packaging   |
 |   - Canonical Antigravity payload fixtures & visual/width snapshot harness   |
 +------------------------------------------------------------------------------+
@@ -106,19 +106,19 @@ Inspection of Antigravity's `transcript.jsonl` also confirms that line 1 (`step_
 ### Decision 1: Unified Executable Architecture
 - **Choice:** Ship one executable that handles piped `statusLine` rendering, piped `--title` rendering, interactive TUI editing, and CLI utility subcommands.
 - **Rationale:** Zero config-schema drift between renderer and TUI, single installation artifact, and shared widget/layout code guarantees exact 1:1 fidelity between TUI live previews and live `agy` output.
-- **Alternative Considered:** Separate ultra-light shell/compiled render script + separate TUI configurator. Rejected due to schema duplication, preview drift, and harder distribution—provided Round 1 chooses a stack with fast cold start (or lazy TUI initialization).
+- **Alternative Considered:** Separate ultra-light shell/compiled render script + separate TUI configurator. Rejected due to schema duplication, preview drift, and harder distribution—provided Wave 1 chooses a stack with fast cold start (or lazy TUI initialization).
 
-### Decision 2: Dependency-Ordered 8-Round Decomposition
-- **Choice:** Order the 8 architectural elements as Rounds 1–8 by technical dependency:
-  1. `round-1-runtime-packaging-harness` — Stack, build/packaging, payload replay harness
-  2. `round-2-configuration-system` — Settings schema, migrations, safe recovery, presets, import/export
-  3. `round-3-data-ingestion-and-cache` — Stdin adapter, `B1` peek, Git `C1`–`C3`, `D5`, disk TTL cache
-  4. `round-4-host-integration-bridge` — Atomic `agy` `settings.json` management (`statusLine` + `title`)
-  5. `round-5-widget-system` — Widget contract, option schema, mock scenarios, built-in catalog
-  6. `round-6-layout-and-rendering-engine` — Multi-line ANSI engine, `--title` plain-text engine, TUI hit spans
-  7. `round-7-cli-entrypoint-and-modes` — Mode routing, CLI subcommands, zero-crash guard
-  8. `round-8-interactive-workbench-tui` — Mouse-first split-pane Live Workbench TUI
-- **Rationale:** Settling the stack and fixture harness in Round 1 unblocks concrete design for Rounds 2–8; Rounds 3 and 4 can proceed in parallel after Round 2; completing Round 7 yields a working end-to-end piped tool before Round 8 adds the visual workbench.
+### Decision 2: Dependency-Ordered 8-Wave Decomposition
+- **Choice:** Order the 8 architectural elements as Waves 1–8 by technical dependency:
+  1. `wave-1-runtime-packaging-harness` — Stack, build/packaging, payload replay harness
+  2. `wave-2-configuration-system` — Settings schema, migrations, safe recovery, presets, import/export
+  3. `wave-3-data-ingestion-and-cache` — Stdin adapter, `B1` peek, Git `C1`–`C3`, `D5`, disk TTL cache
+  4. `wave-4-host-integration-bridge` — Atomic `agy` `settings.json` management (`statusLine` + `title`)
+  5. `wave-5-widget-system` — Widget contract, option schema, mock scenarios, built-in catalog
+  6. `wave-6-layout-and-rendering-engine` — Multi-line ANSI engine, `--title` plain-text engine, TUI hit spans
+  7. `wave-7-cli-entrypoint-and-modes` — Mode routing, CLI subcommands, zero-crash guard
+  8. `wave-8-interactive-workbench-tui` — Mouse-first split-pane Live Workbench TUI
+- **Rationale:** Settling the stack and fixture harness in Wave 1 unblocks concrete design for Waves 2–8; Waves 3 and 4 can proceed in parallel after Wave 2; completing Wave 7 yields a working end-to-end piped tool before Wave 8 adds the visual workbench.
 
 ### Decision 3: Feature Triage (v1 vs. v2 vs. Dropped)
 - **v1 Core:**
@@ -137,25 +137,25 @@ Inspection of Antigravity's `transcript.jsonl` also confirms that line 1 (`step_
 - **Choice:** Replace `ccstatusline`'s nested menu tree with a persistent split-pane workbench:
   - Top bar: live Window Title preview + tab strip (`Status Line`, `Window Title`, `Themes`, `Host: agy`) + Mock State switcher.
   - Main left pane: numbered multi-column Widget Gallery where every entry shows both its title and live rendered preview underneath (`1. Status / * READY`, `10. Context Window / [====      ] 30%`).
-  - Main right pane: live Property Inspector driven by Round 5's widget option schema, showing instant preview updates and `+ Add to Line N` / `Apply` / `Remove`.
-  - Bottom bar: full-width live Status Line preview rendered by Round 6 with clickable widget spans for direct selection and reordering.
+  - Main right pane: live Property Inspector driven by Wave 5's widget option schema, showing instant preview updates and `+ Add to Line N` / `Apply` / `Remove`.
+  - Bottom bar: full-width live Status Line preview rendered by Wave 6 with clickable widget spans for direct selection and reordering.
   - Full mouse support (click, scroll, hover, drag/reorder) alongside keyboard parity.
-- **Rationale:** Dramatically reduces configuration friction and directly aligns Round 5 (option schemas + mock providers) and Round 6 (span hit-testing) to support the TUI cleanly without ad-hoc coupling.
+- **Rationale:** Dramatically reduces configuration friction and directly aligns Wave 5 (option schemas + mock providers) and Wave 6 (span hit-testing) to support the TUI cleanly without ad-hoc coupling.
 
 ### Decision 5: 3-Tier OpenSpec Planning Cascade
 - **Choice:** Structure all planning as:
   1. Root architecture change (`agy-statusline-architecture`)
-  2. Eight Round Investigation changes (`round-1-*` .. `round-8-*`)
-  3. Atomic implementation changes generated by each round, strictly named `round-<round-number>-phase-<number>-<phase-title>`
-- **Rationale:** Keeps every implementation OpenSpec small, reviewable, and independently executable while maintaining traceability back to the parent round and master architecture.
+  2. Eight Wave Investigation changes (`wave-1-*` .. `wave-8-*`)
+  3. Atomic implementation changes generated by each wave, strictly named `wave-<wave-number>-phase-<number>-<phase-title>`
+- **Rationale:** Keeps every implementation OpenSpec small, reviewable, and independently executable while maintaining traceability back to the parent wave and master architecture.
 
 ## Risks / Trade-offs
 
-- **Unified binary cold-start vs. rich TUI framework** -> Mitigated by placing stack selection and cold-start benchmarking in Round 1 before any code design; native compiled stacks (e.g., Go + Bubble Tea or Rust + Ratatui) or lazy-loaded runtimes will be scored explicitly against a `<20ms` piped target.
-- **Over-engineering v2 extension seams** -> Mitigated by limiting v2 seams to small interface boundaries (collector interface in Round 3, widget registry entry in Round 5, render pass hook in Round 6, optional schema fields in Round 2) rather than speculative dead code.
-- **Mouse tracking & terminal compatibility** -> Mitigated in Round 1 and Round 8 by requiring full keyboard parity alongside SGR mouse support and graceful narrow-terminal layouts.
-- **Antigravity CLI payload evolution** -> Mitigated in Round 3 by tolerant JSON decoding (ignoring unknown fields, safely defaulting null/omitted fields) and maintaining a versioned fixture corpus in Round 1.
+- **Unified binary cold-start vs. rich TUI framework** -> Mitigated by placing stack selection and cold-start benchmarking in Wave 1 before any code design; native compiled stacks (e.g., Go + Bubble Tea or Rust + Ratatui) or lazy-loaded runtimes will be scored explicitly against a `<20ms` piped target.
+- **Over-engineering v2 extension seams** -> Mitigated by limiting v2 seams to small interface boundaries (collector interface in Wave 3, widget registry entry in Wave 5, render pass hook in Wave 6, optional schema fields in Wave 2) rather than speculative dead code.
+- **Mouse tracking & terminal compatibility** -> Mitigated in Wave 1 and Wave 8 by requiring full keyboard parity alongside SGR mouse support and graceful narrow-terminal layouts.
+- **Antigravity CLI payload evolution** -> Mitigated in Wave 3 by tolerant JSON decoding (ignoring unknown fields, safely defaulting null/omitted fields) and maintaining a versioned fixture corpus in Wave 1.
 
 ## Open Questions
 
-- **Implementation Stack (Deferred to Round 1):** Choice of language, TUI library (mouse + split-pane ergonomics), grapheme-width library, and packaging/release pipeline.
+- **Implementation Stack (Deferred to Wave 1):** Choice of language, TUI library (mouse + split-pane ergonomics), grapheme-width library, and packaging/release pipeline.

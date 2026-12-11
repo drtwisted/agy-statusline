@@ -6,7 +6,7 @@ Defines the baseline single-crate Rust workspace, module boundaries, release unw
 
 ## Requirements
 
-### Requirement: Compilable single-crate workspace with Round 2-8 module boundaries
+### Requirement: Compilable single-crate workspace with Wave 2-8 module boundaries
 The repository SHALL build as a single binary and library Rust crate targeting Edition 2024 with MSRV 1.85.0 and exposing explicit module boundaries for configuration, ingestion, host integration, widgets, rendering, CLI routing, and interactive TUI components using pure-Rust dependencies.
 
 #### Scenario: Building binary and library targets cleanly

@@ -1,4 +1,4 @@
-//! CLI mode routing, argument parsing, and zero-crash piped execution guard (Round 7).
+//! CLI mode routing, argument parsing, and zero-crash piped execution guard (Wave 7).
 //!
 //! Piped execution paths (`statusLine` and `--title`) MUST NEVER initialize interactive
 //! terminal modes, alternate screens, or mouse capture.

@@ -1,1 +1,1 @@
-//! Multi-line ANSI layout engine, terminal width truncation, `--title` plain text, and hit spans (Round 6).
+//! Multi-line ANSI layout engine, terminal width truncation, `--title` plain text, and hit spans (Wave 6).
