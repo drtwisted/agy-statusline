@@ -11,6 +11,7 @@ pub mod inspector;
 pub mod interaction;
 pub mod layout;
 pub mod render_bridge;
+pub mod settings;
 
 use std::io::{self, Write as _};
 use std::panic::{self, PanicHookInfo};
@@ -32,8 +33,8 @@ use ratatui::{Frame, Terminal};
 use crate::cli::CliEnv;
 
 pub use app::{
-    HISTORY_LIMIT, HistoryStack, LineAction, TextCapture, WorkbenchApp, WorkbenchPrefs,
-    WorkbenchSection, WorkbenchTab,
+    GlobalColorSlot, HISTORY_LIMIT, HistoryStack, LineAction, SettingsState, TextCapture,
+    WorkbenchApp, WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
 };
 pub use gallery::GalleryState;
 pub use inspector::{ColorPickerMode, ColorSlot, InspectorRow, InspectorState, InspectorTarget};
@@ -43,6 +44,7 @@ pub use render_bridge::{
     basic_color_to_ratatui, color_spec_to_ratatui, rendered_line_to_ratatui_line,
     rendered_status_line_to_ratatui_lines, styled_run_to_span,
 };
+pub use settings::SettingsRow;
 
 type PanicHook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send + 'static>;
 

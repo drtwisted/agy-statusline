@@ -14,6 +14,10 @@ use crate::tui::interaction::{
     handle_mouse_up, rect_contains, remove_bar_widget, remove_title_widget,
     reorder_bar_widget_by_delta, reorder_title_widget_by_delta, resolve_hover_target,
 };
+use crate::tui::settings::{
+    SettingsRow, apply_settings_row, build_settings_rows, commit_settings_text_capture,
+    handle_settings_click, jump_settings_bottom, jump_settings_top, move_settings_row,
+};
 
 /// Routes a single `crossterm::event::Event` through `app`.
 pub fn handle_event(app: &mut WorkbenchApp, event: &Event) {
@@ -67,6 +71,11 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
         }
     }
 
+    if app.settings.open {
+        handle_settings_key(app, key.code);
+        return;
+    }
+
     let uses_overlay = app
         .last_layout
         .as_ref()
@@ -114,6 +123,7 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
         }
         KeyCode::Char('m') => app.next_mock_scenario(),
         KeyCode::Char('M') => app.prev_mock_scenario(),
+        KeyCode::Char(',') => app.open_settings(),
         KeyCode::Char('i') => {
             app.toggle_inspector_overlay();
             if app.inspector_overlay_open {
@@ -177,6 +187,11 @@ fn handle_text_capture_key(app: &mut WorkbenchApp, key: KeyEvent, ctrl: bool, al
             if app.text_capture == TextCapture::GallerySearch {
                 app.text_capture = TextCapture::None;
                 sync_inspector_to_gallery(app);
+            } else if matches!(
+                app.text_capture,
+                TextCapture::SettingsDefaultSeparator | TextCapture::SettingsHexColor { .. }
+            ) {
+                commit_settings_text_capture(app);
             } else {
                 commit_text_capture(app);
             }
@@ -326,6 +341,38 @@ fn dispatch_section_key(app: &mut WorkbenchApp, code: KeyCode, uses_overlay: boo
 
 /// Routes mouse clicks, moves, opt-in drag-and-drop, and hovered-pane scroll wheel events.
 pub fn handle_mouse_event(app: &mut WorkbenchApp, mouse: MouseEvent) {
+    if app.settings.open {
+        app.interaction.pointer_pos = Some((mouse.column, mouse.row));
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                if rect_contains(app.settings.window_rect, mouse.column, mouse.row) {
+                    app.settings.scroll_by(-1);
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if rect_contains(app.settings.window_rect, mouse.column, mouse.row) {
+                    app.settings.scroll_by(1);
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if app
+                    .last_layout
+                    .as_ref()
+                    .is_some_and(|l| rect_contains(l.settings_button_rect, mouse.column, mouse.row))
+                {
+                    app.toggle_settings();
+                    return;
+                }
+                if app.is_text_input_active() {
+                    app.cancel_text_capture();
+                }
+                handle_settings_click(app, mouse.column, mouse.row);
+            }
+            _ => {}
+        }
+        return;
+    }
+
     match mouse.kind {
         MouseEventKind::Moved => {
             handle_mouse_move(app, mouse.column, mouse.row);
@@ -365,6 +412,10 @@ fn handle_left_click(app: &mut WorkbenchApp, col: u16, row: u16) {
     }
 
     // 2. Top chrome & bottom line action buttons.
+    if rect_contains(layout.settings_button_rect, col, row) {
+        app.toggle_settings();
+        return;
+    }
     if let Some(tab) = layout.hit_test_tab(col, row) {
         app.set_tab(tab);
         app.focus_section(WorkbenchSection::TopStrip);
@@ -459,6 +510,66 @@ fn handle_scroll_wheel(app: &mut WorkbenchApp, col: u16, row: u16, delta: isize)
         };
         app.select_line(next);
     }
+}
+
+fn handle_settings_key(app: &mut WorkbenchApp, code: KeyCode) {
+    let rows = build_settings_rows();
+    match code {
+        KeyCode::Esc | KeyCode::Char(',') => app.close_settings(),
+        KeyCode::Up | KeyCode::Char('k') => move_settings_row(&mut app.settings, -1, &rows),
+        KeyCode::Down | KeyCode::Char('j') => move_settings_row(&mut app.settings, 1, &rows),
+        KeyCode::Home | KeyCode::Char('g') => jump_settings_top(&mut app.settings, &rows),
+        KeyCode::End | KeyCode::Char('G') => jump_settings_bottom(&mut app.settings, &rows),
+        KeyCode::Left | KeyCode::Char('h') => {
+            apply_settings_row(app, app.settings.selected_row, -1);
+        }
+        KeyCode::Right | KeyCode::Char('l') => {
+            apply_settings_row(app, app.settings.selected_row, 1);
+        }
+        KeyCode::Char('+' | '=') => {
+            if settings_row_supports_stepper(rows.get(app.settings.selected_row)) {
+                apply_settings_row(app, app.settings.selected_row, 1);
+            }
+        }
+        KeyCode::Char('-') => {
+            if settings_row_supports_stepper(rows.get(app.settings.selected_row)) {
+                apply_settings_row(app, app.settings.selected_row, -1);
+            }
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            apply_settings_row(app, app.settings.selected_row, 0);
+        }
+        KeyCode::Backspace | KeyCode::Delete => match rows.get(app.settings.selected_row) {
+            Some(SettingsRow::GlobalDefaultSeparator) => {
+                app.mutate_config(|cfg| cfg.globals.default_separator = None);
+            }
+            Some(SettingsRow::GlobalColorValue { slot }) => {
+                let slot = *slot;
+                app.mutate_config(|cfg| match slot {
+                    crate::tui::app::GlobalColorSlot::Fg => cfg.globals.fg = None,
+                    crate::tui::app::GlobalColorSlot::Bg => cfg.globals.bg = None,
+                });
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+const fn settings_row_supports_stepper(row: Option<&SettingsRow>) -> bool {
+    matches!(
+        row,
+        Some(
+            SettingsRow::GlobalPaddingLeft
+                | SettingsRow::GlobalPaddingRight
+                | SettingsRow::GlobalDefaultSeparator
+                | SettingsRow::GlobalColorLevel
+                | SettingsRow::GlobalNumberFormatMode
+                | SettingsRow::GlobalNumberFormatDecimals
+                | SettingsRow::GlobalColorMode
+                | SettingsRow::GlobalColorValue { .. }
+        )
+    )
 }
 
 fn reorder_active_selection(app: &mut WorkbenchApp, delta: isize) {

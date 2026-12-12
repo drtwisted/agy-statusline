@@ -1014,7 +1014,10 @@ pub fn commit_text_capture(app: &mut WorkbenchApp) -> bool {
     let buffer = std::mem::take(&mut app.text_buffer);
 
     match capture {
-        TextCapture::None | TextCapture::GallerySearch => false,
+        TextCapture::None
+        | TextCapture::GallerySearch
+        | TextCapture::SettingsDefaultSeparator
+        | TextCapture::SettingsHexColor { .. } => false,
         TextCapture::InspectorText { row_index } => {
             let rows = build_inspector_rows(app);
             match rows.get(row_index) {
@@ -1718,7 +1721,9 @@ fn set_color_slot(inst: &mut WidgetInstance, slot: &ColorSlot, value: Option<Col
     }
 }
 
-fn step_color_value(cur: Option<ColorSpec>, mode: ColorPickerMode, step: isize) -> ColorSpec {
+/// Steps a color value forward or backward within the active [`ColorPickerMode`].
+#[must_use]
+pub fn step_color_value(cur: Option<ColorSpec>, mode: ColorPickerMode, step: isize) -> ColorSpec {
     match mode {
         ColorPickerMode::Basic16 => {
             let idx = match cur {
@@ -1747,7 +1752,9 @@ fn step_color_value(cur: Option<ColorSpec>, mode: ColorPickerMode, step: isize) 
     }
 }
 
-fn format_color_display(color: ColorSpec) -> String {
+/// Formats a [`ColorSpec`] for human-readable display in color-picker rows.
+#[must_use]
+pub fn format_color_display(color: ColorSpec) -> String {
     match color {
         ColorSpec::Basic(b) => b.as_str().to_owned(),
         ColorSpec::Ansi256(n) => format!("ansi256:{n}"),
@@ -1755,7 +1762,9 @@ fn format_color_display(color: ColorSpec) -> String {
     }
 }
 
-fn format_color_for_hex_input(color: ColorSpec) -> String {
+/// Formats a [`ColorSpec`] as an initial `#RRGGBB` input buffer value (or `"#"` if not RGB).
+#[must_use]
+pub fn format_color_for_hex_input(color: ColorSpec) -> String {
     match color {
         ColorSpec::Rgb { r, g, b } => format!("#{r:02x}{g:02x}{b:02x}"),
         _ => "#".to_owned(),

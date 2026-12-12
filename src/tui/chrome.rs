@@ -17,6 +17,7 @@ use crate::tui::inspector::render_inspector;
 use crate::tui::interaction::{CellFeedback, TitleHitSpan};
 use crate::tui::layout::{LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout};
 use crate::tui::render_bridge::rendered_status_line_to_ratatui_lines;
+use crate::tui::settings::render_settings_window;
 use crate::widgets::{MockScenario, WidgetOutput};
 
 /// Renders the entire workbench frame for `app` using pre-computed `layout`.
@@ -34,6 +35,9 @@ pub fn render_chrome(frame: &mut Frame<'_>, app: &mut WorkbenchApp, layout: &Wor
     render_middle_workspace(frame, app, layout);
     render_bottom_preview(frame, app, layout);
     render_footer(frame, app, layout.footer);
+    if app.settings.open {
+        render_settings_window(frame, app, layout.middle_area);
+    }
 }
 
 /// Renders a clean minimum-viewport resize prompt when the terminal is below `40x12`.
@@ -260,10 +264,15 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
     if gap > 0 {
         row1_spans.push(Span::raw(" ".repeat(usize::from(gap))));
     }
-    row1_spans.push(Span::styled(
-        "[Settings]",
-        Style::default().fg(Color::Yellow),
-    ));
+    let settings_style = if app.settings.open {
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Yellow)
+    };
+    row1_spans.push(Span::styled("[Settings]", settings_style));
 
     frame.render_widget(
         Paragraph::new(Line::from(row1_spans)),
@@ -808,7 +817,7 @@ fn interaction_header_badge(app: &WorkbenchApp) -> Option<(String, Style)> {
 /// Renders the 1-row Footer shortcut bar.
 pub fn render_footer(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
     let mut text = String::from(
-        "1-4 Focus | hjkl/Arrows | / Search | [/] Reorder | Tab Switch | m Mock | Ctrl+Z/Y Undo/Redo | q Quit",
+        "1-4 Focus | hjkl/Arrows | / Search | [/] Reorder | Tab Switch | m Mock | , Settings | Ctrl+Z/Y Undo/Redo | q Quit",
     );
     if let Some(msg) = &app.status_message {
         text = format!("{msg} | {text}");

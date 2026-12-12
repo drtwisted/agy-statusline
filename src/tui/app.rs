@@ -16,7 +16,7 @@ use crate::render::{
     RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, ResolvedColorLevel,
 };
 use crate::tui::gallery::GalleryState;
-use crate::tui::inspector::{InspectorState, InspectorTarget};
+use crate::tui::inspector::{ColorPickerMode, InspectorState, InspectorTarget};
 use crate::tui::interaction::{InteractionState, TitleHitSpan};
 use crate::tui::layout::WorkbenchLayout;
 use crate::widgets::{MockScenario, WidgetRegistry};
@@ -381,6 +381,132 @@ pub enum TextCapture {
     TitleSeparator,
     /// Typing `config.title.max_length` inside the Inspector.
     TitleMaxLength,
+    /// Typing `config.globals.default_separator` inside the Settings window.
+    SettingsDefaultSeparator,
+    /// Typing a `#RRGGBB` truecolor hex value for a global color inside the Settings window.
+    SettingsHexColor {
+        /// Target global color slot (`Fg` or `Bg`).
+        slot: GlobalColorSlot,
+    },
+}
+
+/// Target global color slot edited inside the Settings window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GlobalColorSlot {
+    /// Global foreground color (`config.globals.fg`).
+    Fg,
+    /// Global background color (`config.globals.bg`).
+    Bg,
+}
+
+/// Interactive state for the dedicated modal Settings window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsState {
+    /// Whether the Settings modal window is currently open.
+    pub open: bool,
+    /// Focused row index in the built Settings row list.
+    pub selected_row: usize,
+    /// Vertical scroll offset (first visible row index).
+    pub scroll_offset: usize,
+    /// Outer bounding rectangle of the rendered Settings window.
+    pub window_rect: Rect,
+    /// Hit rectangle for the top-right `[Close]` button in the Settings header.
+    pub close_button_rect: Rect,
+    /// Last rendered clickable row rectangles `(row_index, Rect)`.
+    pub row_rects: Vec<(usize, Rect)>,
+    /// Active color picker mode (`Basic16` / `Ansi256` / `TruecolorHex`).
+    pub color_mode: ColorPickerMode,
+    /// Last hex validation error message, if any.
+    pub hex_error: Option<String>,
+    /// Cached row count from the most recent build.
+    pub last_row_count: usize,
+    /// Cached visible row capacity from the most recent draw.
+    pub last_visible_rows: usize,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected_row: 1,
+            scroll_offset: 0,
+            window_rect: Rect::default(),
+            close_button_rect: Rect::default(),
+            row_rects: Vec::new(),
+            color_mode: ColorPickerMode::Basic16,
+            hex_error: None,
+            last_row_count: 0,
+            last_visible_rows: 1,
+        }
+    }
+}
+
+impl SettingsState {
+    /// Scrolls the Settings viewport vertically by `delta_rows`.
+    pub fn scroll_by(&mut self, delta_rows: isize) {
+        let max_scroll = self
+            .last_row_count
+            .saturating_sub(self.last_visible_rows.max(1));
+        if delta_rows > 0 {
+            self.scroll_offset = self
+                .scroll_offset
+                .saturating_add(delta_rows.unsigned_abs())
+                .min(max_scroll);
+        } else if delta_rows < 0 {
+            self.scroll_offset = self.scroll_offset.saturating_sub(delta_rows.unsigned_abs());
+        }
+    }
+
+    /// Clamps `selected_row` and `scroll_offset` to valid bounds.
+    pub fn clamp(&mut self, visible_rows: usize, total_rows: usize) {
+        let vis = visible_rows.max(1);
+        if total_rows == 0 {
+            self.selected_row = 0;
+            self.scroll_offset = 0;
+            return;
+        }
+        if self.selected_row >= total_rows {
+            self.selected_row = total_rows - 1;
+        }
+        let max_scroll = total_rows.saturating_sub(vis);
+        if self.scroll_offset > max_scroll {
+            self.scroll_offset = max_scroll;
+        }
+    }
+
+    /// Keeps `selected_row` inside `[scroll_offset, scroll_offset + visible_rows)`.
+    pub fn ensure_visible(&mut self, visible_rows: usize, total_rows: usize) {
+        let vis = visible_rows.max(1);
+        self.clamp(vis, total_rows);
+        if total_rows == 0 {
+            return;
+        }
+        if self.selected_row < self.scroll_offset {
+            self.scroll_offset = self.selected_row;
+        } else if self.selected_row >= self.scroll_offset + vis {
+            self.scroll_offset = self.selected_row + 1 - vis;
+        }
+        let max_scroll = total_rows.saturating_sub(vis);
+        if self.scroll_offset > max_scroll {
+            self.scroll_offset = max_scroll;
+        }
+    }
+
+    /// Hit-tests `row_rects` at `(col, row)`.
+    #[must_use]
+    pub fn hit_test_row(&self, col: u16, row: u16) -> Option<usize> {
+        self.row_rects
+            .iter()
+            .find(|(_, r)| {
+                r.width > 0
+                    && r.height > 0
+                    && col >= r.x
+                    && col < r.right()
+                    && row >= r.y
+                    && row < r.bottom()
+            })
+            .map(|(idx, _)| *idx)
+    }
 }
 
 /// Complete state model for the interactive workbench TUI.
@@ -420,6 +546,8 @@ pub struct WorkbenchApp {
     pub gallery: GalleryState,
     /// Schema-driven Property Inspector state and hit rects.
     pub inspector: InspectorState,
+    /// Dedicated Settings modal window state and hit rects.
+    pub settings: SettingsState,
     /// Click-activate / hover-place-or-swap and opt-in drag-and-drop state.
     pub interaction: InteractionState,
     /// Hit-testable spans for the top single-line Window Title preview bar.
@@ -479,6 +607,7 @@ impl WorkbenchApp {
             registry: WidgetRegistry::with_builtins(),
             gallery: GalleryState::default(),
             inspector: InspectorState::default(),
+            settings: SettingsState::default(),
             interaction: InteractionState::default(),
             title_bar_spans: Vec::new(),
             title_strip_rect: None,
@@ -538,6 +667,39 @@ impl WorkbenchApp {
         self.text_capture = TextCapture::None;
         self.text_buffer.clear();
         self.inspector.hex_error = None;
+        self.settings.hex_error = None;
+    }
+
+    /// Opens the dedicated Settings window and focuses its first interactive row.
+    pub fn open_settings(&mut self) {
+        if self.is_text_input_active() {
+            self.cancel_text_capture();
+        }
+        self.settings.open = true;
+        self.settings.selected_row = 1;
+        self.settings.scroll_offset = 0;
+        self.settings.hex_error = None;
+    }
+
+    /// Closes the dedicated Settings window and cancels any active Settings text input.
+    pub fn close_settings(&mut self) {
+        if matches!(
+            self.text_capture,
+            TextCapture::SettingsDefaultSeparator | TextCapture::SettingsHexColor { .. }
+        ) {
+            self.cancel_text_capture();
+        }
+        self.settings.open = false;
+        self.settings.hex_error = None;
+    }
+
+    /// Toggles the dedicated Settings window open or closed.
+    pub fn toggle_settings(&mut self) {
+        if self.settings.open {
+            self.close_settings();
+        } else {
+            self.open_settings();
+        }
     }
 
     /// Returns `true` if `config` differs from `saved_config`.
