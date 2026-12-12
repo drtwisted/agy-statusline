@@ -3,6 +3,8 @@
 pub mod agent;
 pub mod budget;
 pub mod env;
+pub mod git;
+pub mod layout;
 pub mod model;
 pub mod modes;
 pub mod session;
@@ -21,6 +23,8 @@ pub(crate) fn register_builtins(registry: &mut WidgetRegistry) {
     env::register(registry);
     model::register(registry);
     budget::register(registry);
+    git::register(registry);
+    layout::register(registry);
 }
 
 /// Strips ASCII control characters (`0x00..=0x1F`, `0x7F`) from span text so widgets
