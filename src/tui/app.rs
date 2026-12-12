@@ -10,7 +10,13 @@ use serde_json::{Map, Value};
 use crate::cli::CliEnv;
 use crate::config::{
     Config, ConfigDiagnostic, ConfigDiagnosticKind, ConfigStatus, DEGRADED_CONFIG_BADGE,
-    LOCAL_METADATA_KEY, LineConfig, load_config,
+    ImportMode, ImportResult, LOCAL_METADATA_KEY, LineConfig, PresetApplyOptions, PresetApplyScope,
+    PresetCatalog, SaveError, SaveOptions, builtin_presets, list_presets, load_config,
+    presets_dir_for_config, save_config,
+};
+use crate::host::{
+    CommandEnv, HookKind, HostHooksInspection, HostReport, displaced_hooks_sidecar_path,
+    inspect_hooks,
 };
 use crate::render::{
     RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, ResolvedColorLevel,
@@ -388,6 +394,8 @@ pub enum TextCapture {
         /// Target global color slot (`Fg` or `Bg`).
         slot: GlobalColorSlot,
     },
+    /// Typing a file path inside the Import/Export modal dialog.
+    DialogPath,
 }
 
 /// Target global color slot edited inside the Settings window.
@@ -509,6 +517,438 @@ impl SettingsState {
     }
 }
 
+/// Apply scope selector exposed inside the `[Themes]` tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ThemeApplyMode {
+    /// Replace status lines and visual globals; preserve window title, `color_level`, `number_format`, and `_local`.
+    #[default]
+    LinesOnly,
+    /// Replace status lines, visual globals, and paired window title; preserve `color_level`, `number_format`, and `_local`.
+    LinesAndTitle,
+    /// Update only visual globals while keeping existing status lines, window title, and `_local`.
+    VisualOnly,
+    /// Full preset reset of lines, paired title, and globals while preserving `_local`.
+    Full,
+}
+
+impl ThemeApplyMode {
+    /// All apply modes in display order.
+    pub const ALL: &[Self] = &[
+        Self::LinesOnly,
+        Self::LinesAndTitle,
+        Self::VisualOnly,
+        Self::Full,
+    ];
+
+    /// Short UI button label for this apply scope.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LinesOnly => "Lines Only",
+            Self::LinesAndTitle => "Lines + Title",
+            Self::VisualOnly => "Visual Only",
+            Self::Full => "Full",
+        }
+    }
+
+    /// Maps this UI scope to Wave 2 [`PresetApplyOptions`].
+    #[must_use]
+    pub const fn to_options(self) -> PresetApplyOptions {
+        match self {
+            Self::LinesOnly => PresetApplyOptions {
+                scope: PresetApplyScope::LayoutAndVisual,
+                include_title: false,
+            },
+            Self::LinesAndTitle => PresetApplyOptions {
+                scope: PresetApplyScope::LayoutAndVisual,
+                include_title: true,
+            },
+            Self::VisualOnly => PresetApplyOptions {
+                scope: PresetApplyScope::VisualOnly,
+                include_title: false,
+            },
+            Self::Full => PresetApplyOptions {
+                scope: PresetApplyScope::FullReset,
+                include_title: true,
+            },
+        }
+    }
+
+    /// Cycles to the next [`ThemeApplyMode`].
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::LinesOnly => Self::LinesAndTitle,
+            Self::LinesAndTitle => Self::VisualOnly,
+            Self::VisualOnly => Self::Full,
+            Self::Full => Self::LinesOnly,
+        }
+    }
+
+    /// Cycles to the previous [`ThemeApplyMode`].
+    #[must_use]
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::LinesOnly => Self::Full,
+            Self::LinesAndTitle => Self::LinesOnly,
+            Self::VisualOnly => Self::LinesAndTitle,
+            Self::Full => Self::VisualOnly,
+        }
+    }
+}
+
+/// Interactive state for the first-run Welcome startup window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WelcomeState {
+    /// Whether the Welcome modal is currently open.
+    pub open: bool,
+    /// Focused interactive row index inside the Welcome modal.
+    pub selected_row: usize,
+    /// Vertical scroll offset inside the Welcome modal.
+    pub scroll_offset: usize,
+    /// Selected starter preset index (`0` = Keep Current, `1..` = `builtin_presets()`).
+    pub selected_preset_idx: usize,
+    /// Non-destructive live preview staged behind the Welcome window.
+    pub staged_preview: Option<(String, Config)>,
+    /// Draft checkbox state for experimental drag-and-drop (`_local.workbench.drag_and_drop`).
+    pub drag_and_drop: bool,
+    /// Draft checkbox state for `"Don't show again"` (`_local.workbench.welcome_dismissed`, unchecked by default).
+    pub dont_show_again: bool,
+    /// Cached installation state for `agy` `statusLine` hook (`None` if host path unavailable).
+    pub status_line_hook_installed: Option<bool>,
+    /// Cached installation state for `agy` `title` hook (`None` if host path unavailable).
+    pub title_hook_installed: Option<bool>,
+    /// Optional status or conflict note displayed inside Welcome.
+    pub hook_feedback: Option<String>,
+    /// Outer bounding rectangle of the rendered Welcome modal.
+    pub window_rect: Rect,
+    /// Hit rectangle for the top-right `[Close]` button.
+    pub close_button_rect: Rect,
+    /// Last rendered clickable row rectangles `(row_index, Rect)`.
+    pub row_rects: Vec<(usize, Rect)>,
+    /// Cached total row count.
+    pub last_row_count: usize,
+    /// Cached visible row count.
+    pub last_visible_rows: usize,
+}
+
+impl Default for WelcomeState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected_row: 2,
+            scroll_offset: 0,
+            selected_preset_idx: 0,
+            staged_preview: None,
+            drag_and_drop: false,
+            dont_show_again: false,
+            status_line_hook_installed: None,
+            title_hook_installed: None,
+            hook_feedback: None,
+            window_rect: Rect::default(),
+            close_button_rect: Rect::default(),
+            row_rects: Vec::new(),
+            last_row_count: 0,
+            last_visible_rows: 1,
+        }
+    }
+}
+
+impl WelcomeState {
+    /// Initializes Welcome state from loaded [`WorkbenchPrefs`] and startup eligibility.
+    #[must_use]
+    pub fn from_prefs(prefs: &WorkbenchPrefs, open: bool) -> Self {
+        Self {
+            open,
+            drag_and_drop: prefs.drag_and_drop,
+            dont_show_again: prefs.welcome_dismissed,
+            ..Self::default()
+        }
+    }
+}
+
+/// Interactive state for the `[Themes]` tab (`F4`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemesState {
+    /// Loaded built-in and user preset catalog plus non-fatal diagnostics.
+    pub catalog: PresetCatalog,
+    /// Index of the currently highlighted preset inside `catalog.presets`.
+    pub selected_preset: usize,
+    /// Index of the preset currently hovered by the mouse pointer, if any.
+    pub hovered_preset: Option<usize>,
+    /// Active apply scope (`Lines Only`, `Lines + Title`, `Visual Only`, `Full`).
+    pub apply_mode: ThemeApplyMode,
+    /// Non-destructive live preview staged onto the Top Title & Bottom Status Line.
+    pub staged_preview: Option<(String, Config)>,
+    /// Vertical scroll offset for the preset list.
+    pub scroll_offset: usize,
+    /// Last non-fatal notice returned by `apply_preset`.
+    pub last_notice: Option<String>,
+    /// Last rendered preset row hit rectangles `(preset_index, Rect)`.
+    pub preset_rects: Vec<(usize, Rect)>,
+    /// Last rendered scope button hit rectangles `(ThemeApplyMode, Rect)`.
+    pub scope_rects: Vec<(ThemeApplyMode, Rect)>,
+    /// Hit rectangle for `[Apply]`.
+    pub apply_button_rect: Rect,
+    /// Hit rectangle for `[Revert]`.
+    pub revert_button_rect: Rect,
+    /// Hit rectangle for `[Reload]`.
+    pub reload_button_rect: Rect,
+    /// Cached visible preset list rows from the last draw.
+    pub last_visible_rows: usize,
+}
+
+impl Default for ThemesState {
+    fn default() -> Self {
+        Self {
+            catalog: PresetCatalog {
+                presets: builtin_presets(),
+                diagnostics: Vec::new(),
+            },
+            selected_preset: 0,
+            hovered_preset: None,
+            apply_mode: ThemeApplyMode::LinesOnly,
+            staged_preview: None,
+            scroll_offset: 0,
+            last_notice: None,
+            preset_rects: Vec::new(),
+            scope_rects: Vec::new(),
+            apply_button_rect: Rect::default(),
+            revert_button_rect: Rect::default(),
+            reload_button_rect: Rect::default(),
+            last_visible_rows: 1,
+        }
+    }
+}
+
+/// Interactive state for the `[Host: agy]` management tab (`F7`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostTabState {
+    /// Latest read-only inspection of Antigravity CLI `settings.json` and sidecar.
+    pub inspection: Option<HostHooksInspection>,
+    /// Latest read-only doctor report across host `settings.json`, sidecar, and `CommandEnv`.
+    pub report: Option<HostReport>,
+    /// Latest non-fatal error message from inspection or hook mutation.
+    pub last_error: Option<String>,
+    /// Latest informational outcome message from hook mutation.
+    pub last_outcome_msg: Option<String>,
+    /// Focused interactive row index inside `[Host: agy]`.
+    pub selected_row: usize,
+    /// Vertical scroll offset inside `[Host: agy]`.
+    pub scroll_offset: usize,
+    /// Draft/active `statusLine.padding` value.
+    pub padding_draft: u32,
+    /// Draft/active `statusLine.stack_with_default` value.
+    pub stack_with_default_draft: bool,
+    /// Last rendered clickable row rectangles `(row_index, Rect)`.
+    pub row_rects: Vec<(usize, Rect)>,
+    /// Cached visible row capacity.
+    pub last_visible_rows: usize,
+    /// Cached total row count.
+    pub last_row_count: usize,
+}
+
+impl Default for HostTabState {
+    fn default() -> Self {
+        Self {
+            inspection: None,
+            report: None,
+            last_error: None,
+            last_outcome_msg: None,
+            selected_row: 2,
+            scroll_offset: 0,
+            padding_draft: 0,
+            stack_with_default_draft: false,
+            row_rects: Vec::new(),
+            last_visible_rows: 1,
+            last_row_count: 0,
+        }
+    }
+}
+
+/// Mode of the Import/Export modal dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TransferDialogMode {
+    /// Export portable JSON (`schemaVersion: 1`, `_local` stripped) to a file.
+    #[default]
+    Export,
+    /// Import JSON from a file in Replace or RFC 7396 Merge mode.
+    Import,
+}
+
+/// Pending v2 `custom_command` safety confirmation inside the Import modal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingImportConfirmation {
+    /// Validated `import_config` result awaiting explicit user confirmation.
+    pub result: ImportResult,
+    /// Vertical scroll offset for the `ImportSafetyWarning` list.
+    pub warning_scroll: usize,
+    /// Focused confirmation button (`0` = Confirm & Apply, `1` = Cancel).
+    pub selected_action: usize,
+}
+
+/// State for the Import/Export modal (`F6` / `I` / `E`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportExportDialog {
+    /// Active transfer direction (`Export` or `Import`).
+    pub mode: TransferDialogMode,
+    /// Import strategy (`Replace` or `Merge`) when `mode == TransferDialogMode::Import`.
+    pub import_mode: ImportMode,
+    /// Target filesystem path input.
+    pub path_input: String,
+    /// Mandatory confirmation prompt when `import_config` returns `ImportSafetyWarning` entries.
+    pub pending_safety_confirmation: Option<PendingImportConfirmation>,
+    /// Validation or I/O error surfaced inside the modal.
+    pub error: Option<String>,
+    /// Focused row inside the Import/Export modal.
+    pub selected_row: usize,
+    /// Outer bounding rectangle of the modal.
+    pub window_rect: Rect,
+    /// Hit rectangle for the header `[Close]` button.
+    pub close_button_rect: Rect,
+    /// Hit rectangles for modal rows `(row_index, Rect)`.
+    pub row_rects: Vec<(usize, Rect)>,
+    /// Hit rectangle for `[Confirm & Apply]` during safety confirmation.
+    pub confirm_button_rect: Rect,
+    /// Hit rectangle for `[Cancel]` during safety confirmation.
+    pub cancel_button_rect: Rect,
+}
+
+impl Default for ImportExportDialog {
+    fn default() -> Self {
+        Self {
+            mode: TransferDialogMode::Export,
+            import_mode: ImportMode::Replace,
+            path_input: String::new(),
+            pending_safety_confirmation: None,
+            error: None,
+            selected_row: 2,
+            window_rect: Rect::default(),
+            close_button_rect: Rect::default(),
+            row_rects: Vec::new(),
+            confirm_button_rect: Rect::default(),
+            cancel_button_rect: Rect::default(),
+        }
+    }
+}
+
+/// State for the mandatory `F8` corrupt-config overwrite confirmation modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorruptOverwriteDialog {
+    /// Diagnostic explaining why the target config is degraded.
+    pub diagnostic: ConfigDiagnostic,
+    /// Whether saving should exit the workbench once backup-and-save succeeds.
+    pub quit_after_save: bool,
+    /// Focused action (`0` = Backup & Save, `1` = Export Copy Instead, `2` = Cancel).
+    pub selected_action: usize,
+    /// Optional save failure message.
+    pub error: Option<String>,
+    /// Outer bounding rectangle of the modal.
+    pub window_rect: Rect,
+    /// Hit rectangle for the header `[Close]` button.
+    pub close_button_rect: Rect,
+    /// Hit rectangles for the three modal buttons.
+    pub action_rects: [Rect; 3],
+}
+
+/// State for the dirty-state quit guard modal (`q` when `is_dirty()`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QuitGuardDialog {
+    /// Focused action (`0` = Save & Quit, `1` = Discard & Quit, `2` = Cancel).
+    pub selected_action: usize,
+    /// Outer bounding rectangle of the modal.
+    pub window_rect: Rect,
+    /// Hit rectangle for the header `[Close]` button.
+    pub close_button_rect: Rect,
+    /// Hit rectangles for the three modal buttons.
+    pub action_rects: [Rect; 3],
+}
+
+/// Host hook conflict action awaiting force-overwrite confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HostConflictAction {
+    /// Force-overwrite an external/malformed hook during install (snapshotting to sidecar).
+    Install,
+    /// Force-remove an external/malformed hook during uninstall.
+    Uninstall,
+}
+
+/// State for the `[Host: agy]` external-hook force-overwrite confirmation modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostForceOverwriteDialog {
+    /// Target hook slot (`StatusLine` or `Title`).
+    pub hook: HookKind,
+    /// Human-readable conflict description.
+    pub conflict_summary: String,
+    /// Conflicting operation awaiting confirmation.
+    pub action: HostConflictAction,
+    /// Focused button (`0` = Force Confirm, `1` = Cancel).
+    pub selected_action: usize,
+    /// Optional execution error message.
+    pub error: Option<String>,
+    /// Outer bounding rectangle of the modal.
+    pub window_rect: Rect,
+    /// Hit rectangle for the header `[Close]` button.
+    pub close_button_rect: Rect,
+    /// Hit rectangles for `[Force ...]` and `[Cancel]`.
+    pub action_rects: [Rect; 2],
+}
+
+/// State for the `?` Help overlay.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HelpDialog {
+    /// Vertical scroll offset inside the Help overlay.
+    pub scroll_offset: usize,
+    /// Outer bounding rectangle of the modal.
+    pub window_rect: Rect,
+    /// Hit rectangle for the header `[Close]` button.
+    pub close_button_rect: Rect,
+    /// Hit rectangle for the footer `[Close]` button.
+    pub close_action_rect: Rect,
+    /// Cached visible line capacity.
+    pub last_visible_rows: usize,
+    /// Cached total help lines.
+    pub last_row_count: usize,
+}
+
+/// Highest-priority active workbench dialog modal.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum ActiveDialog {
+    /// No dialog modal is open.
+    #[default]
+    None,
+    /// Import / Export portable JSON modal (`F6` / `I` / `E`).
+    ImportExport(Box<ImportExportDialog>),
+    /// Mandatory `F8` corrupt-config overwrite confirmation modal.
+    CorruptOverwrite(CorruptOverwriteDialog),
+    /// Dirty-state quit guard modal (`q`).
+    QuitGuard(QuitGuardDialog),
+    /// Dismissible `?` Help overlay.
+    Help(HelpDialog),
+    /// External host hook force-overwrite confirmation modal.
+    HostForceOverwrite(HostForceOverwriteDialog),
+}
+
+/// Top-level modal dialog container attached to [`WorkbenchApp`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DialogState {
+    /// Currently open modal dialog, if any.
+    pub active: ActiveDialog,
+}
+
+impl DialogState {
+    /// Returns `true` when any dialog modal is currently open.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        !matches!(self.active, ActiveDialog::None)
+    }
+
+    /// Closes any active dialog modal.
+    pub fn close(&mut self) {
+        self.active = ActiveDialog::None;
+    }
+}
+
 /// Complete state model for the interactive workbench TUI.
 #[derive(Debug)]
 pub struct WorkbenchApp {
@@ -548,6 +988,24 @@ pub struct WorkbenchApp {
     pub inspector: InspectorState,
     /// Dedicated Settings modal window state and hit rects.
     pub settings: SettingsState,
+    /// First-run Welcome startup window state and hit rects.
+    pub welcome: WelcomeState,
+    /// `[Themes]` tab state (`F4`) with non-destructive live preview.
+    pub themes: ThemesState,
+    /// `[Host: agy]` tab state (`F7`) backed by Wave 4 host APIs.
+    pub host_tab: HostTabState,
+    /// Modal dialog stack (`F6` Import/Export, `F8` Corrupt Overwrite, Quit Guard, Help, Host Conflict).
+    pub dialogs: DialogState,
+    /// Resolved path to Antigravity CLI `settings.json` (when resolvable from `CliEnv`).
+    pub host_settings_path: Option<PathBuf>,
+    /// Resolved path to `host-displaced-hooks.json` sidecar near `config_path`.
+    pub sidecar_path: Option<PathBuf>,
+    /// Resolved `<config-dir>/presets` directory for user presets.
+    pub presets_dir: Option<PathBuf>,
+    /// Injectable environment for deterministic `format_hook_command` and `diagnose_host`.
+    pub command_env: CommandEnv,
+    /// Optional `--config` override forwarded to hook command formatting.
+    pub cli_config_override: Option<PathBuf>,
     /// Click-activate / hover-place-or-swap and opt-in drag-and-drop state.
     pub interaction: InteractionState,
     /// Hit-testable spans for the top single-line Window Title preview bar.
@@ -582,6 +1040,11 @@ impl WorkbenchApp {
         render_options: RenderOptions,
     ) -> Self {
         let saved_config = config.clone();
+        let prefs = WorkbenchPrefs::from_config(&config);
+        let welcome_open = !prefs.welcome_dismissed && !config_status.is_degraded();
+        let presets_dir = config_path.as_deref().map(presets_dir_for_config);
+        let sidecar_path = config_path.as_deref().map(sidecar_path_for_config);
+        let catalog = list_presets(presets_dir.as_deref());
         let selected_bar_widget = if !config.lines.is_empty() && !config.lines[0].widgets.is_empty()
         {
             Some((0, 0))
@@ -608,6 +1071,22 @@ impl WorkbenchApp {
             gallery: GalleryState::default(),
             inspector: InspectorState::default(),
             settings: SettingsState::default(),
+            welcome: WelcomeState::from_prefs(&prefs, welcome_open),
+            themes: ThemesState {
+                catalog,
+                ..ThemesState::default()
+            },
+            host_tab: HostTabState::default(),
+            dialogs: DialogState::default(),
+            host_settings_path: None,
+            sidecar_path,
+            presets_dir,
+            command_env: CommandEnv {
+                path_env: None,
+                current_exe: None,
+                is_windows: cfg!(windows),
+            },
+            cli_config_override: None,
             interaction: InteractionState::default(),
             title_bar_spans: Vec::new(),
             title_strip_rect: None,
@@ -628,7 +1107,11 @@ impl WorkbenchApp {
     #[must_use]
     pub fn from_env(config_override: Option<&Path>, env: &CliEnv) -> Self {
         let render_options = env.to_render_options();
-        match env.resolve_config_path(config_override) {
+        let host_settings_path = env.resolve_host_settings_path(None).ok();
+        let command_env = env.to_command_env();
+        let cli_config_override = config_override.map(Path::to_path_buf);
+
+        let app = match env.resolve_config_path(config_override) {
             Ok(path) => {
                 let loaded = load_config(&path);
                 Self::new(
@@ -653,7 +1136,164 @@ impl WorkbenchApp {
                     render_options,
                 )
             }
+        };
+
+        let sidecar_path = app.sidecar_path.clone();
+        let presets_dir = app.presets_dir.clone();
+        app.with_host_paths(
+            host_settings_path,
+            sidecar_path,
+            presets_dir,
+            command_env,
+            cli_config_override,
+        )
+    }
+
+    /// Injects isolated host/sidecar/preset paths and [`CommandEnv`] for deterministic testing.
+    #[must_use]
+    pub fn with_host_paths(
+        mut self,
+        host_settings_path: Option<PathBuf>,
+        sidecar_path: Option<PathBuf>,
+        presets_dir: Option<PathBuf>,
+        command_env: CommandEnv,
+        cli_config_override: Option<PathBuf>,
+    ) -> Self {
+        self.host_settings_path = host_settings_path;
+        self.sidecar_path = sidecar_path;
+        self.presets_dir = presets_dir;
+        self.command_env = command_env;
+        self.cli_config_override = cli_config_override;
+        self.themes.catalog = list_presets(self.presets_dir.as_deref());
+        self.refresh_welcome_hook_status();
+        self
+    }
+
+    /// Refreshes cached `statusLine` and `title` hook installation flags inside [`WelcomeState`].
+    pub fn refresh_welcome_hook_status(&mut self) {
+        if let (Some(host_path), Some(sidecar_path)) = (
+            self.host_settings_path.as_deref(),
+            self.sidecar_path.as_deref(),
+        ) && let Ok(insp) = inspect_hooks(host_path, sidecar_path)
+        {
+            self.welcome.status_line_hook_installed = Some(matches!(
+                insp.status_line.state,
+                crate::host::HookState::Installed(_)
+            ));
+            self.welcome.title_hook_installed = Some(matches!(
+                insp.title.state,
+                crate::host::HookState::Installed(_)
+            ));
+        } else {
+            self.welcome.status_line_hook_installed = None;
+            self.welcome.title_hook_installed = None;
         }
+    }
+
+    /// Returns the configuration that should drive the live Bottom Status Line and Top Window Title
+    /// previews (staged Welcome/Themes live preview when active, otherwise `&self.config`).
+    #[must_use]
+    pub fn effective_preview_config(&self) -> &Config {
+        effective_preview_config_ref(&self.config, self.active_tab, &self.welcome, &self.themes)
+    }
+
+    /// Returns `[PREVIEW: <name>]` when a non-destructive Welcome or `[Themes]` preview is staged.
+    #[must_use]
+    pub fn preview_badge(&self) -> Option<String> {
+        if self.welcome.open
+            && let Some((ref name, _)) = self.welcome.staged_preview
+        {
+            return Some(format!("[PREVIEW: {name}]"));
+        }
+        if self.active_tab == WorkbenchTab::Themes
+            && let Some((ref name, _)) = self.themes.staged_preview
+        {
+            return Some(format!("[PREVIEW: {name}]"));
+        }
+        None
+    }
+
+    /// Attempts to save the working configuration safely.
+    ///
+    /// Intercepts [`ConfigStatus::Degraded`] and [`SaveError::OverwriteConfirmationRequired`] by
+    /// opening the mandatory `F8` corrupt-config overwrite confirmation modal instead of mutating
+    /// disk.
+    pub fn try_save_config(&mut self, quit_after_save: bool) -> bool {
+        if let ConfigStatus::Degraded(diag) = &self.config_status {
+            self.dialogs.active = ActiveDialog::CorruptOverwrite(CorruptOverwriteDialog {
+                diagnostic: diag.clone(),
+                quit_after_save,
+                selected_action: 0,
+                error: None,
+                window_rect: Rect::default(),
+                close_button_rect: Rect::default(),
+                action_rects: [Rect::default(); 3],
+            });
+            return false;
+        }
+
+        let Some(path) = self.config_path.clone() else {
+            self.status_message =
+                Some("No config file path configured; use Export (E) to save a copy.".to_owned());
+            return false;
+        };
+
+        match save_config(
+            &path,
+            &self.config,
+            SaveOptions {
+                allow_overwrite_corrupt: false,
+            },
+        ) {
+            Ok(outcome) => {
+                self.mark_saved();
+                self.config_status = ConfigStatus::Healthy;
+                self.status_message = Some(format!("Saved config to {}", outcome.path.display()));
+                if quit_after_save {
+                    self.should_quit = true;
+                }
+                true
+            }
+            Err(SaveError::OverwriteConfirmationRequired(diag)) => {
+                self.config_status = ConfigStatus::Degraded(diag.clone());
+                self.dialogs.active = ActiveDialog::CorruptOverwrite(CorruptOverwriteDialog {
+                    diagnostic: diag,
+                    quit_after_save,
+                    selected_action: 0,
+                    error: None,
+                    window_rect: Rect::default(),
+                    close_button_rect: Rect::default(),
+                    action_rects: [Rect::default(); 3],
+                });
+                false
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Save failed: {err}"));
+                false
+            }
+        }
+    }
+
+    /// Opens the `F8` corrupt-config overwrite confirmation modal when `config_status` is degraded.
+    pub fn open_corrupt_overwrite_dialog(&mut self, quit_after_save: bool) -> bool {
+        let ConfigStatus::Degraded(diag) = self.config_status.clone() else {
+            self.status_message =
+                Some("Configuration is healthy; F8 recovery is not needed.".to_owned());
+            return false;
+        };
+        if self.is_text_input_active() {
+            self.cancel_text_capture();
+        }
+        self.dialogs.active = ActiveDialog::CorruptOverwrite(CorruptOverwriteDialog {
+            diagnostic: diag,
+            quit_after_save,
+            selected_action: 0,
+            error: None,
+            window_rect: Rect::default(),
+            close_button_rect: Rect::default(),
+            action_rects: [Rect::default(); 3],
+        });
+        true
     }
 
     /// Returns `true` when any text field is actively capturing literal keystrokes.
@@ -855,8 +1495,13 @@ impl WorkbenchApp {
         }
     }
 
-    /// Switches the active workbench tab.
+    /// Switches the active workbench tab, auto-reverting any staged `[Themes]` preview when
+    /// leaving [`WorkbenchTab::Themes`].
     pub fn set_tab(&mut self, tab: WorkbenchTab) {
+        if self.active_tab == WorkbenchTab::Themes && tab != WorkbenchTab::Themes {
+            self.themes.staged_preview = None;
+            self.themes.hovered_preset = None;
+        }
         self.active_tab = tab;
         match tab {
             WorkbenchTab::WindowTitle => {
@@ -886,7 +1531,13 @@ impl WorkbenchApp {
                     self.inspector.scroll_offset = 0;
                 }
             }
-            WorkbenchTab::Themes | WorkbenchTab::Host => {}
+            WorkbenchTab::Themes => {
+                crate::tui::themes::reload_themes_catalog(self);
+                crate::tui::themes::stage_theme_preview(self, self.themes.selected_preset);
+            }
+            WorkbenchTab::Host => {
+                crate::tui::host_tab::refresh_host_tab(self);
+            }
         }
     }
 
@@ -947,15 +1598,19 @@ impl WorkbenchApp {
     }
 
     /// Re-renders `last_rendered_status` and `last_rendered_title` for `preview_width` columns
-    /// using the active [`MockScenario`].
+    /// using the active [`MockScenario`] and [`Self::effective_preview_config`].
     pub fn refresh_previews(&mut self, preview_width: u16) {
         let ctx = self.mock_scenario.build_context();
         let width = usize::from(preview_width.max(1));
         let opts = self.render_options.clone().with_terminal_width(width);
-        self.last_rendered_status =
-            self.render_engine
-                .render_status_line(&self.config, &ctx, &opts);
-        self.last_rendered_title = self.render_engine.render_title(&self.config, &ctx, &opts);
+        let cfg = effective_preview_config_ref(
+            &self.config,
+            self.active_tab,
+            &self.welcome,
+            &self.themes,
+        );
+        self.last_rendered_status = self.render_engine.render_status_line(cfg, &ctx, &opts);
+        self.last_rendered_title = self.render_engine.render_title(cfg, &ctx, &opts);
     }
 
     fn clamp_selected_line(&mut self) {
@@ -1022,6 +1677,32 @@ impl WorkbenchApp {
     }
 }
 
+fn effective_preview_config_ref<'a>(
+    config: &'a Config,
+    active_tab: WorkbenchTab,
+    welcome: &'a WelcomeState,
+    themes: &'a ThemesState,
+) -> &'a Config {
+    if welcome.open
+        && let Some((_, ref staged)) = welcome.staged_preview
+    {
+        return staged;
+    }
+    if active_tab == WorkbenchTab::Themes
+        && let Some((_, ref staged)) = themes.staged_preview
+    {
+        return staged;
+    }
+    config
+}
+
+fn sidecar_path_for_config(config_path: &Path) -> PathBuf {
+    match config_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => displaced_hooks_sidecar_path(parent),
+        _ => displaced_hooks_sidecar_path(Path::new(".")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1030,12 +1711,14 @@ mod tests {
     use crate::config::{WidgetInstance, export_portable, widget_ids};
 
     fn test_app() -> WorkbenchApp {
-        WorkbenchApp::new(
+        let mut app = WorkbenchApp::new(
             Config::default(),
             None,
             ConfigStatus::DefaultNewFile,
             RenderOptions::default(),
-        )
+        );
+        app.welcome.open = false;
+        app
     }
 
     #[test]

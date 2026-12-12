@@ -1035,6 +1035,9 @@ pub fn execute_activation_or_target(app: &mut WorkbenchApp, target: &HoverTarget
 pub fn handle_mouse_move(app: &mut WorkbenchApp, col: u16, row: u16) {
     app.interaction.pointer_pos = Some((col, row));
     app.interaction.hover = resolve_hover_target(app, col, row);
+    if app.active_tab == crate::tui::app::WorkbenchTab::Themes {
+        crate::tui::themes::handle_themes_hover(app, col, row);
+    }
 }
 
 /// Processes a `MouseEventKind::Drag(Left)` event; ignored unless `_local.workbench.drag_and_drop`
@@ -1238,6 +1241,7 @@ mod tests {
             ConfigStatus::DefaultNewFile,
             RenderOptions::default(),
         );
+        app.welcome.open = false;
         let original_w0 = app.config.lines[0].widgets[0].widget_type.clone();
         let original_w2 = app.config.lines[0].widgets[2].widget_type.clone();
 
@@ -1340,6 +1344,7 @@ mod tests {
             ConfigStatus::DefaultNewFile,
             RenderOptions::default(),
         );
+        app.welcome.open = false;
         let mut terminal = Terminal::new(TestBackend::new(120, 35)).expect("create terminal");
         terminal
             .draw(|f| render_workbench_frame(f, &mut app))

@@ -5,13 +5,17 @@
 
 pub mod app;
 pub mod chrome;
+pub mod dialogs;
 pub mod gallery;
+pub mod host_tab;
 pub mod input;
 pub mod inspector;
 pub mod interaction;
 pub mod layout;
 pub mod render_bridge;
 pub mod settings;
+pub mod themes;
+pub mod welcome;
 
 use std::io::{self, Write as _};
 use std::panic::{self, PanicHookInfo};
@@ -33,8 +37,11 @@ use ratatui::{Frame, Terminal};
 use crate::cli::CliEnv;
 
 pub use app::{
-    GlobalColorSlot, HISTORY_LIMIT, HistoryStack, LineAction, SettingsState, TextCapture,
-    WorkbenchApp, WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
+    ActiveDialog, CorruptOverwriteDialog, DialogState, GlobalColorSlot, HISTORY_LIMIT, HelpDialog,
+    HistoryStack, HostConflictAction, HostForceOverwriteDialog, HostTabState, ImportExportDialog,
+    LineAction, PendingImportConfirmation, QuitGuardDialog, SettingsState, TextCapture,
+    ThemeApplyMode, ThemesState, TransferDialogMode, WelcomeState, WorkbenchApp, WorkbenchPrefs,
+    WorkbenchSection, WorkbenchTab,
 };
 pub use gallery::GalleryState;
 pub use inspector::{ColorPickerMode, ColorSlot, InspectorRow, InspectorState, InspectorTarget};
@@ -206,7 +213,7 @@ pub fn render_workbench_frame(frame: &mut Frame<'_>, app: &mut WorkbenchApp) {
         area,
         app.config_status.is_degraded(),
         app.inspector_overlay_open,
-        app.config.lines.len().max(1),
+        app.effective_preview_config().lines.len().max(1),
     );
     app.refresh_previews(prelim.preview_inner.width.max(1));
     let layout = WorkbenchLayout::compute(
@@ -362,6 +369,7 @@ mod tests {
             ConfigStatus::DefaultNewFile,
             RenderOptions::default(),
         );
+        app.welcome.open = false;
         let events = [
             Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
             Event::Key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE)),
@@ -379,6 +387,19 @@ mod tests {
         assert_eq!(app.focused_section, WorkbenchSection::BottomBar);
         assert_eq!(app.mock_scenario, MockScenario::ToolConfirm);
         assert_eq!(app.config.lines.len(), 2);
+        // Dirty quit guard intercepts 'q' before discarding.
+        assert!(!app.should_quit);
+        assert!(matches!(app.dialogs.active, ActiveDialog::QuitGuard(_)));
+
+        let _ = run_headless_events(
+            &mut app,
+            120,
+            35,
+            &[Event::Key(KeyEvent::new(
+                KeyCode::Char('d'),
+                KeyModifiers::NONE,
+            ))],
+        );
         assert!(app.should_quit);
     }
 }

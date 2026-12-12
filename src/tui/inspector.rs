@@ -1017,7 +1017,8 @@ pub fn commit_text_capture(app: &mut WorkbenchApp) -> bool {
         TextCapture::None
         | TextCapture::GallerySearch
         | TextCapture::SettingsDefaultSeparator
-        | TextCapture::SettingsHexColor { .. } => false,
+        | TextCapture::SettingsHexColor { .. }
+        | TextCapture::DialogPath => false,
         TextCapture::InspectorText { row_index } => {
             let rows = build_inspector_rows(app);
             match rows.get(row_index) {
@@ -1824,12 +1825,14 @@ mod tests {
     use crate::render::RenderOptions;
 
     fn test_app() -> WorkbenchApp {
-        WorkbenchApp::new(
+        let mut app = WorkbenchApp::new(
             Config::default(),
             None,
             ConfigStatus::DefaultNewFile,
             RenderOptions::default(),
-        )
+        );
+        app.welcome.open = false;
+        app
     }
 
     #[test]

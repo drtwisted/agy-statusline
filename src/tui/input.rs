@@ -4,7 +4,14 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use crate::tui::app::{TextCapture, WorkbenchApp, WorkbenchSection, WorkbenchTab};
+use crate::tui::app::{
+    TextCapture, TransferDialogMode, WorkbenchApp, WorkbenchSection, WorkbenchTab,
+};
+use crate::tui::dialogs::{
+    commit_dialog_text_capture, handle_dialog_click, handle_dialog_key, handle_dialog_scroll,
+    open_help_dialog, open_import_export_dialog, open_quit_guard_dialog,
+};
+use crate::tui::host_tab::{handle_host_click, handle_host_key};
 use crate::tui::inspector::{
     InspectorRow, InspectorTarget, apply_inspector_row, build_inspector_rows, commit_text_capture,
     handle_inspector_click,
@@ -17,6 +24,10 @@ use crate::tui::interaction::{
 use crate::tui::settings::{
     SettingsRow, apply_settings_row, build_settings_rows, commit_settings_text_capture,
     handle_settings_click, jump_settings_bottom, jump_settings_top, move_settings_row,
+};
+use crate::tui::themes::{handle_themes_click, handle_themes_key, move_theme_selection};
+use crate::tui::welcome::{
+    apply_welcome_row, dismiss_welcome, handle_welcome_click, move_welcome_row,
 };
 
 /// Routes a single `crossterm::event::Event` through `app`.
@@ -49,8 +60,22 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
         return;
     }
 
+    if app.dialogs.is_open() {
+        handle_dialog_key(app, key.code);
+        return;
+    }
+
+    if app.welcome.open {
+        handle_welcome_key(app, key.code);
+        return;
+    }
+
     if ctrl {
         match key.code {
+            KeyCode::Char('s' | 'S') => {
+                app.try_save_config(false);
+                return;
+            }
             KeyCode::Char('z') if shift => {
                 app.redo();
                 return;
@@ -83,7 +108,31 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
 
     match key.code {
         KeyCode::Char('q') => {
-            app.should_quit = true;
+            if app.is_dirty() {
+                open_quit_guard_dialog(app);
+            } else {
+                app.should_quit = true;
+            }
+        }
+        KeyCode::F(4) => {
+            app.set_tab(WorkbenchTab::Themes);
+            app.focus_section(WorkbenchSection::MainPane);
+        }
+        KeyCode::F(6) | KeyCode::Char('I') => {
+            open_import_export_dialog(app, TransferDialogMode::Import);
+        }
+        KeyCode::Char('E') => {
+            open_import_export_dialog(app, TransferDialogMode::Export);
+        }
+        KeyCode::F(7) => {
+            app.set_tab(WorkbenchTab::Host);
+            app.focus_section(WorkbenchSection::MainPane);
+        }
+        KeyCode::F(8) => {
+            app.open_corrupt_overwrite_dialog(false);
+        }
+        KeyCode::Char('?') => {
+            open_help_dialog(app);
         }
         KeyCode::Esc => {
             if app.interaction.is_active() || app.inspector_overlay_open {
@@ -187,6 +236,8 @@ fn handle_text_capture_key(app: &mut WorkbenchApp, key: KeyEvent, ctrl: bool, al
             if app.text_capture == TextCapture::GallerySearch {
                 app.text_capture = TextCapture::None;
                 sync_inspector_to_gallery(app);
+            } else if app.text_capture == TextCapture::DialogPath {
+                commit_dialog_text_capture(app);
             } else if matches!(
                 app.text_capture,
                 TextCapture::SettingsDefaultSeparator | TextCapture::SettingsHexColor { .. }
@@ -235,11 +286,16 @@ fn dispatch_section_key(app: &mut WorkbenchApp, code: KeyCode, uses_overlay: boo
             _ => {}
         },
         WorkbenchSection::MainPane => {
-            if !matches!(
-                app.active_tab,
-                WorkbenchTab::StatusLine | WorkbenchTab::WindowTitle
-            ) {
-                return;
+            match app.active_tab {
+                WorkbenchTab::Themes => {
+                    handle_themes_key(app, code);
+                    return;
+                }
+                WorkbenchTab::Host => {
+                    handle_host_key(app, code);
+                    return;
+                }
+                WorkbenchTab::StatusLine | WorkbenchTab::WindowTitle => {}
             }
             let total = app.gallery.filtered(&app.registry).len();
             let cols = app
@@ -341,6 +397,48 @@ fn dispatch_section_key(app: &mut WorkbenchApp, code: KeyCode, uses_overlay: boo
 
 /// Routes mouse clicks, moves, opt-in drag-and-drop, and hovered-pane scroll wheel events.
 pub fn handle_mouse_event(app: &mut WorkbenchApp, mouse: MouseEvent) {
+    if app.dialogs.is_open() {
+        app.interaction.pointer_pos = Some((mouse.column, mouse.row));
+        match mouse.kind {
+            MouseEventKind::ScrollUp => handle_dialog_scroll(app, -1),
+            MouseEventKind::ScrollDown => handle_dialog_scroll(app, 1),
+            MouseEventKind::Down(MouseButton::Left) => {
+                if app.is_text_input_active() {
+                    app.cancel_text_capture();
+                }
+                handle_dialog_click(app, mouse.column, mouse.row);
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    if app.welcome.open {
+        app.interaction.pointer_pos = Some((mouse.column, mouse.row));
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                if rect_contains(app.welcome.window_rect, mouse.column, mouse.row) {
+                    app.welcome.scroll_offset = app.welcome.scroll_offset.saturating_sub(1);
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if rect_contains(app.welcome.window_rect, mouse.column, mouse.row) {
+                    let max_scroll = app
+                        .welcome
+                        .last_row_count
+                        .saturating_sub(app.welcome.last_visible_rows.max(1));
+                    app.welcome.scroll_offset =
+                        app.welcome.scroll_offset.saturating_add(1).min(max_scroll);
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                handle_welcome_click(app, mouse.column, mouse.row);
+            }
+            _ => {}
+        }
+        return;
+    }
+
     if app.settings.open {
         app.interaction.pointer_pos = Some((mouse.column, mouse.row));
         match mouse.kind {
@@ -406,12 +504,23 @@ fn handle_left_click(app: &mut WorkbenchApp, col: u16, row: u16) {
     if let Some(insp_rect) = layout.inspector_pane
         && rect_contains(insp_rect, col, row)
     {
-        app.interaction.hover = HoverTarget::Inspector;
-        handle_inspector_click(app, col, row);
+        if matches!(
+            app.active_tab,
+            WorkbenchTab::StatusLine | WorkbenchTab::WindowTitle
+        ) {
+            app.interaction.hover = HoverTarget::Inspector;
+            handle_inspector_click(app, col, row);
+        }
         return;
     }
 
-    // 2. Top chrome & bottom line action buttons.
+    // 2. Top chrome, F8 banner, & bottom line action buttons.
+    if let Some(banner_rect) = layout.degraded_banner
+        && rect_contains(banner_rect, col, row)
+    {
+        app.open_corrupt_overwrite_dialog(false);
+        return;
+    }
     if rect_contains(layout.settings_button_rect, col, row) {
         app.toggle_settings();
         return;
@@ -430,6 +539,20 @@ fn handle_left_click(app: &mut WorkbenchApp, col: u16, row: u16) {
         app.apply_line_action(action);
         app.focus_section(WorkbenchSection::BottomBar);
         return;
+    }
+
+    // 3. Themes and Host tab bodies inside MainPane.
+    if rect_contains(layout.main_pane, col, row) {
+        if app.active_tab == WorkbenchTab::Themes {
+            app.focus_section(WorkbenchSection::MainPane);
+            handle_themes_click(app, col, row);
+            return;
+        }
+        if app.active_tab == WorkbenchTab::Host {
+            app.focus_section(WorkbenchSection::MainPane);
+            handle_host_click(app, col, row);
+            return;
+        }
     }
 
     // 3. Gallery search bar and category filter chips.
@@ -489,17 +612,39 @@ fn handle_scroll_wheel(app: &mut WorkbenchApp, col: u16, row: u16, delta: isize)
         return;
     }
 
-    if rect_contains(layout.main_pane, col, row)
-        && matches!(
-            app.active_tab,
-            WorkbenchTab::StatusLine | WorkbenchTab::WindowTitle
-        )
-    {
-        let total = app.gallery.filtered(&app.registry).len();
-        let cols = layout.gallery_columns.max(1);
-        let vis = app.gallery.last_visible_rows.max(1);
-        app.gallery.scroll_by(delta, total, cols, vis);
-        return;
+    if rect_contains(layout.main_pane, col, row) {
+        match app.active_tab {
+            WorkbenchTab::StatusLine | WorkbenchTab::WindowTitle => {
+                let total = app.gallery.filtered(&app.registry).len();
+                let cols = layout.gallery_columns.max(1);
+                let vis = app.gallery.last_visible_rows.max(1);
+                app.gallery.scroll_by(delta, total, cols, vis);
+                return;
+            }
+            WorkbenchTab::Themes => {
+                move_theme_selection(app, delta);
+                return;
+            }
+            WorkbenchTab::Host => {
+                let max_scroll = app
+                    .host_tab
+                    .last_row_count
+                    .saturating_sub(app.host_tab.last_visible_rows.max(1));
+                if delta >= 0 {
+                    app.host_tab.scroll_offset = app
+                        .host_tab
+                        .scroll_offset
+                        .saturating_add(delta.unsigned_abs())
+                        .min(max_scroll);
+                } else {
+                    app.host_tab.scroll_offset = app
+                        .host_tab
+                        .scroll_offset
+                        .saturating_sub(delta.unsigned_abs());
+                }
+                return;
+            }
+        }
     }
 
     if rect_contains(layout.bottom_bar, col, row) {
@@ -509,6 +654,24 @@ fn handle_scroll_wheel(app: &mut WorkbenchApp, col: u16, row: u16, delta: isize)
             app.selected_line.saturating_sub(delta.unsigned_abs())
         };
         app.select_line(next);
+    }
+}
+
+fn handle_welcome_key(app: &mut WorkbenchApp, code: KeyCode) {
+    match code {
+        KeyCode::Esc => dismiss_welcome(app),
+        KeyCode::Up | KeyCode::Char('k') => move_welcome_row(app, -1),
+        KeyCode::Down | KeyCode::Char('j') => move_welcome_row(app, 1),
+        KeyCode::Left | KeyCode::Char('h') => {
+            apply_welcome_row(app, app.welcome.selected_row, -1);
+        }
+        KeyCode::Right | KeyCode::Char('l') => {
+            apply_welcome_row(app, app.welcome.selected_row, 1);
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            apply_welcome_row(app, app.welcome.selected_row, 0);
+        }
+        _ => {}
     }
 }
 
@@ -655,12 +818,14 @@ mod tests {
     use crate::tui::render_workbench_frame;
 
     fn test_app() -> WorkbenchApp {
-        WorkbenchApp::new(
+        let mut app = WorkbenchApp::new(
             Config::default(),
             None,
             ConfigStatus::DefaultNewFile,
             RenderOptions::default(),
-        )
+        );
+        app.welcome.open = false;
+        app
     }
 
     #[test]

@@ -12,12 +12,16 @@ use crate::render::{
     DEFAULT_TITLE_SEPARATOR, display_width_plain, sanitize_title_separator, sanitize_title_text,
 };
 use crate::tui::app::{LineAction, WorkbenchApp, WorkbenchSection, WorkbenchTab};
+use crate::tui::dialogs::render_active_dialog;
 use crate::tui::gallery::render_gallery;
+use crate::tui::host_tab::{render_host_details, render_host_pane};
 use crate::tui::inspector::render_inspector;
 use crate::tui::interaction::{CellFeedback, TitleHitSpan};
 use crate::tui::layout::{LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout};
 use crate::tui::render_bridge::rendered_status_line_to_ratatui_lines;
 use crate::tui::settings::render_settings_window;
+use crate::tui::themes::{render_themes_details, render_themes_pane};
+use crate::tui::welcome::render_welcome_window;
 use crate::widgets::{MockScenario, WidgetOutput};
 
 /// Renders the entire workbench frame for `app` using pre-computed `layout`.
@@ -37,6 +41,12 @@ pub fn render_chrome(frame: &mut Frame<'_>, app: &mut WorkbenchApp, layout: &Wor
     render_footer(frame, app, layout.footer);
     if app.settings.open {
         render_settings_window(frame, app, layout.middle_area);
+    }
+    if app.welcome.open {
+        render_welcome_window(frame, app, layout.middle_area);
+    }
+    if app.dialogs.is_open() {
+        render_active_dialog(frame, app, layout.area);
     }
 }
 
@@ -84,8 +94,8 @@ pub fn render_title_bar(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
 
     let ctx = app.mock_scenario.build_context();
     let hover_feedback = app.prefs().hover_feedback;
-    let raw_sep = app
-        .config
+    let preview_cfg = app.effective_preview_config().clone();
+    let raw_sep = preview_cfg
         .title
         .separator
         .as_deref()
@@ -95,7 +105,7 @@ pub fn render_title_bar(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
 
     let mut spans = vec![label];
     let mut cursor_x = area.x.saturating_add(7);
-    let max_x = if let Some(max_len) = app.config.title.max_length {
+    let max_x = if let Some(max_len) = preview_cfg.title.max_length {
         area.x
             .saturating_add(7)
             .saturating_add(u16::try_from(max_len).unwrap_or(u16::MAX))
@@ -106,14 +116,14 @@ pub fn render_title_bar(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
 
     let mut part_idx = 0usize;
     let mut prev_hidden = false;
-    for (widget_index, instance) in app.config.title.widgets.iter().enumerate() {
+    for (widget_index, instance) in preview_cfg.title.widgets.iter().enumerate() {
         let eval = crate::widgets::RenderEvalOptions {
             merge_target_hidden: prev_hidden,
             home_dir: app.render_options.home_dir.clone(),
         };
         let out = app
             .registry
-            .render_widget(&ctx, instance, &app.config.globals, eval);
+            .render_widget(&ctx, instance, &preview_cfg.globals, eval);
         match out {
             WidgetOutput::Hidden => {
                 if instance.widget_type != widget_ids::SEPARATOR
@@ -312,6 +322,16 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
                 .add_modifier(Modifier::BOLD),
         ));
     }
+    if let Some(badge) = app.preview_badge() {
+        row2_spans.push(Span::raw(" "));
+        row2_spans.push(Span::styled(
+            badge,
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
 
     frame.render_widget(
         Paragraph::new(Line::from(row2_spans)),
@@ -382,8 +402,11 @@ pub fn render_middle_workspace(
                 render_gallery(frame, app, main_inner, layout.gallery_columns);
             }
         }
-        WorkbenchTab::Themes | WorkbenchTab::Host => {
-            render_tab_placeholder_body(frame, app, layout, main_inner);
+        WorkbenchTab::Themes => {
+            render_themes_pane(frame, app, main_inner);
+        }
+        WorkbenchTab::Host => {
+            render_host_pane(frame, app, main_inner);
         }
     }
 
@@ -392,10 +415,11 @@ pub fn render_middle_workspace(
             frame.render_widget(Clear, insp_rect);
         }
         let insp_focused = app.focused_section == WorkbenchSection::Inspector;
-        let insp_title = if layout.mode.uses_overlay_inspector() {
-            " [3] Inspector Overlay (Esc/Tab) "
-        } else {
-            " [3] Property Inspector "
+        let insp_title = match app.active_tab {
+            WorkbenchTab::Themes => " [3] Theme Details ",
+            WorkbenchTab::Host => " [3] Host Diagnostics ",
+            _ if layout.mode.uses_overlay_inspector() => " [3] Inspector Overlay (Esc/Tab) ",
+            _ => " [3] Property Inspector ",
         };
         let insp_block = Block::default()
             .borders(Borders::ALL)
@@ -403,7 +427,11 @@ pub fn render_middle_workspace(
             .title(insp_title);
         let insp_inner = insp_block.inner(insp_rect);
         frame.render_widget(insp_block, insp_rect);
-        render_inspector(frame, app, insp_inner);
+        match app.active_tab {
+            WorkbenchTab::Themes => render_themes_details(frame, app, insp_inner),
+            WorkbenchTab::Host => render_host_details(frame, app, insp_inner),
+            _ => render_inspector(frame, app, insp_inner),
+        }
     }
 }
 
@@ -530,39 +558,6 @@ fn render_window_title_strip(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
-}
-
-fn render_tab_placeholder_body(
-    frame: &mut Frame<'_>,
-    app: &WorkbenchApp,
-    layout: &WorkbenchLayout,
-    area: Rect,
-) {
-    let config_label = app
-        .config_path
-        .as_ref()
-        .map_or_else(|| "<in-memory>".to_owned(), |p| p.display().to_string());
-    let dirty_label = if app.is_dirty() { "dirty (*)" } else { "clean" };
-    let body_lines = vec![
-        Line::from(format!(
-            "Tab: {} | Scenario: {} ({})",
-            app.active_tab.label(),
-            app.mock_scenario.display_name(),
-            app.mock_scenario.description(),
-        )),
-        Line::from(format!(
-            "Config: {config_label} | State: {dirty_label} | Undo: {} Redo: {}",
-            app.history.undo_len(),
-            app.history.redo_len()
-        )),
-        Line::from(format!(
-            "Gallery Columns: {} | Lines: {} | Selected Line: {}",
-            layout.gallery_columns,
-            app.config.lines.len(),
-            app.selected_line.saturating_add(1)
-        )),
-    ];
-    frame.render_widget(Paragraph::new(body_lines), area);
 }
 
 /// Renders the Bottom Live Status Line preview (`[4]`) and `[+Line] [-Line] [Clone] [Clear]` actions.
@@ -702,8 +697,19 @@ fn render_bottom_header(
         );
     }
 
-    // Surface [ACTIVE] / [SWAP] / [PLACE] indicator in remaining bottom_header budget.
-    if let Some((badge_text, badge_style)) = interaction_header_badge(app) {
+    // Surface [ACTIVE] / [SWAP] / [PLACE] or [PREVIEW: <name>] indicator in bottom_header.
+    let badge = interaction_header_badge(app).or_else(|| {
+        app.preview_badge().map(|b| {
+            (
+                format!(" {b} "),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        })
+    });
+    if let Some((badge_text, badge_style)) = badge {
         let avail = first_btn_x.saturating_sub(header_end_x);
         let badge_w = u16::try_from(badge_text.chars().count()).unwrap_or(0);
         if avail >= badge_w && badge_w > 0 {
@@ -817,7 +823,7 @@ fn interaction_header_badge(app: &WorkbenchApp) -> Option<(String, Style)> {
 /// Renders the 1-row Footer shortcut bar.
 pub fn render_footer(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
     let mut text = String::from(
-        "1-4 Focus | hjkl/Arrows | / Search | [/] Reorder | Tab Switch | m Mock | , Settings | Ctrl+Z/Y Undo/Redo | q Quit",
+        "1-4 Focus | hjkl | / Search | F4 Themes | F6/I/E Transfer | F7 Host | , Settings | ? Help | Ctrl+S Save | q Quit",
     );
     if let Some(msg) = &app.status_message {
         text = format!("{msg} | {text}");
