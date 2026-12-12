@@ -1,0 +1,647 @@
+//! Structured render IR, injectable options, and minimal v2 extension seams.
+
+use crate::config::{ColorLevel, ColorSpec, Config, GlobalConfig, WidgetInstance};
+use crate::ingest::RenderContext;
+use crate::render::color::{ColorEnv, ResolvedColorLevel, format_styled_text, resolve_color_level};
+use crate::render::style::{
+    InheritedColors, ResolvedStyle, resolve_separator_style, resolve_span_style,
+};
+use crate::render::width::{display_width_plain, strip_ansi};
+use crate::widgets::RenderedSegment;
+
+/// Pure, injectable rendering options controlling width resolution, color depth, and `~` paths.
+///
+/// [`RenderOptions::default()`] performs zero process-environment reads so tests remain
+/// deterministic regardless of shell `NO_COLOR`, `COLORTERM`, `TERM`, `COLUMNS`, or `HOME`.
+/// Use [`RenderOptions::from_env()`] in CLI/production entrypoints to snapshot the host environment.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenderOptions {
+    /// Explicit terminal column width override (highest precedence).
+    pub terminal_width_override: Option<usize>,
+    /// Explicit color capability ceiling override.
+    pub color_level_override: Option<ColorLevel>,
+    /// Optional environment snapshot used when resolving [`ColorLevel::Auto`].
+    pub color_env: Option<ColorEnv>,
+    /// Optional home directory override used by `cwd` for `~` abbreviation.
+    pub home_dir: Option<String>,
+    /// Optional `COLUMNS` environment value used as lowest-precedence bounded width fallback.
+    pub columns_env: Option<String>,
+}
+
+impl RenderOptions {
+    /// Snapshots `NO_COLOR`, `COLORTERM`, `TERM`, `COLUMNS`, and `HOME`/`USERPROFILE` from the
+    /// current process environment.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let home_dir = read_non_empty_env("HOME").or_else(|| read_non_empty_env("USERPROFILE"));
+        Self {
+            terminal_width_override: None,
+            color_level_override: None,
+            color_env: Some(ColorEnv::from_env()),
+            home_dir,
+            columns_env: std::env::var("COLUMNS").ok(),
+        }
+    }
+
+    /// Sets an explicit terminal column width override.
+    #[must_use]
+    pub const fn with_terminal_width(mut self, width: usize) -> Self {
+        self.terminal_width_override = Some(width);
+        self
+    }
+
+    /// Sets an explicit color capability override.
+    #[must_use]
+    pub const fn with_color_level(mut self, level: ColorLevel) -> Self {
+        self.color_level_override = Some(level);
+        self
+    }
+
+    /// Injects a deterministic [`ColorEnv`] snapshot for [`ColorLevel::Auto`] resolution.
+    #[must_use]
+    pub fn with_color_env(mut self, env: ColorEnv) -> Self {
+        self.color_env = Some(env);
+        self
+    }
+
+    /// Sets an explicit home directory override for `cwd` `~` abbreviation.
+    #[must_use]
+    pub fn with_home_dir(mut self, home_dir: impl Into<String>) -> Self {
+        self.home_dir = Some(home_dir.into());
+        self
+    }
+
+    /// Injects a `COLUMNS` environment string for fallback width resolution.
+    #[must_use]
+    pub fn with_columns_env(mut self, columns: impl Into<String>) -> Self {
+        self.columns_env = Some(columns.into());
+        self
+    }
+
+    /// Resolves effective terminal width in precedence order:
+    /// `terminal_width_override` -> `ctx.payload.terminal_width` -> positive `columns_env` -> `None`.
+    #[must_use]
+    pub fn resolve_terminal_width(&self, ctx: &RenderContext) -> Option<usize> {
+        self.terminal_width_override
+            .or(ctx.payload.terminal_width)
+            .or_else(|| self.columns_env.as_deref().and_then(parse_positive_columns))
+    }
+
+    /// Resolves the effective [`ResolvedColorLevel`] from `color_level_override`, `globals`, and
+    /// `color_env` (defaulting to an empty [`ColorEnv`] when `color_env` is `None`).
+    #[must_use]
+    pub fn resolve_color_level(&self, globals: &GlobalConfig) -> ResolvedColorLevel {
+        let requested = self.color_level_override.unwrap_or(globals.color_level);
+        match self.color_env.as_ref() {
+            Some(env) => resolve_color_level(requested, env),
+            None => resolve_color_level(requested, &ColorEnv::default()),
+        }
+    }
+}
+
+fn read_non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn parse_positive_columns(raw: &str) -> Option<usize> {
+    raw.trim().parse::<usize>().ok().filter(|&cols| cols > 0)
+}
+
+/// Escape-free styled text run occupying a contiguous half-open column range `[start_col, end_col)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyledRun {
+    /// Visible UTF-8 text without raw ANSI SGR or OSC 8 escape sequences.
+    pub text: String,
+    /// Resolved foreground color before `ColorLevel` downsampling.
+    pub fg: Option<ColorSpec>,
+    /// Resolved background color before `ColorLevel` downsampling.
+    pub bg: Option<ColorSpec>,
+    /// Whether SGR bold is enabled for this run.
+    pub bold: bool,
+    /// Whether SGR dim is enabled for this run.
+    pub dim: bool,
+    /// Optional sanitized OSC 8 hyperlink URL.
+    pub hyperlink: Option<String>,
+    /// Original index in `config.lines[line_index].widgets` when this run belongs to a widget
+    /// (including its padding), or `None` for separators and flex spacers.
+    pub widget_index: Option<usize>,
+    /// Inclusive starting column on the rendered line.
+    pub start_col: usize,
+    /// Exclusive ending column on the rendered line.
+    pub end_col: usize,
+}
+
+impl StyledRun {
+    /// Creates a [`StyledRun`] from a [`ResolvedStyle`]; column bounds are populated during
+    /// [`RenderedLine::reconcile_runs`].
+    #[must_use]
+    pub fn from_style(
+        text: impl Into<String>,
+        style: ResolvedStyle,
+        hyperlink: Option<String>,
+        widget_index: Option<usize>,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            fg: style.fg,
+            bg: style.bg,
+            bold: style.bold,
+            dim: style.dim,
+            hyperlink,
+            widget_index,
+            start_col: 0,
+            end_col: 0,
+        }
+    }
+
+    /// Returns the [`ResolvedStyle`] associated with this run.
+    #[must_use]
+    pub const fn style(&self) -> ResolvedStyle {
+        ResolvedStyle {
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+        }
+    }
+
+    /// Returns the column span width (`end_col - start_col`).
+    #[must_use]
+    pub const fn width(&self) -> usize {
+        self.end_col.saturating_sub(self.start_col)
+    }
+}
+
+/// Mouse-hit-testable bounding span for a surviving content widget (including its padding).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WidgetHitSpan {
+    /// Zero-based line index inside [`RenderedStatusLine::lines`].
+    pub line_index: usize,
+    /// Original zero-based widget index inside `config.lines[line_index].widgets`.
+    pub widget_index: usize,
+    /// Optional stable widget instance identifier from config.
+    pub widget_id: Option<String>,
+    /// Canonical or custom widget type identifier (`WidgetInstance.widget_type`).
+    pub widget_type: String,
+    /// Inclusive starting column (covering leading padding + content).
+    pub start_col: usize,
+    /// Exclusive ending column (covering content + trailing padding).
+    pub end_col: usize,
+    /// `true` when this widget was shortened during narrow-terminal Stage 3 truncation.
+    pub truncated: bool,
+    /// `true` when this widget rendered merged onto its immediate surviving predecessor.
+    pub merged_with_prev: bool,
+}
+
+impl WidgetHitSpan {
+    /// Returns `true` if `col` falls inside `[start_col, end_col)`.
+    #[must_use]
+    pub const fn contains_col(&self, col: usize) -> bool {
+        col >= self.start_col && col < self.end_col
+    }
+
+    /// Returns the horizontal cell width of this widget span (`end_col - start_col`).
+    #[must_use]
+    pub const fn width(&self) -> usize {
+        self.end_col.saturating_sub(self.start_col)
+    }
+}
+
+/// Single laid-out status bar line containing both serialized ANSI/plain strings and structured IR.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenderedLine {
+    /// Zero-based line index corresponding to `config.lines[line_index]`.
+    pub line_index: usize,
+    /// ANSI + OSC 8 serialized output ready for terminal emission.
+    pub ansi: String,
+    /// Escape-free visible text matching `strip_ansi(&ansi)`.
+    pub plain: String,
+    /// Measured terminal cell width of this line.
+    pub display_width: usize,
+    /// Monotonically tiled style runs covering `[0, display_width)`.
+    pub styled_runs: Vec<StyledRun>,
+    /// Hit-testable bounding spans for surviving content widgets (excluding separators/flex gaps).
+    pub widget_spans: Vec<WidgetHitSpan>,
+}
+
+impl RenderedLine {
+    /// Constructs an empty [`RenderedLine`] at `line_index`.
+    #[must_use]
+    pub fn empty(line_index: usize) -> Self {
+        Self {
+            line_index,
+            ..Self::default()
+        }
+    }
+
+    /// Returns the [`WidgetHitSpan`] covering column `col`, or `None` for separators, flex gaps,
+    /// or out-of-bounds columns.
+    #[must_use]
+    pub fn hit_test(&self, col: usize) -> Option<&WidgetHitSpan> {
+        self.widget_spans.iter().find(|span| span.contains_col(col))
+    }
+
+    /// Retains non-empty runs, recomputes monotonic `[start_col, end_col)` column bounds, updates
+    /// `display_width` and `plain`, and reconciles `widget_spans` from their owned [`StyledRun`]s.
+    pub fn reconcile_runs(&mut self) {
+        self.styled_runs.retain(|run| !run.text.is_empty());
+
+        let mut cursor = 0usize;
+        let mut plain_cap = 0usize;
+        for run in &mut self.styled_runs {
+            let width = display_width_plain(&run.text);
+            run.start_col = cursor;
+            cursor += width;
+            run.end_col = cursor;
+            plain_cap += run.text.len();
+        }
+        self.display_width = cursor;
+
+        let mut plain = String::with_capacity(plain_cap);
+        for run in &self.styled_runs {
+            plain.push_str(&run.text);
+        }
+        self.plain = plain;
+
+        for span in &mut self.widget_spans {
+            let mut min_start: Option<usize> = None;
+            let mut max_end = 0usize;
+            for run in &self.styled_runs {
+                if run.widget_index == Some(span.widget_index) {
+                    min_start = Some(min_start.map_or(run.start_col, |cur| cur.min(run.start_col)));
+                    max_end = max_end.max(run.end_col);
+                }
+            }
+            if let Some(start) = min_start {
+                span.start_col = start;
+                span.end_col = max_end;
+            } else {
+                let anchor = span.start_col.min(self.display_width);
+                span.start_col = anchor;
+                span.end_col = anchor;
+            }
+        }
+    }
+
+    /// Rebuilds [`Self::ansi`] from [`Self::styled_runs`] at `color_level`.
+    pub fn serialize_ansi(&mut self, color_level: ResolvedColorLevel) {
+        let estimated: usize = self.styled_runs.iter().map(|run| run.text.len() + 24).sum();
+        let mut out = String::with_capacity(estimated);
+        for run in &self.styled_runs {
+            out.push_str(&format_styled_text(
+                &run.text,
+                run.fg,
+                run.bg,
+                run.bold,
+                run.dim,
+                run.hyperlink.as_deref(),
+                color_level,
+            ));
+        }
+        self.ansi = out;
+    }
+
+    /// Reconciles run bounds, `plain`, `display_width`, and `widget_spans`, then serializes `ansi`
+    /// at `color_level`.
+    pub fn finalize(&mut self, color_level: ResolvedColorLevel) {
+        self.reconcile_runs();
+        self.serialize_ansi(color_level);
+    }
+}
+
+/// Complete multi-line status bar render result.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenderedStatusLine {
+    /// Ordered rendered lines matching `config.lines` 1:1.
+    pub lines: Vec<RenderedLine>,
+}
+
+impl RenderedStatusLine {
+    /// Looks up the surviving widget hit span at `(line_index, col)`.
+    #[must_use]
+    pub fn hit_test(&self, line_index: usize, col: usize) -> Option<&WidgetHitSpan> {
+        self.lines
+            .get(line_index)
+            .and_then(|line| line.hit_test(col))
+    }
+
+    /// Joins every line's ANSI + OSC 8 string with `"\n"`.
+    #[must_use]
+    pub fn to_ansi_string(&self) -> String {
+        let mut out = String::new();
+        for (idx, line) in self.lines.iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            out.push_str(&line.ansi);
+        }
+        out
+    }
+
+    /// Joins every line's escape-free plain text with `"\n"`.
+    #[must_use]
+    pub fn to_plain_string(&self) -> String {
+        let mut out = String::new();
+        for (idx, line) in self.lines.iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            out.push_str(&line.plain);
+        }
+        out
+    }
+}
+
+/// Post-layout hook invoked across all [`RenderedLine`]s before final ANSI serialization.
+///
+/// Reserved for v2 features such as multi-cell RGB gradients (`E4`) and cross-line Powerline
+/// column alignment (`E8`).
+pub trait RenderPostProcessor: Send + Sync {
+    /// Mutates laid-out lines (such as recoloring or padding [`RenderedLine::styled_runs`]) prior
+    /// to final [`RenderedLine::finalize`] reconciliation and ANSI emission.
+    fn process(&self, config: &Config, lines: &mut [RenderedLine]);
+}
+
+/// Default v1 [`RenderPostProcessor`] that leaves laid-out lines unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NoopPostProcessor;
+
+impl RenderPostProcessor for NoopPostProcessor {
+    fn process(&self, _config: &Config, _lines: &mut [RenderedLine]) {}
+}
+
+/// Context passed to [`SeparatorRenderer::render_separator`] for an adjacent content widget pair.
+#[derive(Debug, Clone, Copy)]
+pub struct SeparatorSlotContext<'a> {
+    /// Zero-based index of the line being composed.
+    pub line_index: usize,
+    /// Global configuration defaults.
+    pub globals: &'a GlobalConfig,
+    /// Original widget index of an explicit `separator` widget at this boundary, if present.
+    pub explicit_widget_index: Option<usize>,
+    /// Instance configuration of the explicit `separator` widget, if present.
+    pub explicit_instance: Option<&'a WidgetInstance>,
+    /// Rendered segment of the explicit `separator` widget, if present.
+    pub explicit_segment: Option<&'a RenderedSegment>,
+    /// Original widget index of the surviving content widget immediately to the left.
+    pub left_widget_index: usize,
+    /// Configuration of the surviving content widget immediately to the left.
+    pub left_instance: &'a WidgetInstance,
+    /// Resolved base style of the left content widget.
+    pub left_style: ResolvedStyle,
+    /// Original widget index of the surviving content widget immediately to the right.
+    pub right_widget_index: usize,
+    /// Configuration of the surviving content widget immediately to the right.
+    pub right_instance: &'a WidgetInstance,
+    /// Resolved base style of the right content widget.
+    pub right_style: ResolvedStyle,
+}
+
+/// Resolved separator text and terminal style emitted between two adjacent content widgets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSeparator {
+    /// Escape-free visible text of the separator.
+    pub text: String,
+    /// Terminal style applied to [`Self::text`].
+    pub style: ResolvedStyle,
+}
+
+impl ResolvedSeparator {
+    /// Creates a [`ResolvedSeparator`] with `text` and `style`.
+    #[must_use]
+    pub fn new(text: impl Into<String>, style: ResolvedStyle) -> Self {
+        Self {
+            text: text.into(),
+            style,
+        }
+    }
+}
+
+/// Strategy resolving separator text and style between adjacent non-merged content widgets.
+///
+/// Defaults to [`StandardSeparatorRenderer`] in v1; v2 Powerline (`E8`) swaps in directional
+/// glyph and background-bridging separators through this seam.
+pub trait SeparatorRenderer: Send + Sync {
+    /// Resolves the separator to render at `ctx`, or `None` if no separator should be inserted.
+    fn render_separator(&self, ctx: &SeparatorSlotContext<'_>) -> Option<ResolvedSeparator>;
+}
+
+/// Default v1 [`SeparatorRenderer`] honoring explicit `separator` widgets and
+/// `globals.default_separator`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StandardSeparatorRenderer;
+
+impl SeparatorRenderer for StandardSeparatorRenderer {
+    fn render_separator(&self, ctx: &SeparatorSlotContext<'_>) -> Option<ResolvedSeparator> {
+        if let (Some(segment), Some(instance)) = (ctx.explicit_segment, ctx.explicit_instance) {
+            let text = segment.plain_text();
+            if text.is_empty() {
+                return None;
+            }
+            let style = segment.spans.first().map_or_else(
+                || resolve_separator_style(ctx.globals),
+                |span| resolve_span_style(span, instance, ctx.globals, InheritedColors::default()),
+            );
+            return Some(ResolvedSeparator::new(text, style));
+        }
+
+        let raw_default = ctx.globals.default_separator.as_deref()?;
+        let stripped = strip_ansi(raw_default);
+        let text: String = stripped
+            .chars()
+            .filter(|ch| !ch.is_ascii_control())
+            .collect();
+        if text.is_empty() {
+            return None;
+        }
+        Some(ResolvedSeparator::new(
+            text,
+            resolve_separator_style(ctx.globals),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::BasicColor;
+    use crate::ingest::{PayloadDecodeStatus, StdinPayload};
+    use crate::widgets::OutputSpan;
+
+    #[test]
+    fn render_options_default_is_pure_and_resolves_width_and_color_precedence() {
+        let opts = RenderOptions::default();
+        assert_eq!(opts.terminal_width_override, None);
+        assert_eq!(opts.color_level_override, None);
+        assert_eq!(opts.color_env, None);
+        assert_eq!(opts.home_dir, None);
+        assert_eq!(opts.columns_env, None);
+
+        let globals = GlobalConfig::default();
+        assert_eq!(
+            opts.resolve_color_level(&globals),
+            ResolvedColorLevel::Basic16
+        );
+
+        let mut ctx = RenderContext::new(
+            StdinPayload::default(),
+            PayloadDecodeStatus::Valid,
+            1_700_000_000_000,
+        );
+        assert_eq!(opts.resolve_terminal_width(&ctx), None);
+
+        let with_invalid_cols = opts.clone().with_columns_env("0");
+        assert_eq!(with_invalid_cols.resolve_terminal_width(&ctx), None);
+
+        let with_bad_cols = opts.clone().with_columns_env("wide");
+        assert_eq!(with_bad_cols.resolve_terminal_width(&ctx), None);
+
+        let with_valid_cols = opts.clone().with_columns_env(" 92 ");
+        assert_eq!(with_valid_cols.resolve_terminal_width(&ctx), Some(92));
+
+        ctx.payload.terminal_width = Some(110);
+        assert_eq!(with_valid_cols.resolve_terminal_width(&ctx), Some(110));
+
+        let with_override = with_valid_cols.with_terminal_width(40);
+        assert_eq!(with_override.resolve_terminal_width(&ctx), Some(40));
+
+        let zero_override = RenderOptions::default().with_terminal_width(0);
+        assert_eq!(zero_override.resolve_terminal_width(&ctx), Some(0));
+
+        let truecolor_opts = RenderOptions::default()
+            .with_color_env(ColorEnv {
+                no_color: None,
+                colorterm: Some("truecolor".to_owned()),
+                term: Some("xterm-256color".to_owned()),
+            })
+            .with_color_level(ColorLevel::Ansi256);
+        assert_eq!(
+            truecolor_opts.resolve_color_level(&globals),
+            ResolvedColorLevel::Ansi256
+        );
+    }
+
+    #[test]
+    fn rendered_line_reconcile_serialize_and_hit_test_stay_synchronized() {
+        let mut line = RenderedLine {
+            line_index: 0,
+            ansi: String::new(),
+            plain: String::new(),
+            display_width: 0,
+            styled_runs: vec![
+                StyledRun::from_style(" ", ResolvedStyle::NONE, None, Some(0)),
+                StyledRun::from_style(
+                    "main",
+                    ResolvedStyle {
+                        fg: Some(ColorSpec::Basic(BasicColor::Green)),
+                        bg: None,
+                        bold: true,
+                        dim: false,
+                    },
+                    Some("https://example.com".to_owned()),
+                    Some(0),
+                ),
+                StyledRun::from_style("", ResolvedStyle::NONE, None, Some(0)),
+                StyledRun::from_style(" | ", ResolvedStyle::NONE, None, None),
+                StyledRun::from_style("ctx", ResolvedStyle::NONE, None, Some(2)),
+            ],
+            widget_spans: vec![
+                WidgetHitSpan {
+                    line_index: 0,
+                    widget_index: 0,
+                    widget_id: Some("git".to_owned()),
+                    widget_type: "git_status".to_owned(),
+                    start_col: 0,
+                    end_col: 0,
+                    truncated: false,
+                    merged_with_prev: false,
+                },
+                WidgetHitSpan {
+                    line_index: 0,
+                    widget_index: 2,
+                    widget_id: None,
+                    widget_type: "context_window".to_owned(),
+                    start_col: 0,
+                    end_col: 0,
+                    truncated: false,
+                    merged_with_prev: false,
+                },
+            ],
+        };
+
+        line.finalize(ResolvedColorLevel::Truecolor);
+
+        assert_eq!(line.plain, " main | ctx");
+        assert_eq!(line.display_width, 11);
+        assert_eq!(line.styled_runs.len(), 4);
+        assert_eq!(
+            line.styled_runs
+                .iter()
+                .map(|r| (r.start_col, r.end_col))
+                .collect::<Vec<_>>(),
+            vec![(0, 1), (1, 5), (5, 8), (8, 11)]
+        );
+        assert_eq!(strip_ansi(&line.ansi), " main | ctx");
+        assert!(line.ansi.contains("\x1b]8;;https://example.com\x1b\\"));
+
+        let status = RenderedStatusLine { lines: vec![line] };
+        assert_eq!(status.to_plain_string(), " main | ctx");
+        assert_eq!(status.hit_test(0, 0).unwrap().widget_index, 0);
+        assert_eq!(status.hit_test(0, 4).unwrap().widget_index, 0);
+        assert!(status.hit_test(0, 5).is_none());
+        assert!(status.hit_test(0, 7).is_none());
+        assert_eq!(status.hit_test(0, 8).unwrap().widget_index, 2);
+        assert_eq!(status.hit_test(0, 10).unwrap().widget_index, 2);
+        assert!(status.hit_test(0, 11).is_none());
+        assert!(status.hit_test(1, 0).is_none());
+    }
+
+    #[test]
+    fn standard_separator_renderer_handles_explicit_and_default_separators() {
+        let globals = GlobalConfig {
+            fg: Some(ColorSpec::Basic(BasicColor::White)),
+            global_bold: true,
+            default_separator: Some(" | ".to_owned()),
+            ..GlobalConfig::default()
+        };
+        let left = WidgetInstance::new("agent_state");
+        let right = WidgetInstance::new("cwd");
+        let explicit_inst = WidgetInstance::new("separator");
+        let explicit_seg = RenderedSegment::separator(vec![OutputSpan::muted("::")]);
+
+        let default_ctx = SeparatorSlotContext {
+            line_index: 0,
+            globals: &globals,
+            explicit_widget_index: None,
+            explicit_instance: None,
+            explicit_segment: None,
+            left_widget_index: 0,
+            left_instance: &left,
+            left_style: ResolvedStyle::NONE,
+            right_widget_index: 1,
+            right_instance: &right,
+            right_style: ResolvedStyle::NONE,
+        };
+        let default_sep = StandardSeparatorRenderer
+            .render_separator(&default_ctx)
+            .expect("default separator");
+        assert_eq!(default_sep.text, " | ");
+        assert!(default_sep.style.bold);
+        assert!(!default_sep.style.dim);
+
+        let explicit_ctx = SeparatorSlotContext {
+            explicit_widget_index: Some(1),
+            explicit_instance: Some(&explicit_inst),
+            explicit_segment: Some(&explicit_seg),
+            right_widget_index: 2,
+            ..default_ctx
+        };
+        let explicit_sep = StandardSeparatorRenderer
+            .render_separator(&explicit_ctx)
+            .expect("explicit separator");
+        assert_eq!(explicit_sep.text, "::");
+        assert!(explicit_sep.style.dim);
+    }
+}
