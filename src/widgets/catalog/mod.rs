@@ -1,7 +1,9 @@
 //! Built-in widget catalog grouped by domain.
 
 pub mod agent;
+pub mod budget;
 pub mod env;
+pub mod model;
 pub mod modes;
 pub mod session;
 
@@ -17,6 +19,8 @@ pub(crate) fn register_builtins(registry: &mut WidgetRegistry) {
     modes::register(registry);
     session::register(registry);
     env::register(registry);
+    model::register(registry);
+    budget::register(registry);
 }
 
 /// Strips ASCII control characters (`0x00..=0x1F`, `0x7F`) from span text so widgets
