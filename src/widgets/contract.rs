@@ -1,0 +1,502 @@
+//! Core widget trait, static descriptor metadata, and escape-free structured output contract.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{ColorSpec, GlobalConfig, HideCondition, WidgetInstance};
+use crate::ingest::{DataDemand, RenderContext};
+use crate::widgets::format::sanitize_hyperlink_url;
+use crate::widgets::options::OptionDescriptor;
+
+/// Logical widget group used by the TUI widget gallery and registry filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetCategory {
+    /// Agent execution state, confirmations, activity, subagents, and tasks.
+    AgentRuntime,
+    /// Cycle mode, sandbox mode, Vim mode, and composite mode indicators.
+    ModesControl,
+    /// Session identity, conversation title, account, CLI version, and elapsed clock.
+    SessionIdentity,
+    /// Working directory, terminal width, and host memory metrics.
+    WorkspaceHost,
+    /// Active LLM model, context window occupancy, and context progress bar.
+    ModelContext,
+    /// Token counters, model quota buckets, and USD session cost.
+    UsageBudget,
+    /// Git branch, dirty/diff changes, worktree topology, and remote links.
+    GitVcs,
+    /// Static text, symbols, separators, flex spacers, and custom hyperlinks.
+    LayoutComposition,
+}
+
+impl WidgetCategory {
+    /// All canonical widget categories in deterministic display order.
+    pub const ALL: &[Self] = &[
+        Self::AgentRuntime,
+        Self::ModesControl,
+        Self::SessionIdentity,
+        Self::WorkspaceHost,
+        Self::ModelContext,
+        Self::UsageBudget,
+        Self::GitVcs,
+        Self::LayoutComposition,
+    ];
+
+    /// Stable `snake_case` identifier for this category.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::AgentRuntime => "agent_runtime",
+            Self::ModesControl => "modes_control",
+            Self::SessionIdentity => "session_identity",
+            Self::WorkspaceHost => "workspace_host",
+            Self::ModelContext => "model_context",
+            Self::UsageBudget => "usage_budget",
+            Self::GitVcs => "git_vcs",
+            Self::LayoutComposition => "layout_composition",
+        }
+    }
+
+    /// Human-readable label shown in TUI category headers.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::AgentRuntime => "Agent & Runtime",
+            Self::ModesControl => "Modes & Control",
+            Self::SessionIdentity => "Session & Identity",
+            Self::WorkspaceHost => "Workspace & Host",
+            Self::ModelContext => "Model & Context",
+            Self::UsageBudget => "Usage & Budget",
+            Self::GitVcs => "Git VCS",
+            Self::LayoutComposition => "Layout & Composition",
+        }
+    }
+}
+
+impl fmt::Display for WidgetCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.display_name())
+    }
+}
+
+/// Semantic role of a single span inside a [`RenderedSegment`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpanRole {
+    /// Standard unstyled or widget-default text.
+    #[default]
+    Normal,
+    /// Leading glyph or symbol icon.
+    Icon,
+    /// Descriptive label or prefix text.
+    Label,
+    /// Primary metric or state value.
+    Value,
+    /// Surrounding parentheses or brackets (subject to `dim_parens`).
+    Paren,
+    /// Secondary or muted detail text.
+    Muted,
+}
+
+/// Semantic severity hint attached to a [`RenderedSegment`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// Nominal state without special emphasis.
+    #[default]
+    Normal,
+    /// Informational highlight.
+    Info,
+    /// Healthy or positive state.
+    Success,
+    /// Elevated attention or threshold warning.
+    Warning,
+    /// Error or critical threshold state.
+    Critical,
+}
+
+/// Single escape-free styled text span emitted by a [`Widget`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSpan {
+    /// Visible UTF-8 text without raw ANSI SGR or OSC 8 escape sequences.
+    pub text: String,
+    /// Semantic role used by Wave 6 styling (`dim_parens`, `minimalist`, etc.).
+    pub role: SpanRole,
+    /// Optional widget-suggested foreground color hint.
+    pub fg_hint: Option<ColorSpec>,
+    /// Optional bold style hint.
+    pub bold_hint: Option<bool>,
+    /// Optional dim style hint.
+    pub dim_hint: Option<bool>,
+    /// Optional sanitized hyperlink URL for OSC 8 terminal rendering.
+    pub hyperlink: Option<String>,
+}
+
+impl OutputSpan {
+    /// Creates a new span with visible `text` and semantic `role`.
+    #[must_use]
+    pub fn new(text: impl Into<String>, role: SpanRole) -> Self {
+        Self {
+            text: text.into(),
+            role,
+            fg_hint: None,
+            bold_hint: None,
+            dim_hint: None,
+            hyperlink: None,
+        }
+    }
+
+    /// Creates a [`SpanRole::Normal`] span.
+    #[must_use]
+    pub fn normal(text: impl Into<String>) -> Self {
+        Self::new(text, SpanRole::Normal)
+    }
+
+    /// Creates a [`SpanRole::Icon`] span.
+    #[must_use]
+    pub fn icon(text: impl Into<String>) -> Self {
+        Self::new(text, SpanRole::Icon)
+    }
+
+    /// Creates a [`SpanRole::Label`] span.
+    #[must_use]
+    pub fn label(text: impl Into<String>) -> Self {
+        Self::new(text, SpanRole::Label)
+    }
+
+    /// Creates a [`SpanRole::Value`] span.
+    #[must_use]
+    pub fn value(text: impl Into<String>) -> Self {
+        Self::new(text, SpanRole::Value)
+    }
+
+    /// Creates a [`SpanRole::Paren`] span.
+    #[must_use]
+    pub fn paren(text: impl Into<String>) -> Self {
+        Self::new(text, SpanRole::Paren)
+    }
+
+    /// Creates a [`SpanRole::Muted`] span.
+    #[must_use]
+    pub fn muted(text: impl Into<String>) -> Self {
+        Self::new(text, SpanRole::Muted)
+    }
+
+    /// Attaches a foreground color hint.
+    #[must_use]
+    pub const fn with_fg(mut self, fg: ColorSpec) -> Self {
+        self.fg_hint = Some(fg);
+        self
+    }
+
+    /// Attaches a bold style hint.
+    #[must_use]
+    pub const fn with_bold(mut self, bold: bool) -> Self {
+        self.bold_hint = Some(bold);
+        self
+    }
+
+    /// Attaches a dim style hint.
+    #[must_use]
+    pub const fn with_dim(mut self, dim: bool) -> Self {
+        self.dim_hint = Some(dim);
+        self
+    }
+
+    /// Attaches a sanitized hyperlink URL, stripping ASCII control characters.
+    #[must_use]
+    pub fn with_hyperlink(mut self, raw_url: &str) -> Self {
+        self.hyperlink = sanitize_hyperlink_url(raw_url, false);
+        self
+    }
+
+    /// Attaches a sanitized `http://`/`https://` hyperlink URL, rejecting other schemes.
+    #[must_use]
+    pub fn with_http_hyperlink(mut self, raw_url: &str) -> Self {
+        self.hyperlink = sanitize_hyperlink_url(raw_url, true);
+        self
+    }
+}
+
+/// Ordered collection of spans produced for a visible widget instance.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenderedSegment {
+    /// Ordered visible spans forming this segment.
+    pub spans: Vec<OutputSpan>,
+    /// Marks this segment as an explicit layout separator (`separator` widget).
+    pub is_separator: bool,
+    /// Semantic severity hint for downstream status styling.
+    pub severity: Severity,
+}
+
+impl RenderedSegment {
+    /// Creates a visible segment from `spans`.
+    #[must_use]
+    pub fn new(spans: Vec<OutputSpan>) -> Self {
+        Self {
+            spans,
+            is_separator: false,
+            severity: Severity::Normal,
+        }
+    }
+
+    /// Creates a visible segment containing a single [`SpanRole::Normal`] span.
+    #[must_use]
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self::new(vec![OutputSpan::normal(text)])
+    }
+
+    /// Creates a separator segment (`is_separator = true`).
+    #[must_use]
+    pub fn separator(spans: Vec<OutputSpan>) -> Self {
+        Self {
+            spans,
+            is_separator: true,
+            severity: Severity::Normal,
+        }
+    }
+
+    /// Sets the semantic severity hint on this segment.
+    #[must_use]
+    pub const fn with_severity(mut self, severity: Severity) -> Self {
+        self.severity = severity;
+        self
+    }
+
+    /// Returns concatenated visible text across all spans with zero raw escape bytes.
+    #[must_use]
+    pub fn plain_text(&self) -> String {
+        let total_len: usize = self.spans.iter().map(|span| span.text.len()).sum();
+        let mut out = String::with_capacity(total_len);
+        for span in &self.spans {
+            for ch in span.text.chars() {
+                if !ch.is_ascii_control() {
+                    out.push(ch);
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns `true` when there are no spans or every span has empty visible text.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.spans.iter().all(|span| span.text.is_empty())
+    }
+}
+
+/// Escape-free output produced by [`Widget::render`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum WidgetOutput {
+    /// Widget suppressed itself due to `E7` hide conditions or missing data.
+    #[default]
+    Hidden,
+    /// Expanding spacer signaling Wave 6 layout to distribute remaining horizontal width.
+    FlexSpacer,
+    /// Rendered visible spans and segment metadata.
+    Visible(RenderedSegment),
+}
+
+impl WidgetOutput {
+    /// Returns `true` if the output is [`WidgetOutput::Hidden`].
+    #[must_use]
+    pub const fn is_hidden(&self) -> bool {
+        matches!(self, Self::Hidden)
+    }
+
+    /// Returns `true` if the output is [`WidgetOutput::FlexSpacer`].
+    #[must_use]
+    pub const fn is_flex_spacer(&self) -> bool {
+        matches!(self, Self::FlexSpacer)
+    }
+
+    /// Returns `true` if the output is [`WidgetOutput::Visible`].
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        matches!(self, Self::Visible(_))
+    }
+
+    /// Returns the inner [`RenderedSegment`] when [`WidgetOutput::Visible`].
+    #[must_use]
+    pub const fn as_segment(&self) -> Option<&RenderedSegment> {
+        match self {
+            Self::Visible(segment) => Some(segment),
+            Self::Hidden | Self::FlexSpacer => None,
+        }
+    }
+
+    /// Extracts clean concatenated visible text, or an empty string for `Hidden`/`FlexSpacer`.
+    #[must_use]
+    pub fn plain_text(&self) -> String {
+        match self {
+            Self::Visible(segment) => segment.plain_text(),
+            Self::Hidden | Self::FlexSpacer => String::new(),
+        }
+    }
+}
+
+/// Contextual flags passed by the Wave 6 layout engine during widget evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RenderEvalOptions {
+    /// `true` when this widget's merge target neighbor evaluated to [`WidgetOutput::Hidden`].
+    pub merge_target_hidden: bool,
+}
+
+impl RenderEvalOptions {
+    /// Creates [`RenderEvalOptions`] with `merge_target_hidden` set explicitly.
+    #[must_use]
+    pub const fn with_merge_target_hidden(mut self, hidden: bool) -> Self {
+        self.merge_target_hidden = hidden;
+        self
+    }
+}
+
+/// Static capability flags describing what rendering/config features a widget honors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WidgetCapabilities {
+    /// Honors `raw` / `globals.minimalist` by omitting decorative labels and icons.
+    pub supports_raw: bool,
+    /// Emits [`SpanRole::Paren`] spans that respect `dim_parens`.
+    pub supports_dim_parens: bool,
+    /// Honors `number_format` (`precise`, `compact`, `whole`, `decimals`).
+    pub supports_number_format: bool,
+    /// Can attach sanitized OSC 8 hyperlink URLs to spans.
+    pub supports_hyperlink: bool,
+    /// Acts as a structural layout element (`separator`, `flex_spacer`, etc.).
+    pub is_layout_element: bool,
+}
+
+impl WidgetCapabilities {
+    /// Empty capability set with all flags set to `false`.
+    pub const NONE: Self = Self {
+        supports_raw: false,
+        supports_dim_parens: false,
+        supports_number_format: false,
+        supports_hyperlink: false,
+        is_layout_element: false,
+    };
+}
+
+/// Static, compile-time-constructible metadata describing a widget type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WidgetDescriptor {
+    /// Canonical `snake_case` widget type identifier.
+    pub id: &'static str,
+    /// Human-readable widget name shown in the TUI gallery.
+    pub display_name: &'static str,
+    /// Concise summary of what the widget displays.
+    pub description: &'static str,
+    /// Logical category used for gallery grouping and filtering.
+    pub category: WidgetCategory,
+    /// Search keywords matched case-insensitively by [`crate::widgets::WidgetRegistry::search`].
+    pub keywords: &'static [&'static str],
+    /// Declarative schema of supported widget options.
+    pub options: &'static [OptionDescriptor],
+    /// Subset of `E7` [`HideCondition`] variants meaningful for this widget.
+    pub supported_hide_conditions: &'static [HideCondition],
+    /// Static capability flags.
+    pub capabilities: WidgetCapabilities,
+}
+
+/// Contract implemented by every built-in and custom v2 widget.
+pub trait Widget: Send + Sync {
+    /// Returns the static descriptor metadata for this widget type.
+    fn descriptor(&self) -> &'static WidgetDescriptor;
+
+    /// Returns additional collector demands required for `instance` beyond static config rules.
+    fn demand(&self, _instance: &WidgetInstance) -> DataDemand {
+        DataDemand::default()
+    }
+
+    /// Evaluates the widget against `ctx`, `instance`, `globals`, and `eval`.
+    fn render(
+        &self,
+        ctx: &RenderContext,
+        instance: &WidgetInstance,
+        globals: &GlobalConfig,
+        eval: RenderEvalOptions,
+    ) -> WidgetOutput;
+}
+
+/// Resolves whether a widget instance should render in minimalist/raw mode.
+#[must_use]
+pub const fn effective_raw(instance: &WidgetInstance, globals: &GlobalConfig) -> bool {
+    match instance.raw {
+        Some(raw) => raw,
+        None => globals.minimalist,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::BasicColor;
+
+    #[test]
+    fn segment_plain_text_strips_control_bytes_and_preserves_sanitized_hyperlinks() {
+        let segment = RenderedSegment::new(vec![
+            OutputSpan::icon("🌿").with_fg(ColorSpec::Basic(BasicColor::Green)),
+            OutputSpan::normal(" "),
+            OutputSpan::value("main\x1b[31m")
+                .with_bold(true)
+                .with_hyperlink("https://github.com/org/repo\x07\n"),
+            OutputSpan::paren(" (2)"),
+        ])
+        .with_severity(Severity::Info);
+
+        assert_eq!(segment.plain_text(), "🌿 main[31m (2)");
+        assert_eq!(
+            segment.spans[2].hyperlink.as_deref(),
+            Some("https://github.com/org/repo")
+        );
+
+        let output = WidgetOutput::Visible(segment);
+        assert!(output.is_visible());
+        assert!(!output.is_hidden());
+        assert!(!output.is_flex_spacer());
+        assert_eq!(output.plain_text(), "🌿 main[31m (2)");
+    }
+
+    #[test]
+    fn hidden_and_flex_spacer_outputs_have_empty_plain_text() {
+        assert!(WidgetOutput::Hidden.is_hidden());
+        assert_eq!(WidgetOutput::Hidden.plain_text(), "");
+        assert!(WidgetOutput::Hidden.as_segment().is_none());
+
+        assert!(WidgetOutput::FlexSpacer.is_flex_spacer());
+        assert_eq!(WidgetOutput::FlexSpacer.plain_text(), "");
+        assert!(WidgetOutput::FlexSpacer.as_segment().is_none());
+    }
+
+    #[test]
+    fn effective_raw_prefers_instance_override_over_globals_minimalist() {
+        let mut instance = WidgetInstance::new("model");
+        let globals_min = GlobalConfig {
+            minimalist: true,
+            ..GlobalConfig::default()
+        };
+        assert!(effective_raw(&instance, &globals_min));
+
+        instance.raw = Some(false);
+        assert!(!effective_raw(&instance, &globals_min));
+
+        instance.raw = Some(true);
+        let globals_rich = GlobalConfig {
+            minimalist: false,
+            ..GlobalConfig::default()
+        };
+        assert!(effective_raw(&instance, &globals_rich));
+    }
+
+    #[test]
+    fn widget_category_all_contains_all_eight_distinct_categories() {
+        assert_eq!(WidgetCategory::ALL.len(), 8);
+        for cat in WidgetCategory::ALL {
+            assert!(!cat.id().is_empty());
+            assert!(!cat.display_name().is_empty());
+            assert_eq!(cat.to_string(), cat.display_name());
+        }
+    }
+}
