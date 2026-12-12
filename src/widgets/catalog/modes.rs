@@ -1,7 +1,7 @@
 //! Control mode widgets: `modes`, `cycle_mode`, `sandbox`, and `vim_mode` (`A10`).
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
-use crate::ingest::RenderContext;
+use crate::ingest::{RenderContext, SandboxPayload, VimPayload};
 use crate::widgets::catalog::{clean_non_empty, push_icon_prefix};
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
@@ -117,8 +117,13 @@ impl Widget for ModesWidget {
         let hide_default_cycle = bag.get_bool("hide_default_cycle", false);
 
         let cycle = clean_non_empty(ctx.payload.cycle_mode.as_deref());
-        let sandbox = clean_non_empty(ctx.payload.sandbox.as_deref());
-        let vim_enabled = ctx.payload.vim.as_ref().and_then(|v| v.enabled) == Some(true);
+        let sandbox = clean_non_empty(
+            ctx.payload
+                .sandbox
+                .as_ref()
+                .and_then(SandboxPayload::as_str),
+        );
+        let vim_enabled = is_vim_enabled(ctx.payload.vim.as_ref());
         let vim_mode = clean_non_empty(ctx.payload.vim.as_ref().and_then(|v| v.mode.as_deref()));
 
         let mut tokens = Vec::new();
@@ -153,9 +158,7 @@ impl Widget for ModesWidget {
         let is_cycle_default = cycle
             .as_deref()
             .is_none_or(|c| c.eq_ignore_ascii_case("auto"));
-        let is_sandbox_default = sandbox
-            .as_deref()
-            .is_none_or(|s| s.eq_ignore_ascii_case("workspace-write"));
+        let is_sandbox_default = is_default_sandbox(sandbox.as_deref());
 
         let mut signals = HideSignals::from_context(ctx);
         signals.no_data = cycle.is_none() && sandbox.is_none() && ctx.payload.vim.is_none();
@@ -320,14 +323,17 @@ impl Widget for SandboxWidget {
         let bag = OptionBag::from_instance(instance);
         let raw_mode = effective_raw(instance, globals);
         let short = bag.get_bool("short", true);
-        let sandbox = clean_non_empty(ctx.payload.sandbox.as_deref());
+        let sandbox = clean_non_empty(
+            ctx.payload
+                .sandbox
+                .as_ref()
+                .and_then(SandboxPayload::as_str),
+        );
 
         let mut signals = HideSignals::from_context(ctx);
         signals.no_data = sandbox.is_none();
         signals.is_empty = sandbox.is_none();
-        signals.is_default_value = sandbox
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case("workspace-write"));
+        signals.is_default_value = is_default_sandbox(sandbox.as_deref());
 
         if should_hide(&instance.hide_when, signals, eval) {
             return WidgetOutput::Hidden;
@@ -400,7 +406,7 @@ impl Widget for VimModeWidget {
         let raw_mode = effective_raw(instance, globals);
         let short = bag.get_bool("short", false);
 
-        let enabled = ctx.payload.vim.as_ref().and_then(|v| v.enabled) == Some(true);
+        let enabled = is_vim_enabled(ctx.payload.vim.as_ref());
         let mut signals = HideSignals::from_context(ctx);
         signals.no_data = ctx.payload.vim.is_none();
 
@@ -438,6 +444,25 @@ impl Widget for VimModeWidget {
     }
 }
 
+fn is_vim_enabled(vim: Option<&VimPayload>) -> bool {
+    let Some(vim) = vim else {
+        return false;
+    };
+    match vim.enabled {
+        Some(false) => false,
+        Some(true) => true,
+        None => clean_non_empty(vim.mode.as_deref()).is_some(),
+    }
+}
+
+fn is_default_sandbox(raw: Option<&str>) -> bool {
+    raw.is_none_or(|s| {
+        s.eq_ignore_ascii_case("workspace-write")
+            || s.eq_ignore_ascii_case("off")
+            || s.eq_ignore_ascii_case("disabled")
+    })
+}
+
 fn format_sandbox(raw: &str, short: bool) -> String {
     if !short {
         return raw.to_owned();
@@ -446,6 +471,8 @@ fn format_sandbox(raw: &str, short: bool) -> String {
         "workspace-write" => "ws-write".to_owned(),
         "read-only" => "ro".to_owned(),
         "danger-full-access" | "full-access" | "unrestricted" => "full".to_owned(),
+        "disabled" | "off" => "off".to_owned(),
+        "enabled" | "on" => "on".to_owned(),
         _ => raw.to_owned(),
     }
 }
@@ -631,7 +658,7 @@ mod tests {
 
         let danger_ctx = RenderContext::new(
             StdinPayload {
-                sandbox: Some("danger-full-access".to_owned()),
+                sandbox: Some(SandboxPayload::from_mode("danger-full-access")),
                 vim: Some(VimPayload {
                     enabled: Some(true),
                     mode: Some("VISUAL".to_owned()),
@@ -712,6 +739,92 @@ mod tests {
                     RenderEvalOptions::default()
                 )
                 .is_hidden()
+        );
+    }
+
+    #[test]
+    fn sandbox_object_and_vim_omitted_enabled_render_cleanly() {
+        let globals = GlobalConfig::default();
+        let sandbox = SandboxWidget;
+        let vim = VimModeWidget;
+        let modes = ModesWidget;
+
+        let live_ctx = RenderContext::new(
+            StdinPayload {
+                cycle_mode: Some("auto".to_owned()),
+                sandbox: Some(SandboxPayload::Object(
+                    crate::ingest::SandboxObjectPayload {
+                        enabled: Some(false),
+                        ..Default::default()
+                    },
+                )),
+                vim: Some(VimPayload {
+                    enabled: None,
+                    mode: Some("NORMAL".to_owned()),
+                    ..VimPayload::default()
+                }),
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            1_700_000_000_000,
+        );
+
+        let sb_inst = WidgetInstance::new(widget_ids::SANDBOX);
+        let sb_out = sandbox.render(&live_ctx, &sb_inst, &globals, RenderEvalOptions::default());
+        assert_eq!(sb_out.plain_text(), "off");
+        assert_eq!(sb_out.as_segment().unwrap().severity, Severity::Normal);
+        assert!(
+            sandbox
+                .render(
+                    &live_ctx,
+                    &sb_inst.with_hide_when(vec![HideCondition::DefaultValue]),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .is_hidden()
+        );
+
+        let vim_inst = WidgetInstance::new(widget_ids::VIM_MODE);
+        assert_eq!(
+            vim.render(&live_ctx, &vim_inst, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "NORMAL"
+        );
+
+        let modes_inst = WidgetInstance::new(widget_ids::MODES);
+        assert_eq!(
+            modes
+                .render(
+                    &live_ctx,
+                    &modes_inst,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "auto off vim:NORMAL"
+        );
+
+        // Explicit enabled: false still hides even when mode is present.
+        let explicit_disabled_vim = RenderContext::new(
+            StdinPayload {
+                vim: Some(VimPayload {
+                    enabled: Some(false),
+                    mode: Some("NORMAL".to_owned()),
+                    ..VimPayload::default()
+                }),
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            1_700_000_000_000,
+        );
+        assert!(
+            vim.render(
+                &explicit_disabled_vim,
+                &vim_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .is_hidden()
         );
     }
 }

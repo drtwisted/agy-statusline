@@ -96,7 +96,10 @@ fn decodes_all_eleven_canonical_payload_fixtures_and_preserves_unknown_fields() 
     assert_eq!(confirm.tool_confirmation_pending, Some(true));
     assert_eq!(confirm.pending_input_count, Some(1));
     assert_eq!(confirm.cycle_mode.as_deref(), Some("ask"));
-    assert_eq!(confirm.sandbox.as_deref(), Some("read-only"));
+    assert_eq!(
+        confirm.sandbox.as_ref().and_then(|sb| sb.as_str()),
+        Some("read-only")
+    );
 
     let error = &decoded["error.json"];
     assert_eq!(error.agent_state.as_deref(), Some("ERROR"));
@@ -398,4 +401,73 @@ fn vcs_eligibility_gating_covers_explicit_non_git_and_omitted_vcs_fallback() {
     let _ = fs::remove_dir_all(&repo_dir);
     let _ = fs::remove_dir_all(&worktree_dir);
     let _ = fs::remove_dir_all(&plain_dir);
+}
+
+#[test]
+fn decodes_live_antigravity_payload_with_sandbox_object_and_vim_mode() {
+    let raw = br#"{
+        "cwd": "/tmp/project",
+        "session_id": "",
+        "conversation_id": "",
+        "transcript_path": "/tmp/transcript.jsonl",
+        "model": {
+            "id": "Gemini 4 Hydrogen (Low)",
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low"
+        },
+        "workspace": {
+            "current_dir": "/tmp/project",
+            "project_dir": "/tmp/project"
+        },
+        "version": "1.5.30",
+        "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1048576,
+            "used_percentage": 0,
+            "remaining_percentage": 100,
+            "current_usage": null
+        },
+        "exceeds_200k_tokens": null,
+        "product": "antigravity",
+        "quota": {
+            "gemini-5h": {
+                "remaining_fraction": 0.7942697,
+                "reset_time": "2026-12-12T20:40:00Z",
+                "reset_in_seconds": 1397
+            }
+        },
+        "agent_state": "idle",
+        "vcs": {"type": "git"},
+        "cycle_mode": "auto",
+        "sandbox": {"enabled": false},
+        "plan_tier": "Google AI Ultra",
+        "email": "dev@example.com",
+        "terminal_width": 96,
+        "vim": {"mode": "NORMAL"}
+    }"#;
+
+    let res = decode_stdin_payload(raw);
+    assert_eq!(res.status, PayloadDecodeStatus::Valid);
+    assert_eq!(res.payload.version.as_deref(), Some("1.5.30"));
+    assert_eq!(
+        res.payload
+            .model
+            .as_ref()
+            .and_then(|m| m.display_name.as_deref()),
+        Some("Gemini 4 Hydrogen (Low)")
+    );
+    assert_eq!(
+        res.payload.sandbox.as_ref().and_then(|sb| sb.as_str()),
+        Some("off")
+    );
+    assert_eq!(
+        res.payload.sandbox.as_ref().and_then(|sb| sb.is_enabled()),
+        Some(false)
+    );
+    assert_eq!(
+        res.payload.vim.as_ref().and_then(|v| v.mode.as_deref()),
+        Some("NORMAL")
+    );
+    assert_eq!(res.payload.vim.as_ref().and_then(|v| v.enabled), None);
 }

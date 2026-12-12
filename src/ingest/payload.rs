@@ -89,9 +89,9 @@ pub struct StdinPayload {
     /// Current agent cycle/approval mode (e.g., `"auto"`, `"plan"`, `"ask"`, `"manual"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cycle_mode: Option<String>,
-    /// Active sandbox mode (e.g., `"workspace-write"`, `"read-only"`).
+    /// Active sandbox mode or structured policy object.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<String>,
+    pub sandbox: Option<SandboxPayload>,
     /// Vim keybinding mode state.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vim: Option<VimPayload>,
@@ -255,6 +255,78 @@ pub struct SubagentPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// Forward-compatible map capturing unrecognized subagent fields.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Sandbox policy metadata nested under `stdin.sandbox`.
+///
+/// Accepts either a policy string (e.g., `"workspace-write"`, `"read-only"`) or a
+/// structured object (e.g., `{"enabled": false}` or `{"enabled": true, "mode": "read-only"}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SandboxPayload {
+    /// String policy representation (e.g., `"workspace-write"`, `"read-only"`).
+    Mode(String),
+    /// Structured object representation (e.g., `{"enabled": false}`).
+    Object(SandboxObjectPayload),
+}
+
+impl SandboxPayload {
+    /// Constructs a string-mode [`SandboxPayload`].
+    #[must_use]
+    pub fn from_mode(mode: impl Into<String>) -> Self {
+        Self::Mode(mode.into())
+    }
+
+    /// Returns the normalized policy string for display and comparisons.
+    ///
+    /// For object payloads, checks `mode`, then `policy`, and finally maps `enabled`
+    /// to `"off"` (`false`) or `"on"` (`true`).
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Mode(mode) => non_blank_str(Some(mode.as_str())),
+            Self::Object(obj) => non_blank_str(obj.mode.as_deref())
+                .or_else(|| non_blank_str(obj.policy.as_deref()))
+                .or(match obj.enabled {
+                    Some(false) => Some("off"),
+                    Some(true) => Some("on"),
+                    None => None,
+                }),
+        }
+    }
+
+    /// Returns whether sandboxing is enabled when determinable from the payload.
+    #[must_use]
+    pub fn is_enabled(&self) -> Option<bool> {
+        match self {
+            Self::Object(obj) => obj.enabled,
+            Self::Mode(mode) => {
+                let trimmed = non_blank_str(Some(mode.as_str()))?;
+                Some(!matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "off" | "disabled" | "none"
+                ))
+            }
+        }
+    }
+}
+
+/// Structured sandbox metadata when `stdin.sandbox` is a JSON object.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxObjectPayload {
+    /// Whether sandboxing is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Optional sandbox mode string inside the object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Optional policy alias inside the object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    /// Forward-compatible map capturing unrecognized sandbox fields.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
 }
@@ -566,5 +638,77 @@ mod tests {
 
         let none_set = StdinPayload::default();
         assert_eq!(none_set.effective_cwd(), None);
+    }
+
+    #[test]
+    fn sandbox_supports_string_and_structured_object_variants() {
+        let string_res = decode_stdin_payload(br#"{"sandbox": "workspace-write"}"#);
+        assert_eq!(string_res.status, PayloadDecodeStatus::Valid);
+        assert_eq!(
+            string_res
+                .payload
+                .sandbox
+                .as_ref()
+                .and_then(SandboxPayload::as_str),
+            Some("workspace-write")
+        );
+        assert_eq!(
+            string_res
+                .payload
+                .sandbox
+                .as_ref()
+                .and_then(SandboxPayload::is_enabled),
+            Some(true)
+        );
+
+        let disabled_obj =
+            decode_stdin_payload(br#"{"sandbox": {"enabled": false, "future_key": 1}}"#);
+        assert_eq!(disabled_obj.status, PayloadDecodeStatus::Valid);
+        assert_eq!(
+            disabled_obj
+                .payload
+                .sandbox
+                .as_ref()
+                .and_then(SandboxPayload::as_str),
+            Some("off")
+        );
+        assert_eq!(
+            disabled_obj
+                .payload
+                .sandbox
+                .as_ref()
+                .and_then(SandboxPayload::is_enabled),
+            Some(false)
+        );
+        match &disabled_obj.payload.sandbox {
+            Some(SandboxPayload::Object(obj)) => {
+                assert_eq!(obj.extra.get("future_key"), Some(&json!(1)));
+            }
+            other => panic!("expected SandboxPayload::Object, got {other:?}"),
+        }
+
+        let mode_obj =
+            decode_stdin_payload(br#"{"sandbox": {"enabled": true, "mode": "read-only"}}"#);
+        assert_eq!(mode_obj.status, PayloadDecodeStatus::Valid);
+        assert_eq!(
+            mode_obj
+                .payload
+                .sandbox
+                .as_ref()
+                .and_then(SandboxPayload::as_str),
+            Some("read-only")
+        );
+        assert_eq!(
+            mode_obj
+                .payload
+                .sandbox
+                .as_ref()
+                .and_then(SandboxPayload::is_enabled),
+            Some(true)
+        );
+
+        let null_sandbox = decode_stdin_payload(br#"{"sandbox": null}"#);
+        assert_eq!(null_sandbox.status, PayloadDecodeStatus::Valid);
+        assert_eq!(null_sandbox.payload.sandbox, None);
     }
 }

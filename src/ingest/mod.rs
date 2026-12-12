@@ -34,8 +34,9 @@ pub use git::{
 pub use memory::{MemoryProvider, SysinfoMemoryProvider, collect_memory, collect_memory_with};
 pub use payload::{
     AgentPayload, ContextWindowPayload, CostPayload, CurrentUsagePayload, ModelPayload,
-    PayloadDecodeResult, PayloadDecodeStatus, QuotaBucketPayload, StdinPayload, SubagentPayload,
-    VcsPayload, VimPayload, WorkspacePayload, decode_stdin_payload,
+    PayloadDecodeResult, PayloadDecodeStatus, QuotaBucketPayload, SandboxObjectPayload,
+    SandboxPayload, StdinPayload, SubagentPayload, VcsPayload, VimPayload, WorkspacePayload,
+    decode_stdin_payload,
 };
 pub use transcript::{MAX_LINE1_BYTES, parse_rfc3339_to_epoch_ms, peek_transcript_start};
 

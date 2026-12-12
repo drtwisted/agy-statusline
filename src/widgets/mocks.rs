@@ -7,8 +7,8 @@ use std::str::FromStr;
 use crate::ingest::{
     AgentPayload, ContextWindowPayload, CostPayload, CurrentUsagePayload, GitCoreInfo, GitInfo,
     GitRemoteEndpoint, GitRemoteInfo, GitWorktreeInfo, MemoryInfo, ModelPayload,
-    PayloadDecodeStatus, QuotaBucketPayload, RenderContext, StdinPayload, SubagentPayload,
-    TranscriptStart, VcsPayload, VimPayload, WorkspacePayload,
+    PayloadDecodeStatus, QuotaBucketPayload, RenderContext, SandboxPayload, StdinPayload,
+    SubagentPayload, TranscriptStart, VcsPayload, VimPayload, WorkspacePayload,
 };
 
 /// Fixed UTC evaluation timestamp anchor (`2026-12-12T10:30:00Z`) for deterministic mocks.
@@ -263,7 +263,7 @@ fn build_idle_context() -> RenderContext {
         pending_input_count: Some(0),
         tool_confirmation_pending: Some(false),
         cycle_mode: Some("auto".to_owned()),
-        sandbox: Some("workspace-write".to_owned()),
+        sandbox: Some(SandboxPayload::from_mode("workspace-write")),
         vim: Some(VimPayload {
             enabled: Some(false),
             mode: Some("INSERT".to_owned()),
@@ -387,7 +387,7 @@ fn build_working_context() -> RenderContext {
         pending_input_count: Some(0),
         tool_confirmation_pending: Some(false),
         cycle_mode: Some("auto".to_owned()),
-        sandbox: Some("workspace-write".to_owned()),
+        sandbox: Some(SandboxPayload::from_mode("workspace-write")),
         vim: Some(VimPayload {
             enabled: Some(true),
             mode: Some("NORMAL".to_owned()),
@@ -503,7 +503,7 @@ fn build_tool_confirm_context() -> RenderContext {
         pending_input_count: Some(1),
         tool_confirmation_pending: Some(true),
         cycle_mode: Some("ask".to_owned()),
-        sandbox: Some("read-only".to_owned()),
+        sandbox: Some(SandboxPayload::from_mode("read-only")),
         vim: Some(VimPayload {
             enabled: Some(true),
             mode: Some("INSERT".to_owned()),
@@ -633,7 +633,7 @@ fn build_high_context() -> RenderContext {
         pending_input_count: Some(0),
         tool_confirmation_pending: Some(false),
         cycle_mode: Some("plan".to_owned()),
-        sandbox: Some("workspace-write".to_owned()),
+        sandbox: Some(SandboxPayload::from_mode("workspace-write")),
         vim: Some(VimPayload {
             enabled: Some(true),
             mode: Some("VISUAL".to_owned()),
@@ -744,7 +744,7 @@ fn build_error_context() -> RenderContext {
         pending_input_count: Some(2),
         tool_confirmation_pending: Some(false),
         cycle_mode: Some("manual".to_owned()),
-        sandbox: Some("workspace-write".to_owned()),
+        sandbox: Some(SandboxPayload::from_mode("workspace-write")),
         vim: Some(VimPayload {
             enabled: Some(true),
             mode: Some("NORMAL".to_owned()),
