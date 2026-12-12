@@ -616,6 +616,25 @@ where
     W: Write,
     E: Write,
 {
+    run_with_env_and_tui_launcher(args, env, stdin, stdout, stderr, crate::tui::run_workbench)
+}
+
+pub(crate) fn run_with_env_and_tui_launcher<I, T, R, W, E, F>(
+    args: I,
+    env: &CliEnv,
+    stdin: &mut R,
+    stdout: &mut W,
+    stderr: &mut E,
+    tui_launcher: F,
+) -> ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+    R: Read,
+    W: Write,
+    E: Write,
+    F: FnOnce(Option<&Path>, &CliEnv) -> io::Result<()>,
+{
     let (cli, mode) = match parse_and_route_cli(args, env, stdout, stderr) {
         Ok(routed) => routed,
         Err(code) => return code,
@@ -638,7 +657,7 @@ where
             };
             dispatch_subcommand(command, cli.config.as_deref(), env, stdin, stdout, stderr)
         }
-        other => dispatch_non_piped(other, stderr),
+        other => dispatch_non_piped(other, cli.config.as_deref(), env, stderr, tui_launcher),
     }
 }
 
@@ -686,7 +705,13 @@ where
                 stderr,
             )
         }
-        other => dispatch_non_piped(other, stderr),
+        other => dispatch_non_piped(
+            other,
+            cli.config.as_deref(),
+            env,
+            stderr,
+            crate::tui::run_workbench,
+        ),
     }
 }
 
@@ -779,10 +804,19 @@ where
     Ok((cli, mode))
 }
 
-fn dispatch_non_piped<E: Write>(mode: ExecutionMode, stderr: &mut E) -> ExitCode {
+fn dispatch_non_piped<E: Write, F>(
+    mode: ExecutionMode,
+    cli_config: Option<&Path>,
+    env: &CliEnv,
+    stderr: &mut E,
+    tui_launcher: F,
+) -> ExitCode
+where
+    F: FnOnce(Option<&Path>, &CliEnv) -> io::Result<()>,
+{
     match mode {
         ExecutionMode::InteractiveTui => {
-            if let Err(err) = crate::tui::run_workbench() {
+            if let Err(err) = tui_launcher(cli_config, env) {
                 let _ = writeln!(stderr, "error: failed to launch interactive TUI: {err}");
                 return ExitCode::from(1);
             }
@@ -959,21 +993,75 @@ mod tests {
 
     #[test]
     fn tty_stdin_with_tty_stdout_launches_interactive_tui_cleanly() {
-        let env = CliEnv::default().with_tty(true, true);
+        let env = CliEnv::default()
+            .with_tty(true, true)
+            .with_var("TERM", "xterm-256color")
+            .with_var("COLORTERM", "truecolor");
         let mut stdin = io::empty();
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
+        let mut captured: Option<(Option<PathBuf>, CliEnv)> = None;
 
-        let code = run_with_env(
-            ["agy-statusline"],
+        let code = run_with_env_and_tui_launcher(
+            ["agy-statusline", "--config", "/tmp/workbench-custom.json"],
             &env,
             &mut stdin,
             &mut stdout,
             &mut stderr,
+            |cfg_override, passed_env| {
+                captured = Some((cfg_override.map(Path::to_path_buf), passed_env.clone()));
+                Ok(())
+            },
         );
 
         assert_eq!(code, ExitCode::SUCCESS);
+        assert!(stdout.is_empty());
         assert!(stderr.is_empty());
+        assert_eq!(
+            captured,
+            Some((
+                Some(PathBuf::from("/tmp/workbench-custom.json")),
+                env.clone()
+            ))
+        );
+
+        // Launcher failure surfaces clean stderr message and exit code 1.
+        let mut err_stdout = Vec::new();
+        let mut err_stderr = Vec::new();
+        let err_code = run_with_env_and_tui_launcher(
+            ["agy-statusline"],
+            &env,
+            &mut io::empty(),
+            &mut err_stdout,
+            &mut err_stderr,
+            |_, _| Err(io::Error::other("simulated tty open error")),
+        );
+        assert_eq!(err_code, ExitCode::from(1));
+        assert!(err_stdout.is_empty());
+        assert!(
+            String::from_utf8(err_stderr)
+                .expect("stderr utf8")
+                .contains("failed to launch interactive TUI")
+        );
+
+        // Piped execution must never invoke the interactive TUI launcher.
+        let piped_env = CliEnv::default().with_tty(false, false);
+        let mut piped_out = Vec::new();
+        let mut piped_err = Vec::new();
+        let mut launcher_called = false;
+        let piped_code = run_with_env_and_tui_launcher(
+            ["agy-statusline"],
+            &piped_env,
+            &mut Cursor::new(b"{}"),
+            &mut piped_out,
+            &mut piped_err,
+            |_, _| {
+                launcher_called = true;
+                Ok(())
+            },
+        );
+        assert_eq!(piped_code, ExitCode::SUCCESS);
+        assert!(!launcher_called);
     }
 
     #[test]
