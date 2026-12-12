@@ -3,7 +3,9 @@
 //! Piped execution paths (`statusLine` and `--title`) MUST NEVER initialize interactive
 //! terminal modes, alternate screens, or mouse capture.
 
+pub mod host_cmd;
 pub mod piped;
+pub mod transfer_cmd;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -13,17 +15,21 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::Parser;
 use clap::error::ErrorKind;
+use clap::{Parser, Subcommand};
 
 use crate::config::{PathResolutionError, resolve_config_path_with_env};
+use crate::host::{CommandEnv, HostPathError, resolve_host_settings_path_with_env};
 use crate::ingest::resolve_cache_dir_with_env;
 use crate::render::{ColorEnv, RenderOptions};
 
+use self::host_cmd::{InstallArgs, UninstallArgs};
 use self::piped::{DEFAULT_PIPED_DEADLINE, PipedMode, run_piped_borrowed, run_piped_owned};
+use self::transfer_cmd::{ExportArgs, ImportArgs};
 
-const PROCESS_ENV_KEYS: [&str; 14] = [
+const PROCESS_ENV_KEYS: [&str; 15] = [
     "AGY_STATUSLINE_CONFIG",
+    "AGY_SETTINGS_PATH",
     "XDG_CONFIG_HOME",
     "HOME",
     "APPDATA",
@@ -54,6 +60,23 @@ pub struct Cli {
     /// Render a single-line plain-text window title from piped stdin JSON.
     #[arg(long)]
     pub title: bool,
+
+    /// Optional utility subcommand (takes precedence over stdin TTY detection).
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Non-interactive utility subcommands exposed by `agy-statusline`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Install or update `agy-statusline` hooks in Antigravity CLI's `settings.json`.
+    Install(InstallArgs),
+    /// Uninstall `agy-statusline` hooks (or restore displaced external hooks) from `settings.json`.
+    Uninstall(UninstallArgs),
+    /// Export the active configuration as portable versioned JSON.
+    Export(ExportArgs),
+    /// Import configuration JSON from a file or `stdin` (`-`).
+    Import(ImportArgs),
 }
 
 /// Injectable runtime environment snapshot for deterministic CLI routing and piped execution.
@@ -73,6 +96,8 @@ pub struct CliEnv {
     pub cache_dir_override: Option<PathBuf>,
     /// Optional injectable UTC Unix epoch timestamp in milliseconds.
     pub now_epoch_ms: Option<u64>,
+    /// Optional path to the current `agy-statusline` executable.
+    pub current_exe: Option<PathBuf>,
 }
 
 impl Default for CliEnv {
@@ -85,12 +110,14 @@ impl Default for CliEnv {
             piped_deadline: DEFAULT_PIPED_DEADLINE,
             cache_dir_override: None,
             now_epoch_ms: None,
+            current_exe: None,
         }
     }
 }
 
 impl CliEnv {
-    /// Captures TTY flags and relevant environment variables from the current process.
+    /// Captures TTY flags, current executable path, and relevant environment variables from the
+    /// current process.
     #[must_use]
     pub fn from_process() -> Self {
         let mut env_vars = BTreeMap::new();
@@ -108,6 +135,7 @@ impl CliEnv {
             piped_deadline: DEFAULT_PIPED_DEADLINE,
             cache_dir_override: None,
             now_epoch_ms: None,
+            current_exe: std::env::current_exe().ok(),
         }
     }
 
@@ -147,6 +175,13 @@ impl CliEnv {
         self
     }
 
+    /// Sets an injectable path for the current `agy-statusline` executable.
+    #[must_use]
+    pub fn with_current_exe(mut self, exe: impl Into<PathBuf>) -> Self {
+        self.current_exe = Some(exe.into());
+        self
+    }
+
     /// Looks up a raw environment variable value from this snapshot.
     #[must_use]
     pub fn get_env(&self, key: &str) -> Option<&OsStr> {
@@ -181,6 +216,33 @@ impl CliEnv {
         cli_override: Option<&Path>,
     ) -> Result<PathBuf, PathResolutionError> {
         resolve_config_path_with_env(cli_override, |key| self.get_env_os(key), self.is_windows)
+    }
+
+    /// Resolves Antigravity CLI's `settings.json` path using this environment snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`HostPathError`] if an explicit override is blank or required platform
+    /// home/UserProfile variables are absent.
+    pub fn resolve_host_settings_path(
+        &self,
+        explicit_override: Option<&Path>,
+    ) -> Result<PathBuf, HostPathError> {
+        resolve_host_settings_path_with_env(
+            explicit_override,
+            |key| self.get_env_os(key),
+            self.is_windows,
+        )
+    }
+
+    /// Builds Wave 4 [`CommandEnv`] from this environment snapshot without reading process globals.
+    #[must_use]
+    pub fn to_command_env(&self) -> CommandEnv {
+        CommandEnv {
+            path_env: self.get_env_os("PATH"),
+            current_exe: self.current_exe.clone(),
+            is_windows: self.is_windows,
+        }
     }
 
     /// Resolves the cache root directory using `cache_dir_override` or this environment snapshot.
@@ -263,7 +325,12 @@ pub const fn resolve_mode(
     stdin_is_terminal: bool,
     stdout_is_terminal: bool,
 ) -> ExecutionMode {
-    resolve_mode_with_subcommand(false, cli.title, stdin_is_terminal, stdout_is_terminal)
+    resolve_mode_with_subcommand(
+        cli.command.is_some(),
+        cli.title,
+        stdin_is_terminal,
+        stdout_is_terminal,
+    )
 }
 
 /// Executes `f` inside a `std::panic::catch_unwind` boundary, returning `ExitCode::SUCCESS`
@@ -278,21 +345,26 @@ where
     panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or(ExitCode::SUCCESS)
 }
 
-/// Top-level binary entrypoint wrapped in a panic-safe unwind boundary.
+/// Top-level binary entrypoint wrapped in a panic-safe unwind boundary for piped invocations.
 pub fn run_with_panic_guard() -> ExitCode {
     let env = CliEnv::from_process();
     let args: Vec<OsString> = std::env::args_os().collect();
-    let is_piped_invocation = !env.stdin_is_terminal || args.iter().any(|arg| arg == "--title");
+    let has_subcommand = args_have_known_subcommand(&args);
+    let is_piped_invocation =
+        !has_subcommand && (!env.stdin_is_terminal || args.iter().any(|arg| arg == "--title"));
 
     if is_piped_invocation {
         panic::set_hook(Box::new(|_| {}));
+        return run_guarded(|| {
+            let mut stdout = io::stdout().lock();
+            let mut stderr = io::stderr().lock();
+            run_with_owned_stdin(&args, &env, io::stdin(), &mut stdout, &mut stderr)
+        });
     }
 
-    run_guarded(|| {
-        let mut stdout = io::stdout().lock();
-        let mut stderr = io::stderr().lock();
-        run_with_owned_stdin(&args, &env, io::stdin(), &mut stdout, &mut stderr)
-    })
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    run_with_owned_stdin(&args, &env, io::stdin(), &mut stdout, &mut stderr)
 }
 
 /// Testable CLI execution entrypoint operating on injected arguments and I/O streams.
@@ -345,6 +417,12 @@ where
         ExecutionMode::PipedTitle => {
             run_piped_borrowed(PipedMode::Title, cli.config.as_deref(), env, stdin, stdout)
         }
+        ExecutionMode::Subcommand => {
+            let Some(command) = cli.command else {
+                return ExitCode::from(2);
+            };
+            dispatch_subcommand(command, cli.config.as_deref(), env, stdin, stdout, stderr)
+        }
         other => dispatch_non_piped(other, stderr),
     }
 }
@@ -379,8 +457,64 @@ where
         ExecutionMode::PipedTitle => {
             run_piped_owned(PipedMode::Title, cli.config.as_deref(), env, stdin, stdout)
         }
+        ExecutionMode::Subcommand => {
+            let Some(command) = cli.command else {
+                return ExitCode::from(2);
+            };
+            let mut stdin_handle = stdin;
+            dispatch_subcommand(
+                command,
+                cli.config.as_deref(),
+                env,
+                &mut stdin_handle,
+                stdout,
+                stderr,
+            )
+        }
         other => dispatch_non_piped(other, stderr),
     }
+}
+
+fn dispatch_subcommand<R: Read, W: Write, E: Write>(
+    command: Command,
+    cli_config: Option<&Path>,
+    env: &CliEnv,
+    stdin: &mut R,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> ExitCode {
+    match command {
+        Command::Install(args) => host_cmd::run_install(&args, cli_config, env, stdout, stderr),
+        Command::Uninstall(args) => host_cmd::run_uninstall(&args, cli_config, env, stdout, stderr),
+        Command::Export(args) => transfer_cmd::run_export(&args, cli_config, env, stdout, stderr),
+        Command::Import(args) => {
+            transfer_cmd::run_import(&args, cli_config, env, stdin, stdout, stderr)
+        }
+    }
+}
+
+fn args_have_known_subcommand(args: &[OsString]) -> bool {
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let Some(s) = arg.to_str() else {
+            return false;
+        };
+        if s == "--" {
+            return false;
+        }
+        if s == "--config" {
+            let _ = iter.next();
+            continue;
+        }
+        if s.starts_with("--config=") || s == "--title" {
+            continue;
+        }
+        if s.starts_with('-') {
+            continue;
+        }
+        return matches!(s, "install" | "uninstall" | "export" | "import");
+    }
+    false
 }
 
 fn parse_and_route_cli<I, T, W, E>(
@@ -395,7 +529,10 @@ where
     W: Write,
     E: Write,
 {
-    let cli = match Cli::try_parse_from(args) {
+    let args_vec: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let has_known_subcommand = args_have_known_subcommand(&args_vec);
+
+    let cli = match Cli::try_parse_from(&args_vec) {
         Ok(cli) => cli,
         Err(err) => {
             return Err(match err.kind() {
@@ -404,7 +541,7 @@ where
                     ExitCode::SUCCESS
                 }
                 _ => {
-                    if !env.stdin_is_terminal {
+                    if !env.stdin_is_terminal && !has_known_subcommand {
                         // In piped mode, avoid tripping the host circuit breaker.
                         ExitCode::SUCCESS
                     } else {
@@ -503,10 +640,17 @@ mod tests {
         let default_cli = Cli {
             config: None,
             title: false,
+            command: None,
         };
         let title_cli = Cli {
             config: Some(PathBuf::from("/tmp/custom.json")),
             title: true,
+            command: None,
+        };
+        let subcommand_cli = Cli {
+            config: None,
+            title: false,
+            command: Some(Command::Export(ExportArgs { output: None })),
         };
         assert_eq!(
             resolve_mode(&default_cli, false, false),
@@ -523,6 +667,14 @@ mod tests {
         assert_eq!(
             resolve_mode(&title_cli, true, false),
             ExecutionMode::PipedTitle
+        );
+        assert_eq!(
+            resolve_mode(&subcommand_cli, false, false),
+            ExecutionMode::Subcommand
+        );
+        assert_eq!(
+            resolve_mode(&subcommand_cli, true, false),
+            ExecutionMode::Subcommand
         );
     }
 
@@ -701,5 +853,94 @@ mod tests {
         );
         assert_eq!(code, ExitCode::SUCCESS);
         assert!(stdout.is_empty());
+    }
+
+    #[test]
+    fn subcommand_detection_skips_global_flags_and_exits_two_on_invalid_flags_under_non_tty_stdin()
+    {
+        assert!(args_have_known_subcommand(&[
+            OsString::from("agy-statusline"),
+            OsString::from("install"),
+            OsString::from("--bad"),
+        ]));
+        assert!(args_have_known_subcommand(&[
+            OsString::from("agy-statusline"),
+            OsString::from("--config"),
+            OsString::from("/tmp/foo.json"),
+            OsString::from("install"),
+            OsString::from("--bad"),
+        ]));
+        assert!(args_have_known_subcommand(&[
+            OsString::from("agy-statusline"),
+            OsString::from("--config=/tmp/foo.json"),
+            OsString::from("export"),
+            OsString::from("--unknown"),
+        ]));
+        assert!(!args_have_known_subcommand(&[
+            OsString::from("agy-statusline"),
+            OsString::from("--config"),
+            OsString::from("install"),
+        ]));
+        assert!(!args_have_known_subcommand(&[
+            OsString::from("agy-statusline"),
+            OsString::from("--unknown-piped-flag"),
+        ]));
+
+        let piped_env = CliEnv::default().with_tty(false, false);
+        for argv in [
+            vec!["agy-statusline", "install", "--unknown-flag"],
+            vec![
+                "agy-statusline",
+                "--config",
+                "/tmp/cfg.json",
+                "uninstall",
+                "--unknown-flag",
+            ],
+            vec![
+                "agy-statusline",
+                "--config=/tmp/cfg.json",
+                "export",
+                "--unknown-flag",
+            ],
+            vec!["agy-statusline", "import"],
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let code = run_with_env(
+                argv.clone(),
+                &piped_env,
+                &mut io::empty(),
+                &mut stdout,
+                &mut stderr,
+            );
+            assert_eq!(
+                code,
+                ExitCode::from(2),
+                "expected exit 2 for {argv:?}, stderr={}",
+                String::from_utf8_lossy(&stderr)
+            );
+            assert!(stdout.is_empty());
+            assert!(!stderr.is_empty());
+        }
+    }
+
+    #[test]
+    fn cli_env_captures_agy_settings_path_and_builds_command_env() {
+        let env = CliEnv::default()
+            .with_var("AGY_SETTINGS_PATH", "/tmp/agy/settings.json")
+            .with_var("PATH", "/usr/local/bin")
+            .with_current_exe("/opt/bin/agy-statusline");
+
+        assert_eq!(
+            env.resolve_host_settings_path(None).unwrap(),
+            PathBuf::from("/tmp/agy/settings.json")
+        );
+        let cmd_env = env.to_command_env();
+        assert_eq!(cmd_env.path_env, Some(OsString::from("/usr/local/bin")));
+        assert_eq!(
+            cmd_env.current_exe,
+            Some(PathBuf::from("/opt/bin/agy-statusline"))
+        );
+        assert_eq!(cmd_env.is_windows, env.is_windows);
     }
 }
