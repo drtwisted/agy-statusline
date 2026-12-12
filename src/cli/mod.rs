@@ -3,12 +3,15 @@
 //! Piped execution paths (`statusLine` and `--title`) MUST NEVER initialize interactive
 //! terminal modes, alternate screens, or mouse capture.
 
+pub mod doctor;
 pub mod host_cmd;
 pub mod piped;
+pub mod preview;
 pub mod transfer_cmd;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -17,14 +20,20 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
+use serde_json::Value;
 
-use crate::config::{PathResolutionError, resolve_config_path_with_env};
+use crate::config::{
+    Config, ConfigDiagnosticKind, MigrationError, PathResolutionError, migrate_raw_value,
+    resolve_config_path_with_env,
+};
 use crate::host::{CommandEnv, HostPathError, resolve_host_settings_path_with_env};
 use crate::ingest::resolve_cache_dir_with_env;
 use crate::render::{ColorEnv, RenderOptions};
 
+use self::doctor::DoctorArgs;
 use self::host_cmd::{InstallArgs, UninstallArgs};
 use self::piped::{DEFAULT_PIPED_DEADLINE, PipedMode, run_piped_borrowed, run_piped_owned};
+use self::preview::PreviewArgs;
 use self::transfer_cmd::{ExportArgs, ImportArgs};
 
 const PROCESS_ENV_KEYS: [&str; 15] = [
@@ -77,6 +86,212 @@ pub enum Command {
     Export(ExportArgs),
     /// Import configuration JSON from a file or `stdin` (`-`).
     Import(ImportArgs),
+    /// Preview rendered status line or title output from a mock scenario, JSON file, or `stdin`.
+    Preview(PreviewArgs),
+    /// Run strictly read-only diagnostics across host settings, config, environment, and render timing.
+    Doctor(DoctorArgs),
+}
+
+const MAX_CONFIG_SYMLINK_DEPTH: usize = 40;
+
+/// Outcome of inspecting an `agy-statusline` configuration file strictly read-only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadOnlyConfigInspection {
+    /// Parsed/migrated in-memory configuration, or [`Config::default()`] when missing or degraded.
+    pub config: Config,
+    /// Configuration path that was inspected.
+    pub path: PathBuf,
+    /// Read-only inspection status (never creates files or persists migrations on disk).
+    pub status: ReadOnlyConfigStatus,
+}
+
+/// Strictly read-only configuration status produced by [`inspect_config_read_only`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOnlyConfigStatus {
+    /// Existing configuration loaded and validated cleanly at the current schema version.
+    Healthy,
+    /// No configuration file existed on disk; in-memory defaults are used without writing.
+    DefaultNewFile,
+    /// Legacy configuration (e.g. v0) was migrated in memory only; the file on disk was untouched.
+    LegacyNeedsMigration {
+        /// Schema version found on disk prior to in-memory migration.
+        from_version: u32,
+    },
+    /// Existing configuration could not be resolved, read, parsed, migrated, or validated.
+    Degraded {
+        /// Structured error classification matching Wave 2 Safe Config Recovery.
+        kind: ConfigDiagnosticKind,
+        /// Human-readable description of the failure.
+        message: String,
+    },
+}
+
+impl ReadOnlyConfigStatus {
+    /// Returns `true` when inspection encountered an error and fell back to defaults.
+    #[must_use]
+    pub const fn is_degraded(&self) -> bool {
+        matches!(self, Self::Degraded { .. })
+    }
+}
+
+/// Inspects `path` strictly read-only without creating directories, backups, or migrated files.
+///
+/// Resolves symlinks (up to 40 hops), reads raw JSON, executes [`migrate_raw_value`] purely in
+/// memory, and validates [`Config`] deserialization. Missing files return
+/// [`ReadOnlyConfigStatus::DefaultNewFile`] with [`Config::default()`].
+#[must_use]
+pub fn inspect_config_read_only(path: &Path) -> ReadOnlyConfigInspection {
+    let real_target = match resolve_config_symlink_read_only(path) {
+        Ok(target) => target,
+        Err(err) => {
+            return ReadOnlyConfigInspection {
+                config: Config::default(),
+                path: path.to_path_buf(),
+                status: ReadOnlyConfigStatus::Degraded {
+                    kind: ConfigDiagnosticKind::IoError,
+                    message: format!("failed to resolve config path: {err}"),
+                },
+            };
+        }
+    };
+
+    let bytes = match fs::read(&real_target) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return ReadOnlyConfigInspection {
+                config: Config::default(),
+                path: path.to_path_buf(),
+                status: ReadOnlyConfigStatus::DefaultNewFile,
+            };
+        }
+        Err(err) => {
+            return ReadOnlyConfigInspection {
+                config: Config::default(),
+                path: path.to_path_buf(),
+                status: ReadOnlyConfigStatus::Degraded {
+                    kind: ConfigDiagnosticKind::IoError,
+                    message: format!("failed to read config file: {err}"),
+                },
+            };
+        }
+    };
+
+    let raw_value: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(err) => {
+            return ReadOnlyConfigInspection {
+                config: Config::default(),
+                path: path.to_path_buf(),
+                status: ReadOnlyConfigStatus::Degraded {
+                    kind: ConfigDiagnosticKind::ParseError,
+                    message: format!("invalid JSON: {err}"),
+                },
+            };
+        }
+    };
+
+    let outcome = match migrate_raw_value(raw_value) {
+        Ok(outcome) => outcome,
+        Err(MigrationError::UnsupportedVersion {
+            found,
+            max_supported,
+        }) => {
+            return ReadOnlyConfigInspection {
+                config: Config::default(),
+                path: path.to_path_buf(),
+                status: ReadOnlyConfigStatus::Degraded {
+                    kind: ConfigDiagnosticKind::UnsupportedVersion {
+                        found,
+                        max_supported,
+                    },
+                    message: format!(
+                        "unsupported configuration schemaVersion {found} (max supported: {max_supported})"
+                    ),
+                },
+            };
+        }
+        Err(
+            err @ (MigrationError::RootNotObject { .. }
+            | MigrationError::InvalidSchemaVersion { .. }),
+        ) => {
+            return ReadOnlyConfigInspection {
+                config: Config::default(),
+                path: path.to_path_buf(),
+                status: ReadOnlyConfigStatus::Degraded {
+                    kind: ConfigDiagnosticKind::ValidationError,
+                    message: err.to_string(),
+                },
+            };
+        }
+    };
+
+    let from_version = outcome.from_version;
+    let migrated = outcome.migrated;
+    let config: Config = match serde_json::from_value(outcome.value) {
+        Ok(config) => config,
+        Err(err) => {
+            return ReadOnlyConfigInspection {
+                config: Config::default(),
+                path: path.to_path_buf(),
+                status: ReadOnlyConfigStatus::Degraded {
+                    kind: ConfigDiagnosticKind::ValidationError,
+                    message: format!("schema validation failed: {err}"),
+                },
+            };
+        }
+    };
+
+    let status = if migrated {
+        ReadOnlyConfigStatus::LegacyNeedsMigration { from_version }
+    } else {
+        ReadOnlyConfigStatus::Healthy
+    };
+
+    ReadOnlyConfigInspection {
+        config,
+        path: path.to_path_buf(),
+        status,
+    }
+}
+
+fn resolve_config_symlink_read_only(path: &Path) -> io::Result<PathBuf> {
+    let mut current = path.to_path_buf();
+
+    for hops in 0..=MAX_CONFIG_SYMLINK_DEPTH {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if hops == MAX_CONFIG_SYMLINK_DEPTH {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "symlink resolution exceeded max depth ({MAX_CONFIG_SYMLINK_DEPTH}) for {}",
+                            path.display()
+                        ),
+                    ));
+                }
+                let link_target = fs::read_link(&current)?;
+                current = if link_target.is_absolute() {
+                    link_target
+                } else {
+                    match current.parent() {
+                        Some(parent) if !parent.as_os_str().is_empty() => parent.join(link_target),
+                        _ => link_target,
+                    }
+                };
+            }
+            Ok(_) => return Ok(current),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(current),
+            Err(err) => return Err(err),
+        }
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "symlink resolution exceeded max depth ({MAX_CONFIG_SYMLINK_DEPTH}) for {}",
+            path.display()
+        ),
+    ))
 }
 
 /// Injectable runtime environment snapshot for deterministic CLI routing and piped execution.
@@ -490,6 +705,10 @@ fn dispatch_subcommand<R: Read, W: Write, E: Write>(
         Command::Import(args) => {
             transfer_cmd::run_import(&args, cli_config, env, stdin, stdout, stderr)
         }
+        Command::Preview(args) => {
+            preview::run_preview(&args, cli_config, env, stdin, stdout, stderr)
+        }
+        Command::Doctor(args) => doctor::run_doctor(&args, cli_config, env, stdout, stderr),
     }
 }
 
@@ -512,7 +731,10 @@ fn args_have_known_subcommand(args: &[OsString]) -> bool {
         if s.starts_with('-') {
             continue;
         }
-        return matches!(s, "install" | "uninstall" | "export" | "import");
+        return matches!(
+            s,
+            "install" | "uninstall" | "export" | "import" | "preview" | "doctor"
+        );
     }
     false
 }
@@ -903,6 +1125,16 @@ mod tests {
                 "--unknown-flag",
             ],
             vec!["agy-statusline", "import"],
+            vec!["agy-statusline", "preview", "--unknown-flag"],
+            vec![
+                "agy-statusline",
+                "preview",
+                "--scenario",
+                "idle",
+                "--payload",
+                "/tmp/p.json",
+            ],
+            vec!["agy-statusline", "doctor", "--unknown-flag"],
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
@@ -922,6 +1154,129 @@ mod tests {
             assert!(stdout.is_empty());
             assert!(!stderr.is_empty());
         }
+    }
+
+    #[test]
+    fn inspect_config_read_only_distinguishes_all_states_without_mutating_disk() {
+        let dir = unique_temp_dir("read-only-inspect");
+
+        // 1. Missing file -> DefaultNewFile, nothing created on disk.
+        let missing = dir.join("nonexistent/settings.json");
+        let missing_res = inspect_config_read_only(&missing);
+        assert_eq!(missing_res.status, ReadOnlyConfigStatus::DefaultNewFile);
+        assert_eq!(missing_res.config, Config::default());
+        assert!(!missing.parent().unwrap().exists());
+
+        // 2. Healthy v1 file -> Healthy.
+        let healthy = dir.join("healthy.json");
+        let healthy_bytes = br#"{"schemaVersion":1,"globals":{"minimalist":true},"lines":[]}"#;
+        fs::write(&healthy, healthy_bytes).unwrap();
+        let healthy_res = inspect_config_read_only(&healthy);
+        assert_eq!(healthy_res.status, ReadOnlyConfigStatus::Healthy);
+        assert!(healthy_res.config.globals.minimalist);
+        assert_eq!(fs::read(&healthy).unwrap(), healthy_bytes);
+
+        // 3. Legacy v0 file -> LegacyNeedsMigration { from_version: 0 }, disk untouched & no .bak created.
+        let legacy = dir.join("legacy.json");
+        let legacy_bytes = br#"{"lines":[[{"type":"agent_state"}]]}"#;
+        fs::write(&legacy, legacy_bytes).unwrap();
+        let legacy_res = inspect_config_read_only(&legacy);
+        assert_eq!(
+            legacy_res.status,
+            ReadOnlyConfigStatus::LegacyNeedsMigration { from_version: 0 }
+        );
+        assert_eq!(legacy_res.config.lines.len(), 1);
+        assert_eq!(
+            legacy_res.config.lines[0].widgets[0].widget_type,
+            "agent_state"
+        );
+        assert_eq!(fs::read(&legacy).unwrap(), legacy_bytes);
+        let bak_count = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".bak"))
+            .count();
+        assert_eq!(bak_count, 0);
+
+        // 4. Corrupt JSON -> Degraded(ParseError), disk untouched.
+        let corrupt = dir.join("corrupt.json");
+        let corrupt_bytes = b"{invalid";
+        fs::write(&corrupt, corrupt_bytes).unwrap();
+        let corrupt_res = inspect_config_read_only(&corrupt);
+        assert!(matches!(
+            corrupt_res.status,
+            ReadOnlyConfigStatus::Degraded {
+                kind: ConfigDiagnosticKind::ParseError,
+                ..
+            }
+        ));
+        assert!(corrupt_res.status.is_degraded());
+        assert_eq!(fs::read(&corrupt).unwrap(), corrupt_bytes);
+
+        // 5. Unsupported future version -> Degraded(UnsupportedVersion).
+        let future = dir.join("future.json");
+        fs::write(&future, br#"{"schemaVersion":99,"lines":[]}"#).unwrap();
+        let future_res = inspect_config_read_only(&future);
+        assert!(matches!(
+            future_res.status,
+            ReadOnlyConfigStatus::Degraded {
+                kind: ConfigDiagnosticKind::UnsupportedVersion {
+                    found: 99,
+                    max_supported: 1
+                },
+                ..
+            }
+        ));
+
+        // 6. Schema validation failure -> Degraded(ValidationError).
+        let invalid_schema = dir.join("invalid-schema.json");
+        fs::write(&invalid_schema, br#"{"schemaVersion":1,"lines":"bad"}"#).unwrap();
+        let invalid_res = inspect_config_read_only(&invalid_schema);
+        assert!(matches!(
+            invalid_res.status,
+            ReadOnlyConfigStatus::Degraded {
+                kind: ConfigDiagnosticKind::ValidationError,
+                ..
+            }
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspect_config_read_only_resolves_symlinks_and_detects_cycles() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("read-only-symlink");
+        let real_cfg = dir.join("real.json");
+        fs::write(
+            &real_cfg,
+            br#"{"schemaVersion":1,"globals":{"minimalist":true},"lines":[]}"#,
+        )
+        .unwrap();
+        let link_cfg = dir.join("link.json");
+        symlink(&real_cfg, &link_cfg).unwrap();
+
+        let res = inspect_config_read_only(&link_cfg);
+        assert_eq!(res.status, ReadOnlyConfigStatus::Healthy);
+        assert!(res.config.globals.minimalist);
+
+        let cycle_a = dir.join("cycle_a.json");
+        let cycle_b = dir.join("cycle_b.json");
+        symlink(&cycle_b, &cycle_a).unwrap();
+        symlink(&cycle_a, &cycle_b).unwrap();
+
+        let cycle_res = inspect_config_read_only(&cycle_a);
+        assert!(matches!(
+            cycle_res.status,
+            ReadOnlyConfigStatus::Degraded {
+                kind: ConfigDiagnosticKind::IoError,
+                ..
+            }
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

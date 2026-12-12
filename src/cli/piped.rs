@@ -241,7 +241,7 @@ fn load_piped_config(config_override: Option<&Path>, env: &CliEnv) -> (Config, b
     }
 }
 
-fn inject_degraded_badge(config: &mut Config) {
+pub(crate) fn inject_degraded_badge(config: &mut Config) {
     if config.lines.is_empty() {
         config.lines.push(LineConfig::default());
     }

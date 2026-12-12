@@ -63,6 +63,8 @@ pub struct IngestOptions<'a> {
     pub memory_provider: Option<&'a dyn MemoryProvider>,
     /// Optional `git` executable path/name override (defaults to `"git"`).
     pub git_program: Option<String>,
+    /// When `true`, reads existing cache entries but never creates directories or writes cache files.
+    pub read_only_cache: bool,
 }
 
 impl Default for IngestOptions<'_> {
@@ -76,6 +78,7 @@ impl Default for IngestOptions<'_> {
             collectors: Vec::new(),
             memory_provider: None,
             git_program: None,
+            read_only_cache: false,
         }
     }
 }
@@ -279,66 +282,78 @@ pub fn ingest_payload(
         if let Some(res) = cold_core {
             match res {
                 Ok(info) => {
-                    let _ = cache.put_ok(
-                        c1_cache_id,
-                        scope_key,
-                        &info,
-                        now_epoch_ms,
-                        options.cache_policy.git_core_ttl_ms,
-                    );
+                    if !options.read_only_cache {
+                        let _ = cache.put_ok(
+                            c1_cache_id,
+                            scope_key,
+                            &info,
+                            now_epoch_ms,
+                            options.cache_policy.git_core_ttl_ms,
+                        );
+                    }
                     cached_core = Some(info);
                 }
                 Err(_) => {
-                    let _ = cache.put_negative(
-                        c1_cache_id,
-                        scope_key,
-                        now_epoch_ms,
-                        options.cache_policy.negative_ttl_ms,
-                    );
+                    if !options.read_only_cache {
+                        let _ = cache.put_negative(
+                            c1_cache_id,
+                            scope_key,
+                            now_epoch_ms,
+                            options.cache_policy.negative_ttl_ms,
+                        );
+                    }
                 }
             }
         }
         if let Some(res) = cold_worktree {
             match res {
                 Ok(info) => {
-                    let _ = cache.put_ok(
-                        COLLECTOR_ID_GIT_WORKTREE,
-                        scope_key,
-                        &info,
-                        now_epoch_ms,
-                        options.cache_policy.git_worktree_ttl_ms,
-                    );
+                    if !options.read_only_cache {
+                        let _ = cache.put_ok(
+                            COLLECTOR_ID_GIT_WORKTREE,
+                            scope_key,
+                            &info,
+                            now_epoch_ms,
+                            options.cache_policy.git_worktree_ttl_ms,
+                        );
+                    }
                     cached_worktree = Some(info);
                 }
                 Err(_) => {
-                    let _ = cache.put_negative(
-                        COLLECTOR_ID_GIT_WORKTREE,
-                        scope_key,
-                        now_epoch_ms,
-                        options.cache_policy.negative_ttl_ms,
-                    );
+                    if !options.read_only_cache {
+                        let _ = cache.put_negative(
+                            COLLECTOR_ID_GIT_WORKTREE,
+                            scope_key,
+                            now_epoch_ms,
+                            options.cache_policy.negative_ttl_ms,
+                        );
+                    }
                 }
             }
         }
         if let Some(res) = cold_remote {
             match res {
                 Ok(info) => {
-                    let _ = cache.put_ok(
-                        COLLECTOR_ID_GIT_REMOTE,
-                        scope_key,
-                        &info,
-                        now_epoch_ms,
-                        options.cache_policy.git_remote_ttl_ms,
-                    );
+                    if !options.read_only_cache {
+                        let _ = cache.put_ok(
+                            COLLECTOR_ID_GIT_REMOTE,
+                            scope_key,
+                            &info,
+                            now_epoch_ms,
+                            options.cache_policy.git_remote_ttl_ms,
+                        );
+                    }
                     cached_remote = Some(info);
                 }
                 Err(_) => {
-                    let _ = cache.put_negative(
-                        COLLECTOR_ID_GIT_REMOTE,
-                        scope_key,
-                        now_epoch_ms,
-                        options.cache_policy.negative_ttl_ms,
-                    );
+                    if !options.read_only_cache {
+                        let _ = cache.put_negative(
+                            COLLECTOR_ID_GIT_REMOTE,
+                            scope_key,
+                            now_epoch_ms,
+                            options.cache_policy.negative_ttl_ms,
+                        );
+                    }
                 }
             }
         }
