@@ -13,7 +13,7 @@
 - [x] 2.5 Complete investigation for `wave-5-widget-system` (widget contract, option metadata, mock state scenarios, `E7` hide rules, v1 catalog `A1`–`A13`/`B1`/`C1`–`C3`/`D1`–`D3`/`D5`) and scaffold its `wave-5-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate wave-5-widget-system`
 - [x] 2.6 Complete investigation for `wave-6-layout-and-rendering-engine` (multi-line ANSI engine, live `terminal_width` truncation, `--title` plain-text renderer, TUI hit-test spans, v2 hooks `E4`/`E8`) and scaffold its `wave-6-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate wave-6-layout-and-rendering-engine`
 - [x] 2.7 Complete investigation for `wave-7-cli-entrypoint-and-modes` (unified mode routing, CLI flags/subcommands `F9`, zero-crash circuit-breaker safeguard) and scaffold its `wave-7-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate wave-7-cli-entrypoint-and-modes`
-- [ ] 2.8 Complete investigation for `wave-8-interactive-workbench-tui` (mouse-first split-pane gallery + live inspector + bottom status bar + top title preview + themes/host/import-export) and scaffold its `wave-8-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate wave-8-interactive-workbench-tui`
+- [x] 2.8 Complete investigation for `wave-8-interactive-workbench-tui` (mouse-first split-pane gallery + live inspector + bottom status bar + top title preview + themes/host/import-export) and scaffold its `wave-8-phase-<number>-<phase-title>` OpenSpec changes; verify with `openspec validate wave-8-interactive-workbench-tui`
 
 ## Workflow follow-up
 
