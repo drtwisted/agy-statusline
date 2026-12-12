@@ -5,6 +5,10 @@
 
 pub mod app;
 pub mod chrome;
+pub mod gallery;
+pub mod input;
+pub mod inspector;
+pub mod interaction;
 pub mod layout;
 pub mod render_bridge;
 
@@ -17,10 +21,7 @@ use std::time::Duration;
 
 use crossterm::ExecutableCommand as _;
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-    MouseButton, MouseEventKind,
-};
+use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -31,9 +32,12 @@ use ratatui::{Frame, Terminal};
 use crate::cli::CliEnv;
 
 pub use app::{
-    HISTORY_LIMIT, HistoryStack, LineAction, WorkbenchApp, WorkbenchPrefs, WorkbenchSection,
-    WorkbenchTab,
+    HISTORY_LIMIT, HistoryStack, LineAction, TextCapture, WorkbenchApp, WorkbenchPrefs,
+    WorkbenchSection, WorkbenchTab,
 };
+pub use gallery::GalleryState;
+pub use inspector::{ColorPickerMode, ColorSlot, InspectorRow, InspectorState, InspectorTarget};
+pub use interaction::{ActiveItem, BarHit, CellFeedback, HoverTarget, InteractionState, TitleHit};
 pub use layout::{LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout};
 pub use render_bridge::{
     basic_color_to_ratatui, color_spec_to_ratatui, rendered_line_to_ratatui_line,
@@ -215,122 +219,7 @@ pub fn render_workbench_frame(frame: &mut Frame<'_>, app: &mut WorkbenchApp) {
 
 /// Applies a single `crossterm::event::Event` to `app`.
 pub fn handle_event(app: &mut WorkbenchApp, event: &Event) {
-    match event {
-        Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
-            handle_key_event(app, *key);
-        }
-        Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
-            handle_left_click(app, mouse.column, mouse.row);
-        }
-        _ => {}
-    }
-}
-
-fn handle_key_event(app: &mut WorkbenchApp, key: crossterm::event::KeyEvent) {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-
-    if ctrl {
-        match key.code {
-            KeyCode::Char('c' | 'C') => {
-                app.should_quit = true;
-                return;
-            }
-            KeyCode::Char('z') if shift => {
-                app.redo();
-                return;
-            }
-            KeyCode::Char('Z') => {
-                app.redo();
-                return;
-            }
-            KeyCode::Char('z') => {
-                app.undo();
-                return;
-            }
-            KeyCode::Char('y' | 'Y') => {
-                app.redo();
-                return;
-            }
-            _ => {}
-        }
-    }
-
-    match key.code {
-        KeyCode::Char('q') => app.should_quit = true,
-        KeyCode::Esc => {
-            if app.inspector_overlay_open {
-                app.inspector_overlay_open = false;
-            }
-        }
-        KeyCode::Char(ch @ ('1' | '2' | '3' | '4')) => {
-            if let Some(section) = WorkbenchSection::from_digit(ch) {
-                app.focus_section(section);
-            }
-        }
-        KeyCode::Tab => app.next_tab(),
-        KeyCode::BackTab => app.prev_tab(),
-        KeyCode::Char('m') => app.next_mock_scenario(),
-        KeyCode::Char('M') => app.prev_mock_scenario(),
-        KeyCode::Char('i') => app.toggle_inspector_overlay(),
-        KeyCode::Char('+' | '=') => {
-            app.add_line();
-        }
-        KeyCode::Char('-') => {
-            app.remove_selected_line();
-        }
-        KeyCode::Char('c') => {
-            app.clone_selected_line();
-        }
-        KeyCode::Char('x') => {
-            app.clear_selected_line();
-        }
-        KeyCode::Up | KeyCode::Char('k') if app.focused_section == WorkbenchSection::BottomBar => {
-            app.select_line(app.selected_line.saturating_sub(1));
-        }
-        KeyCode::Down | KeyCode::Char('j')
-            if app.focused_section == WorkbenchSection::BottomBar =>
-        {
-            app.select_line(app.selected_line.saturating_add(1));
-        }
-        _ => {}
-    }
-}
-
-fn handle_left_click(app: &mut WorkbenchApp, col: u16, row: u16) {
-    let Some(layout) = app.last_layout.clone() else {
-        return;
-    };
-
-    if let Some(tab) = layout.hit_test_tab(col, row) {
-        app.set_tab(tab);
-        app.focus_section(WorkbenchSection::TopStrip);
-        return;
-    }
-
-    if let Some(scenario) = layout.hit_test_mock(col, row) {
-        app.set_mock_scenario(scenario);
-        app.focus_section(WorkbenchSection::TopStrip);
-        return;
-    }
-
-    if let Some(action) = layout.hit_test_line_action(col, row) {
-        app.apply_line_action(action);
-        app.focus_section(WorkbenchSection::BottomBar);
-        return;
-    }
-
-    for (idx, line_rect) in layout.preview_line_rects.iter().enumerate() {
-        if col >= line_rect.x
-            && col < line_rect.right()
-            && row >= line_rect.y
-            && row < line_rect.bottom()
-        {
-            app.select_line(idx);
-            app.focus_section(WorkbenchSection::BottomBar);
-            break;
-        }
-    }
+    input::handle_event(app, event);
 }
 
 /// Deterministically renders `app` into a [`TestBackend`] of `(width, height)`, processes
@@ -369,7 +258,7 @@ pub fn run_headless_events(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use crossterm::event::KeyEvent;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::*;
     use crate::config::{Config, ConfigStatus};

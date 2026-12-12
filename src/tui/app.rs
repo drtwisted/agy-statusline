@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use ratatui::layout::Rect;
 use serde_json::{Map, Value};
 
 use crate::cli::CliEnv;
@@ -14,8 +15,11 @@ use crate::config::{
 use crate::render::{
     RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, ResolvedColorLevel,
 };
+use crate::tui::gallery::GalleryState;
+use crate::tui::inspector::{InspectorState, InspectorTarget};
+use crate::tui::interaction::{InteractionState, TitleHitSpan};
 use crate::tui::layout::WorkbenchLayout;
-use crate::widgets::MockScenario;
+use crate::widgets::{MockScenario, WidgetRegistry};
 
 /// Maximum number of undo snapshots retained in [`HistoryStack`].
 pub const HISTORY_LIMIT: usize = 100;
@@ -355,6 +359,30 @@ impl HistoryStack {
     }
 }
 
+/// Active text-input field currently capturing literal keystrokes and suppressing hotkeys.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TextCapture {
+    /// No text input is active; normal workbench hotkeys apply.
+    #[default]
+    None,
+    /// Typing inside the Widget Gallery `/` search bar.
+    GallerySearch,
+    /// Typing inside an Inspector `OptionKind::Text` / custom `Glyph` field.
+    InspectorText {
+        /// Row index inside the built Inspector row list.
+        row_index: usize,
+    },
+    /// Typing a `#RRGGBB` truecolor hex value inside the Inspector color picker.
+    InspectorHexColor {
+        /// Row index inside the built Inspector row list.
+        row_index: usize,
+    },
+    /// Typing `config.title.separator` inside the Inspector.
+    TitleSeparator,
+    /// Typing `config.title.max_length` inside the Inspector.
+    TitleMaxLength,
+}
+
 /// Complete state model for the interactive workbench TUI.
 #[derive(Debug)]
 pub struct WorkbenchApp {
@@ -376,8 +404,30 @@ pub struct WorkbenchApp {
     pub focused_section: WorkbenchSection,
     /// Zero-based selected status line index inside `config.lines`.
     pub selected_line: usize,
+    /// Zero-based selected `(line_index, widget_index)` in the Bottom Preview Bar.
+    pub selected_bar_widget: Option<(usize, usize)>,
+    /// Zero-based selected `widget_index` in `config.title.widgets`.
+    pub selected_title_widget: Option<usize>,
     /// Whether the overlay Property Inspector is open on narrow/compact terminals.
     pub inspector_overlay_open: bool,
+    /// Active text-capture mode suppressing navigation/section/quit hotkeys.
+    pub text_capture: TextCapture,
+    /// Scratch buffer for non-search inline text inputs.
+    pub text_buffer: String,
+    /// Built-in and custom widget metadata registry.
+    pub registry: WidgetRegistry,
+    /// Multi-column Widget Gallery state and hit rects.
+    pub gallery: GalleryState,
+    /// Schema-driven Property Inspector state and hit rects.
+    pub inspector: InspectorState,
+    /// Click-activate / hover-place-or-swap and opt-in drag-and-drop state.
+    pub interaction: InteractionState,
+    /// Hit-testable spans for the top single-line Window Title preview bar.
+    pub title_bar_spans: Vec<TitleHitSpan>,
+    /// Bounding rect of the clickable Window Title strip inside the `[Window Title]` tab.
+    pub title_strip_rect: Option<Rect>,
+    /// Hit-testable spans inside `title_strip_rect`.
+    pub title_strip_spans: Vec<TitleHitSpan>,
     /// Unified Wave 6 rendering engine.
     pub render_engine: RenderEngine,
     /// Environment-derived rendering options (color depth, home directory, etc.).
@@ -404,6 +454,13 @@ impl WorkbenchApp {
         render_options: RenderOptions,
     ) -> Self {
         let saved_config = config.clone();
+        let selected_bar_widget = if !config.lines.is_empty() && !config.lines[0].widgets.is_empty()
+        {
+            Some((0, 0))
+        } else {
+            None
+        };
+        let selected_title_widget = (!config.title.widgets.is_empty()).then_some(0);
         let mut app = Self {
             config,
             saved_config,
@@ -414,7 +471,18 @@ impl WorkbenchApp {
             mock_scenario: MockScenario::Working,
             focused_section: WorkbenchSection::MainPane,
             selected_line: 0,
+            selected_bar_widget,
+            selected_title_widget,
             inspector_overlay_open: false,
+            text_capture: TextCapture::None,
+            text_buffer: String::new(),
+            registry: WidgetRegistry::with_builtins(),
+            gallery: GalleryState::default(),
+            inspector: InspectorState::default(),
+            interaction: InteractionState::default(),
+            title_bar_spans: Vec::new(),
+            title_strip_rect: None,
+            title_strip_spans: Vec::new(),
             render_engine: RenderEngine::with_builtins(),
             render_options,
             last_layout: None,
@@ -457,6 +525,19 @@ impl WorkbenchApp {
                 )
             }
         }
+    }
+
+    /// Returns `true` when any text field is actively capturing literal keystrokes.
+    #[must_use]
+    pub fn is_text_input_active(&self) -> bool {
+        self.text_capture != TextCapture::None
+    }
+
+    /// Cancels any active text-input capture without committing non-search fields.
+    pub fn cancel_text_capture(&mut self) {
+        self.text_capture = TextCapture::None;
+        self.text_buffer.clear();
+        self.inspector.hex_error = None;
     }
 
     /// Returns `true` if `config` differs from `saved_config`.
@@ -595,24 +676,66 @@ impl WorkbenchApp {
     pub fn select_line(&mut self, index: usize) {
         if self.config.lines.is_empty() {
             self.selected_line = 0;
+            self.selected_bar_widget = None;
         } else {
             self.selected_line = index.min(self.config.lines.len() - 1);
+            let wlen = self.config.lines[self.selected_line].widgets.len();
+            self.selected_bar_widget = if wlen == 0 {
+                None
+            } else {
+                let idx = self
+                    .selected_bar_widget
+                    .filter(|(l, _)| *l == self.selected_line)
+                    .map_or(0, |(_, w)| w)
+                    .min(wlen - 1);
+                Some((self.selected_line, idx))
+            };
         }
     }
 
     /// Switches the active workbench tab.
     pub fn set_tab(&mut self, tab: WorkbenchTab) {
         self.active_tab = tab;
+        match tab {
+            WorkbenchTab::WindowTitle => {
+                if matches!(
+                    self.inspector.target,
+                    Some(InspectorTarget::StatusLineWidget { .. }) | None
+                ) {
+                    self.inspector.target = self
+                        .selected_title_widget
+                        .map(|widget_index| InspectorTarget::TitleWidget { widget_index })
+                        .or(Some(InspectorTarget::TitleSettings));
+                    self.inspector.selected_row = 0;
+                    self.inspector.scroll_offset = 0;
+                }
+            }
+            WorkbenchTab::StatusLine => {
+                if matches!(
+                    self.inspector.target,
+                    Some(InspectorTarget::TitleSettings | InspectorTarget::TitleWidget { .. })
+                        | None
+                ) {
+                    self.inspector.target = self
+                        .gallery
+                        .selected_widget_id(&self.registry)
+                        .map(|widget_type| InspectorTarget::GalleryWidget { widget_type });
+                    self.inspector.selected_row = 0;
+                    self.inspector.scroll_offset = 0;
+                }
+            }
+            WorkbenchTab::Themes | WorkbenchTab::Host => {}
+        }
     }
 
     /// Advances to the next workbench tab.
     pub fn next_tab(&mut self) {
-        self.active_tab = self.active_tab.next();
+        self.set_tab(self.active_tab.next());
     }
 
     /// Moves to the previous workbench tab.
     pub fn prev_tab(&mut self) {
-        self.active_tab = self.active_tab.prev();
+        self.set_tab(self.active_tab.prev());
     }
 
     /// Sets the active mock scenario.
@@ -646,6 +769,14 @@ impl WorkbenchApp {
     /// Focuses a numbered workbench section (`1`–`4`).
     pub fn focus_section(&mut self, section: WorkbenchSection) {
         self.focused_section = section;
+        if section == WorkbenchSection::Inspector
+            && self
+                .last_layout
+                .as_ref()
+                .is_some_and(|l| l.mode.uses_overlay_inspector())
+        {
+            self.inspector_overlay_open = true;
+        }
     }
 
     /// Toggles the overlay Property Inspector used on `<100`-column viewports.
@@ -668,8 +799,63 @@ impl WorkbenchApp {
     fn clamp_selected_line(&mut self) {
         if self.config.lines.is_empty() {
             self.selected_line = 0;
-        } else if self.selected_line >= self.config.lines.len() {
-            self.selected_line = self.config.lines.len() - 1;
+            self.selected_bar_widget = None;
+        } else {
+            if self.selected_line >= self.config.lines.len() {
+                self.selected_line = self.config.lines.len() - 1;
+            }
+            let wlen = self.config.lines[self.selected_line].widgets.len();
+            if wlen == 0 {
+                self.selected_bar_widget = None;
+            } else {
+                let cur_w = self
+                    .selected_bar_widget
+                    .filter(|(l, _)| *l == self.selected_line)
+                    .map_or(0, |(_, w)| w)
+                    .min(wlen - 1);
+                self.selected_bar_widget = Some((self.selected_line, cur_w));
+            }
+        }
+
+        if self.config.title.widgets.is_empty() {
+            self.selected_title_widget = None;
+        } else {
+            let cur_t = self
+                .selected_title_widget
+                .unwrap_or(0)
+                .min(self.config.title.widgets.len() - 1);
+            self.selected_title_widget = Some(cur_t);
+        }
+
+        match self.inspector.target.clone() {
+            Some(InspectorTarget::StatusLineWidget {
+                line_index,
+                widget_index,
+            }) => {
+                if line_index >= self.config.lines.len()
+                    || self.config.lines[line_index].widgets.is_empty()
+                {
+                    self.inspector.target = self
+                        .gallery
+                        .selected_widget_id(&self.registry)
+                        .map(|id| InspectorTarget::GalleryWidget { widget_type: id });
+                } else if widget_index >= self.config.lines[line_index].widgets.len() {
+                    self.inspector.target = Some(InspectorTarget::StatusLineWidget {
+                        line_index,
+                        widget_index: self.config.lines[line_index].widgets.len() - 1,
+                    });
+                }
+            }
+            Some(InspectorTarget::TitleWidget { widget_index }) => {
+                if self.config.title.widgets.is_empty() {
+                    self.inspector.target = Some(InspectorTarget::TitleSettings);
+                } else if widget_index >= self.config.title.widgets.len() {
+                    self.inspector.target = Some(InspectorTarget::TitleWidget {
+                        widget_index: self.config.title.widgets.len() - 1,
+                    });
+                }
+            }
+            _ => {}
         }
     }
 }

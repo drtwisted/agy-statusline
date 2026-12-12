@@ -1,5 +1,5 @@
 //! Live preview workbench chrome rendering (title bar, mode/mock strip, F8 banner,
-//! middle workspace placeholder frames, bottom status line preview, footer, and resize guard).
+//! middle workspace gallery/inspector, bottom status line preview, footer, and resize guard).
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -7,14 +7,20 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use crate::config::ConfigStatus;
-use crate::tui::app::{LineAction, WorkbenchApp, WorkbenchSection};
+use crate::config::{Config, ConfigStatus, GlobalConfig, LineConfig, PaddingSpec, widget_ids};
+use crate::render::{
+    DEFAULT_TITLE_SEPARATOR, display_width_plain, sanitize_title_separator, sanitize_title_text,
+};
+use crate::tui::app::{LineAction, WorkbenchApp, WorkbenchSection, WorkbenchTab};
+use crate::tui::gallery::render_gallery;
+use crate::tui::inspector::render_inspector;
+use crate::tui::interaction::{CellFeedback, TitleHitSpan};
 use crate::tui::layout::{LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout};
 use crate::tui::render_bridge::rendered_status_line_to_ratatui_lines;
-use crate::widgets::MockScenario;
+use crate::widgets::{MockScenario, WidgetOutput};
 
 /// Renders the entire workbench frame for `app` using pre-computed `layout`.
-pub fn render_chrome(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &WorkbenchLayout) {
+pub fn render_chrome(frame: &mut Frame<'_>, app: &mut WorkbenchApp, layout: &WorkbenchLayout) {
     if layout.mode == LayoutMode::TooSmall {
         render_too_small_guard(frame, layout.area);
         return;
@@ -25,7 +31,7 @@ pub fn render_chrome(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Workben
     if let Some(banner_rect) = layout.degraded_banner {
         render_degraded_banner(frame, app, banner_rect);
     }
-    render_middle_placeholders(frame, app, layout);
+    render_middle_workspace(frame, app, layout);
     render_bottom_preview(frame, app, layout);
     render_footer(frame, app, layout.footer);
 }
@@ -52,25 +58,164 @@ pub fn render_too_small_guard(frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(paragraph, target);
 }
 
-/// Renders the top single-line Window Title preview (`--title` output for active `MockScenario`).
-pub fn render_title_bar(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
+/// Renders the top single-line Window Title preview (`--title` output for active `MockScenario`)
+/// and populates `app.title_bar_spans` for click/hover interaction.
+pub fn render_title_bar(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect) {
+    app.title_bar_spans.clear();
     let label = Span::styled(
         "Title: ",
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
     );
-    let value = if app.last_rendered_title.text.is_empty() {
-        Span::styled("(empty)", Style::default().fg(Color::DarkGray))
+    if app.last_rendered_title.text.is_empty() {
+        let line = Line::from(vec![
+            label,
+            Span::styled("(empty)", Style::default().fg(Color::DarkGray)),
+        ]);
+        let bar = Paragraph::new(line).style(Style::default().bg(Color::Black));
+        frame.render_widget(bar, area);
+        return;
+    }
+
+    let ctx = app.mock_scenario.build_context();
+    let hover_feedback = app.prefs().hover_feedback;
+    let raw_sep = app
+        .config
+        .title
+        .separator
+        .as_deref()
+        .unwrap_or(DEFAULT_TITLE_SEPARATOR);
+    let sep = sanitize_title_separator(raw_sep);
+    let sep_w = u16::try_from(display_width_plain(&sep)).unwrap_or(0);
+
+    let mut spans = vec![label];
+    let mut cursor_x = area.x.saturating_add(7);
+    let max_x = if let Some(max_len) = app.config.title.max_length {
+        area.x
+            .saturating_add(7)
+            .saturating_add(u16::try_from(max_len).unwrap_or(u16::MAX))
+            .min(area.right())
     } else {
-        Span::styled(
-            app.last_rendered_title.text.clone(),
-            Style::default().fg(Color::White),
-        )
+        area.right()
     };
-    let line = Line::from(vec![label, value]);
+
+    let mut part_idx = 0usize;
+    let mut prev_hidden = false;
+    for (widget_index, instance) in app.config.title.widgets.iter().enumerate() {
+        let eval = crate::widgets::RenderEvalOptions {
+            merge_target_hidden: prev_hidden,
+            home_dir: app.render_options.home_dir.clone(),
+        };
+        let out = app
+            .registry
+            .render_widget(&ctx, instance, &app.config.globals, eval);
+        match out {
+            WidgetOutput::Hidden => {
+                if instance.widget_type != widget_ids::SEPARATOR
+                    && instance.widget_type != widget_ids::FLEX_SPACER
+                {
+                    prev_hidden = true;
+                }
+            }
+            WidgetOutput::FlexSpacer => {}
+            WidgetOutput::Visible(segment) => {
+                if segment.is_separator {
+                    continue;
+                }
+                let raw: String = segment.spans.iter().map(|s| s.text.as_str()).collect();
+                let cleaned = sanitize_title_text(&raw);
+                if cleaned.is_empty() {
+                    prev_hidden = true;
+                    continue;
+                }
+                prev_hidden = false;
+                if part_idx > 0 && sep_w > 0 && cursor_x < max_x {
+                    cursor_x = cursor_x.saturating_add(sep_w).min(max_x);
+                }
+                part_idx += 1;
+                let w = u16::try_from(display_width_plain(&cleaned)).unwrap_or(0);
+                let end_x = cursor_x.saturating_add(w).min(max_x);
+                if end_x > cursor_x {
+                    app.title_bar_spans.push(TitleHitSpan {
+                        widget_index,
+                        widget_type: instance.widget_type.clone(),
+                        start_col: cursor_x,
+                        end_col: end_x,
+                        row: area.y,
+                        hidden: false,
+                    });
+                }
+                cursor_x = end_x;
+            }
+        }
+    }
+
+    // Preserve exact `last_rendered_title.text` characters, adding style feedback on active/hovered spans.
+    let full = &app.last_rendered_title.text;
+    let base_x = area.x.saturating_add(7);
+    let mut byte_cursor = 0usize;
+    let mut col_cursor = base_x;
+    for span_meta in &app.title_bar_spans {
+        let target_start = span_meta.start_col;
+        let target_end = span_meta.end_col;
+        if col_cursor < target_start {
+            let gap_w = usize::from(target_start - col_cursor);
+            let gap_str = take_cols(&full[byte_cursor..], gap_w);
+            byte_cursor += gap_str.len();
+            col_cursor = target_start;
+            spans.push(Span::styled(gap_str, Style::default().fg(Color::White)));
+        }
+        let seg_w = usize::from(target_end.saturating_sub(col_cursor));
+        let seg_str = take_cols(&full[byte_cursor..], seg_w);
+        byte_cursor += seg_str.len();
+        col_cursor = target_end;
+
+        let style = match app
+            .interaction
+            .feedback_for_title_widget(span_meta.widget_index, hover_feedback)
+        {
+            Some(CellFeedback::Active) => Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+            Some(CellFeedback::Swap) => Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+            Some(CellFeedback::Place) => Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+            None => Style::default().fg(Color::White),
+        };
+        spans.push(Span::styled(seg_str, style));
+    }
+    if byte_cursor < full.len() {
+        spans.push(Span::styled(
+            full[byte_cursor..].to_owned(),
+            Style::default().fg(Color::White),
+        ));
+    }
+
+    let line = Line::from(spans);
     let bar = Paragraph::new(line).style(Style::default().bg(Color::Black));
     frame.render_widget(bar, area);
+}
+
+fn take_cols(s: &str, max_cols: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let mut buf = [0u8; 4];
+        let w = display_width_plain(ch.encode_utf8(&mut buf));
+        if used + w > max_cols {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out
 }
 
 /// Renders the 2-row Top Mode & Mock State strip (`[1]`, tabs, `[Settings]`, `Mock:` scenarios, `*`).
@@ -183,12 +328,16 @@ pub fn render_degraded_banner(frame: &mut Frame<'_>, app: &WorkbenchApp, area: R
     frame.render_widget(banner, area);
 }
 
-/// Renders middle workspace `[2]` Main Pane and `[3]` Property Inspector placeholder frames.
-pub fn render_middle_placeholders(
+/// Renders middle workspace `[2]` Main Pane (Gallery / Window Title Editor / Tab placeholders)
+/// and `[3]` Schema-driven Property Inspector.
+pub fn render_middle_workspace(
     frame: &mut Frame<'_>,
-    app: &WorkbenchApp,
+    app: &mut WorkbenchApp,
     layout: &WorkbenchLayout,
 ) {
+    app.title_strip_rect = None;
+    app.title_strip_spans.clear();
+
     let main_focused = app.focused_section == WorkbenchSection::MainPane;
     let main_border = section_border_style(main_focused);
     let main_title = format!(" [2] {} ({}) ", app.active_tab.label(), layout.mode.label());
@@ -196,24 +345,201 @@ pub fn render_middle_placeholders(
         .borders(Borders::ALL)
         .border_style(main_border)
         .title(main_title);
+    let main_inner = main_block.inner(layout.main_pane);
+    frame.render_widget(main_block, layout.main_pane);
 
+    match app.active_tab {
+        WorkbenchTab::StatusLine => {
+            render_gallery(frame, app, main_inner, layout.gallery_columns);
+        }
+        WorkbenchTab::WindowTitle => {
+            if main_inner.height >= 6 {
+                let strip_h = 3u16;
+                let strip_box = Rect {
+                    x: main_inner.x,
+                    y: main_inner.y,
+                    width: main_inner.width,
+                    height: strip_h,
+                };
+                render_window_title_strip(frame, app, strip_box);
+                let gallery_area = Rect {
+                    x: main_inner.x,
+                    y: main_inner.y.saturating_add(strip_h),
+                    width: main_inner.width,
+                    height: main_inner.height.saturating_sub(strip_h),
+                };
+                render_gallery(frame, app, gallery_area, layout.gallery_columns);
+            } else {
+                render_gallery(frame, app, main_inner, layout.gallery_columns);
+            }
+        }
+        WorkbenchTab::Themes | WorkbenchTab::Host => {
+            render_tab_placeholder_body(frame, app, layout, main_inner);
+        }
+    }
+
+    if let Some(insp_rect) = layout.inspector_pane {
+        if layout.mode.uses_overlay_inspector() {
+            frame.render_widget(Clear, insp_rect);
+        }
+        let insp_focused = app.focused_section == WorkbenchSection::Inspector;
+        let insp_title = if layout.mode.uses_overlay_inspector() {
+            " [3] Inspector Overlay (Esc/Tab) "
+        } else {
+            " [3] Property Inspector "
+        };
+        let insp_block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(section_border_style(insp_focused))
+            .title(insp_title);
+        let insp_inner = insp_block.inner(insp_rect);
+        frame.render_widget(insp_block, insp_rect);
+        render_inspector(frame, app, insp_inner);
+    }
+}
+
+fn render_window_title_strip(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect) {
+    let sep_display = app
+        .config
+        .title
+        .separator
+        .as_deref()
+        .unwrap_or(DEFAULT_TITLE_SEPARATOR);
+    let max_display = app
+        .config
+        .title
+        .max_length
+        .map_or_else(|| "none".to_owned(), |n| n.to_string());
+    let title = format!(" Window Title Strip (sep={sep_display:?}, max={max_display}) ");
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow))
+        .title(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    app.title_strip_rect = Some(inner);
+    let ctx = app.mock_scenario.build_context();
+    let hover_feedback = app.prefs().hover_feedback;
+    let mut cursor_x = inner.x;
+    let right = inner.right();
+    let mut spans = Vec::new();
+
+    for (idx, inst) in app.config.title.widgets.iter().enumerate() {
+        if idx > 0 {
+            let sep_str = " ";
+            if cursor_x < right {
+                spans.push(Span::raw(sep_str));
+                cursor_x = cursor_x.saturating_add(1);
+            }
+        }
+        let g = GlobalConfig {
+            default_padding: PaddingSpec::uniform(0),
+            ..GlobalConfig::default()
+        };
+        let cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![inst.clone()],
+                ..LineConfig::default()
+            }],
+            globals: g,
+            ..Config::default()
+        };
+        let rendered = app.render_engine.render_status_line(
+            &cfg,
+            &ctx,
+            &app.render_options.clone().with_terminal_width(40),
+        );
+        let preview = rendered
+            .lines
+            .first()
+            .map(|l| sanitize_title_text(&l.plain))
+            .unwrap_or_default();
+        let hidden = preview.is_empty();
+        let label = if hidden {
+            format!("[{}:{} (hidden)]", idx + 1, inst.widget_type)
+        } else {
+            format!("[{}:{}]", idx + 1, preview)
+        };
+        let w = u16::try_from(display_width_plain(&label)).unwrap_or(0);
+        let end_x = cursor_x.saturating_add(w).min(right);
+        if end_x > cursor_x {
+            app.title_strip_spans.push(TitleHitSpan {
+                widget_index: idx,
+                widget_type: inst.widget_type.clone(),
+                start_col: cursor_x,
+                end_col: end_x,
+                row: inner.y,
+                hidden,
+            });
+        }
+        cursor_x = end_x;
+
+        let feedback = app
+            .interaction
+            .feedback_for_title_widget(idx, hover_feedback);
+        let selected = app.selected_title_widget == Some(idx);
+        let style = match feedback {
+            Some(CellFeedback::Active) => Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+            Some(CellFeedback::Swap) => Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+            Some(CellFeedback::Place) => Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+            None if selected => Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+            None if hidden => Style::default().fg(Color::DarkGray),
+            None => Style::default().fg(Color::White),
+        };
+        spans.push(Span::styled(label, style));
+    }
+
+    if let Some(slot_idx) = app.interaction.place_slot_for_title(hover_feedback) {
+        spans.push(Span::styled(
+            format!(" [PLACE @ {}]", slot_idx + 1),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if app.config.title.widgets.is_empty() {
+        spans.push(Span::styled(
+            "(empty title - click Gallery tile then click here to place)",
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+fn render_tab_placeholder_body(
+    frame: &mut Frame<'_>,
+    app: &WorkbenchApp,
+    layout: &WorkbenchLayout,
+    area: Rect,
+) {
     let config_label = app
         .config_path
         .as_ref()
         .map_or_else(|| "<in-memory>".to_owned(), |p| p.display().to_string());
     let dirty_label = if app.is_dirty() { "dirty (*)" } else { "clean" };
-    let overlay_hint = if layout.mode.uses_overlay_inspector() {
-        " | Press [i] for Inspector overlay"
-    } else {
-        ""
-    };
     let body_lines = vec![
         Line::from(format!(
-            "Tab: {} | Scenario: {} ({}){}",
+            "Tab: {} | Scenario: {} ({})",
             app.active_tab.label(),
             app.mock_scenario.display_name(),
             app.mock_scenario.description(),
-            overlay_hint
         )),
         Line::from(format!(
             "Config: {config_label} | State: {dirty_label} | Undo: {} Redo: {}",
@@ -227,44 +553,7 @@ pub fn render_middle_placeholders(
             app.selected_line.saturating_add(1)
         )),
     ];
-    frame.render_widget(
-        Paragraph::new(body_lines).block(main_block),
-        layout.main_pane,
-    );
-
-    if let Some(insp_rect) = layout.inspector_pane {
-        if layout.mode.uses_overlay_inspector() {
-            frame.render_widget(Clear, insp_rect);
-        }
-        let insp_focused = app.focused_section == WorkbenchSection::Inspector;
-        let insp_title = if layout.mode.uses_overlay_inspector() {
-            " [3] Inspector Overlay (Esc/i) "
-        } else {
-            " [3] Property Inspector "
-        };
-        let insp_block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(section_border_style(insp_focused))
-            .title(insp_title);
-
-        let widget_count = app
-            .config
-            .lines
-            .get(app.selected_line)
-            .map_or(0, |line| line.widgets.len());
-        let insp_lines = vec![
-            Line::from(format!(
-                "Selected Line: {}/{}",
-                app.selected_line
-                    .saturating_add(1)
-                    .min(app.config.lines.len().max(1)),
-                app.config.lines.len()
-            )),
-            Line::from(format!("Widgets on Line: {widget_count}")),
-            Line::from("Inspector controls arrive in Phase 2."),
-        ];
-        frame.render_widget(Paragraph::new(insp_lines).block(insp_block), insp_rect);
-    }
+    frame.render_widget(Paragraph::new(body_lines), area);
 }
 
 /// Renders the Bottom Live Status Line preview (`[4]`) and `[+Line] [-Line] [Clone] [Clear]` actions.
@@ -276,17 +565,83 @@ pub fn render_bottom_preview(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: 
         .border_style(border_style);
     frame.render_widget(block, layout.bottom_bar);
 
-    // Overlay deterministic header title + clickable line-action labels onto the top border row
-    // so the visual positions match `layout.line_action_rects` 1:1.
     render_bottom_header(frame, app, layout, border_style);
 
     let level = app.resolved_color_level();
+    let hover_feedback = app.prefs().hover_feedback;
     let ratatui_lines = rendered_status_line_to_ratatui_lines(&app.last_rendered_status, level);
 
     for (idx, line_rect) in layout.preview_line_rects.iter().enumerate() {
-        let line = ratatui_lines.get(idx).cloned().unwrap_or_default();
+        let mut line = ratatui_lines.get(idx).cloned().unwrap_or_default();
+
+        // Highlight active/swap/place widget runs without changing `plain` text characters.
+        if let Some(rendered_line) = app.last_rendered_status.lines.get(idx) {
+            line = apply_line_interaction_styles(rendered_line, line, app, idx, hover_feedback);
+            if let Some(slot_idx) = app.interaction.place_slot_for_line(idx, hover_feedback)
+                && rendered_line.plain.is_empty()
+            {
+                line = Line::from(Span::styled(
+                    format!("[PLACE @ slot {}]", slot_idx + 1),
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+        }
+
         frame.render_widget(Paragraph::new(line), *line_rect);
     }
+}
+
+fn apply_line_interaction_styles(
+    rendered: &crate::render::RenderedLine,
+    original: Line<'static>,
+    app: &WorkbenchApp,
+    line_index: usize,
+    hover_feedback: bool,
+) -> Line<'static> {
+    if rendered.styled_runs.is_empty() {
+        return original;
+    }
+    let spans: Vec<Span<'static>> = rendered
+        .styled_runs
+        .iter()
+        .zip(original.spans)
+        .map(|(run, span)| {
+            let Some(widget_idx) = run.widget_index else {
+                return span;
+            };
+            let feedback =
+                app.interaction
+                    .feedback_for_bar_widget(line_index, widget_idx, hover_feedback);
+            let selected = app.focused_section == WorkbenchSection::BottomBar
+                && app.selected_bar_widget == Some((line_index, widget_idx));
+            let style = match feedback {
+                Some(CellFeedback::Active) => span
+                    .style
+                    .fg(Color::Black)
+                    .bg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+                Some(CellFeedback::Swap) => span
+                    .style
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+                Some(CellFeedback::Place) => span
+                    .style
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+                None if selected => span
+                    .style
+                    .add_modifier(Modifier::UNDERLINED | Modifier::BOLD),
+                None => span.style,
+            };
+            Span::styled(span.content, style)
+        })
+        .collect();
+    Line::from(spans)
 }
 
 fn render_bottom_header(
@@ -320,19 +675,40 @@ fn render_bottom_header(
         short_title.chars().take(title_budget).collect()
     };
 
+    let mut header_end_x = header.x.saturating_add(1);
     if !title_text.is_empty() {
+        let title_w = u16::try_from(title_text.chars().count())
+            .unwrap_or(0)
+            .min(first_btn_x.saturating_sub(header.x.saturating_add(1)));
         let title_rect = Rect {
             x: header.x.saturating_add(1),
             y: header.y,
-            width: u16::try_from(title_text.chars().count())
-                .unwrap_or(0)
-                .min(first_btn_x.saturating_sub(header.x.saturating_add(1))),
+            width: title_w,
             height: 1,
         };
+        header_end_x = title_rect.right();
         frame.render_widget(
             Paragraph::new(Span::styled(title_text, border_style)),
             title_rect,
         );
+    }
+
+    // Surface [ACTIVE] / [SWAP] / [PLACE] indicator in remaining bottom_header budget.
+    if let Some((badge_text, badge_style)) = interaction_header_badge(app) {
+        let avail = first_btn_x.saturating_sub(header_end_x);
+        let badge_w = u16::try_from(badge_text.chars().count()).unwrap_or(0);
+        if avail >= badge_w && badge_w > 0 {
+            let badge_rect = Rect {
+                x: header_end_x,
+                y: header.y,
+                width: badge_w,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(badge_text, badge_style)),
+                badge_rect,
+            );
+        }
     }
 
     for (idx, &(action, rect)) in layout.line_action_rects.iter().enumerate() {
@@ -362,10 +738,77 @@ fn render_bottom_header(
     }
 }
 
+fn interaction_header_badge(app: &WorkbenchApp) -> Option<(String, Style)> {
+    use crate::tui::interaction::{ActiveItem, HoverTarget};
+
+    let hover_feedback = app.prefs().hover_feedback;
+    let active = app.interaction.active.as_ref()?;
+    if hover_feedback {
+        match (active, &app.interaction.hover) {
+            (
+                ActiveItem::BarWidget {
+                    line_index: a_l,
+                    widget_index: a_w,
+                },
+                HoverTarget::BarWidget {
+                    line_index: h_l,
+                    widget_index: h_w,
+                },
+            ) if a_l != h_l || a_w != h_w => {
+                return Some((
+                    " [SWAP] ".to_owned(),
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            (
+                ActiveItem::TitleWidget { widget_index: a_w },
+                HoverTarget::TitleWidget { widget_index: h_w },
+            ) if a_w != h_w => {
+                return Some((
+                    " [SWAP] ".to_owned(),
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            (ActiveItem::BarWidget { .. }, HoverTarget::BarSlot { .. })
+            | (ActiveItem::TitleWidget { .. }, HoverTarget::TitleSlot { .. })
+            | (
+                ActiveItem::GalleryWidget { .. },
+                HoverTarget::BarSlot { .. }
+                | HoverTarget::BarWidget { .. }
+                | HoverTarget::TitleSlot { .. }
+                | HoverTarget::TitleWidget { .. },
+            ) => {
+                return Some((
+                    " [PLACE] ".to_owned(),
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    Some((
+        " [ACTIVE] ".to_owned(),
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    ))
+}
+
 /// Renders the 1-row Footer shortcut bar.
 pub fn render_footer(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
     let mut text = String::from(
-        "1-4 Focus | Tab Switch | m Mock | i Inspector | Ctrl+Z/Y Undo/Redo | + - c x Lines | q Quit",
+        "1-4 Focus | hjkl/Arrows | / Search | [/] Reorder | Tab Switch | m Mock | Ctrl+Z/Y Undo/Redo | q Quit",
     );
     if let Some(msg) = &app.status_message {
         text = format!("{msg} | {text}");

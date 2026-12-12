@@ -1,0 +1,2231 @@
+//! Schema-driven Property Inspector, 16/256/truecolor picker, Window Title editor, and v2 slots.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use serde_json::{Value, json};
+
+use crate::config::{
+    BasicColor, ColorSpec, Config, HideCondition, LineConfig, MergeMode, NumberFormatConfig,
+    NumberFormatMode, PaddingSpec, WidgetInstance,
+};
+use crate::tui::app::{TextCapture, WorkbenchApp, WorkbenchSection, WorkbenchTab};
+use crate::tui::interaction::{
+    place_gallery_widget_on_bar, place_gallery_widget_on_title, remove_bar_widget,
+    remove_title_widget,
+};
+use crate::tui::render_bridge::{color_spec_to_ratatui, rendered_line_to_ratatui_line};
+use crate::widgets::{
+    EnumVariant, OptionBag, OptionDefault, OptionKind, WidgetDescriptor, WidgetRegistry,
+};
+
+/// Canonical 16-color Basic ANSI palette order for stepping in the color picker.
+pub const BASIC_COLORS: [BasicColor; 16] = [
+    BasicColor::Black,
+    BasicColor::Red,
+    BasicColor::Green,
+    BasicColor::Yellow,
+    BasicColor::Blue,
+    BasicColor::Magenta,
+    BasicColor::Cyan,
+    BasicColor::White,
+    BasicColor::BrightBlack,
+    BasicColor::BrightRed,
+    BasicColor::BrightGreen,
+    BasicColor::BrightYellow,
+    BasicColor::BrightBlue,
+    BasicColor::BrightMagenta,
+    BasicColor::BrightCyan,
+    BasicColor::BrightWhite,
+];
+
+/// Target currently displayed in the Property Inspector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectorTarget {
+    /// Staging draft for a catalog widget selected in the Widget Gallery.
+    GalleryWidget {
+        /// Canonical widget type identifier.
+        widget_type: String,
+    },
+    /// Existing widget inside `config.lines[line_index].widgets[widget_index]`.
+    StatusLineWidget {
+        /// Zero-based line index.
+        line_index: usize,
+        /// Zero-based widget index.
+        widget_index: usize,
+    },
+    /// Existing widget inside `config.title.widgets[widget_index]`.
+    TitleWidget {
+        /// Zero-based widget index.
+        widget_index: usize,
+    },
+    /// Window Title global settings (`title.separator`, `title.max_length`).
+    TitleSettings,
+}
+
+/// Active color picker input mode in the Property Inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorPickerMode {
+    /// Step through the 16 canonical ANSI basic colors.
+    #[default]
+    Basic16,
+    /// Step through ANSI 256 palette indices (`0..=255`).
+    Ansi256,
+    /// Enter `#RRGGBB` 24-bit truecolor hex values.
+    TruecolorHex,
+}
+
+impl ColorPickerMode {
+    /// Human-readable label for this color mode.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Basic16 => "Basic 16",
+            Self::Ansi256 => "ANSI 256",
+            Self::TruecolorHex => "#RRGGBB",
+        }
+    }
+
+    /// Advances to the next color mode (`delta > 0`) or previous (`delta < 0`).
+    #[must_use]
+    pub const fn step(self, delta: isize) -> Self {
+        if delta >= 0 {
+            match self {
+                Self::Basic16 => Self::Ansi256,
+                Self::Ansi256 => Self::TruecolorHex,
+                Self::TruecolorHex => Self::Basic16,
+            }
+        } else {
+            match self {
+                Self::Basic16 => Self::TruecolorHex,
+                Self::Ansi256 => Self::Basic16,
+                Self::TruecolorHex => Self::Ansi256,
+            }
+        }
+    }
+}
+
+/// Color slot edited by color picker rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColorSlot {
+    /// Common `WidgetInstance.fg`.
+    Fg,
+    /// Common `WidgetInstance.bg`.
+    Bg,
+    /// Schema `OptionKind::Color` option key.
+    Option {
+        /// Option key inside `WidgetInstance.options`.
+        key: String,
+    },
+}
+
+/// Common tri-state boolean fields on `WidgetInstance`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriBoolField {
+    /// `WidgetInstance.bold`.
+    Bold,
+    /// `WidgetInstance.dim`.
+    Dim,
+    /// `WidgetInstance.dim_parens`.
+    DimParens,
+    /// `WidgetInstance.raw`.
+    Raw,
+}
+
+/// Single interactive or informational row inside the flat scrollable Property Inspector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectorRow {
+    /// Non-interactive section divider/heading.
+    SectionHeader(String),
+    /// Add staged gallery widget to the selected status line.
+    ActionAddToLine,
+    /// Add staged gallery widget to `config.title.widgets`.
+    ActionAddToTitle,
+    /// Confirm/apply live widget edits.
+    ActionApply,
+    /// Remove the inspected widget from `config.lines`.
+    ActionRemoveBarWidget,
+    /// Remove the inspected widget from `config.title.widgets`.
+    ActionRemoveTitleWidget,
+    /// Schema `OptionKind::Bool`.
+    OptionBool {
+        key: &'static str,
+        label: &'static str,
+        default: bool,
+    },
+    /// Schema `OptionKind::Enum`.
+    OptionEnum {
+        key: &'static str,
+        label: &'static str,
+        variants: &'static [EnumVariant],
+        default: &'static str,
+    },
+    /// Schema `OptionKind::MultiSelect` individual choice toggle.
+    OptionMultiSelectItem {
+        key: &'static str,
+        variant_value: &'static str,
+        variant_label: &'static str,
+        variants: &'static [EnumVariant],
+        default: &'static [&'static str],
+    },
+    /// Schema `OptionKind::Int`.
+    OptionInt {
+        key: &'static str,
+        label: &'static str,
+        min: i64,
+        max: i64,
+        step: i64,
+        default: i64,
+    },
+    /// Schema `OptionKind::Text`.
+    OptionText {
+        key: &'static str,
+        label: &'static str,
+        placeholder: &'static str,
+        max_len: Option<usize>,
+        default: &'static str,
+    },
+    /// Schema `OptionKind::Glyph`.
+    OptionGlyph {
+        key: &'static str,
+        label: &'static str,
+        presets: &'static [&'static str],
+        default: &'static str,
+    },
+    /// Color picker mode selector (`Basic 16` / `ANSI 256` / `#RRGGBB`).
+    ColorMode { slot: ColorSlot, label: String },
+    /// Color picker value stepper or hex input trigger.
+    ColorValue { slot: ColorSlot, label: String },
+    /// Clear color override back to `None`.
+    ColorClear { slot: ColorSlot, label: String },
+    /// Common tri-state boolean (`bold`, `dim`, `dim_parens`, `raw`).
+    CommonTriBool {
+        field: TriBoolField,
+        label: &'static str,
+    },
+    /// Common `WidgetInstance.merge`.
+    CommonMerge,
+    /// Read-only global/merge padding summary row.
+    CommonPaddingInfo,
+    /// Common `WidgetInstance.priority` (`0..=255` or unset).
+    CommonPriority,
+    /// Common `WidgetInstance.number_format` mode.
+    CommonNumberFormatMode,
+    /// Common `WidgetInstance.number_format` decimals.
+    CommonNumberFormatDecimals,
+    /// `E7` `hide_when` checklist toggle.
+    HideConditionRow { condition: HideCondition },
+    /// `config.title.separator` editable text field.
+    TitleSeparator,
+    /// `config.title.max_length` editable numeric field.
+    TitleMaxLength,
+    /// Read-only v2 extension slot (`E4` Gradient, `E8` Powerline, `D4` Custom Command).
+    V2ExtensionSlot {
+        label: &'static str,
+        value: &'static str,
+    },
+}
+
+/// Interactive state for the Property Inspector.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InspectorState {
+    /// Currently inspected target.
+    pub target: Option<InspectorTarget>,
+    /// Staging instance edited when inspecting a Gallery widget before placement.
+    pub draft_widget: WidgetInstance,
+    /// Focused row index in the built row list.
+    pub selected_row: usize,
+    /// Vertical scroll offset (first visible row index).
+    pub scroll_offset: usize,
+    /// Last rendered clickable row rectangles `(row_index, Rect)`.
+    pub row_rects: Vec<(usize, Rect)>,
+    /// Active color picker mode (`Basic16` / `Ansi256` / `TruecolorHex`).
+    pub color_mode: ColorPickerMode,
+    /// Last hex validation error message, if any.
+    pub hex_error: Option<String>,
+    /// Cached row count from the most recent build.
+    pub last_row_count: usize,
+    /// Cached visible row capacity from the most recent draw.
+    pub last_visible_rows: usize,
+}
+
+impl Default for InspectorState {
+    fn default() -> Self {
+        Self {
+            target: Some(InspectorTarget::GalleryWidget {
+                widget_type: "agent_state".to_owned(),
+            }),
+            draft_widget: WidgetInstance::new("agent_state"),
+            selected_row: 0,
+            scroll_offset: 0,
+            row_rects: Vec::new(),
+            color_mode: ColorPickerMode::Basic16,
+            hex_error: None,
+            last_row_count: 0,
+            last_visible_rows: 1,
+        }
+    }
+}
+
+impl InspectorState {
+    /// Switches the Inspector target to a Gallery widget, initializing `draft_widget` if type changed.
+    pub fn inspect_gallery_widget(&mut self, widget_type: String) {
+        let same_type = matches!(
+            &self.target,
+            Some(InspectorTarget::GalleryWidget { widget_type: cur }) if cur == &widget_type
+        );
+        if !same_type {
+            self.draft_widget = WidgetInstance::new(widget_type.clone());
+            self.selected_row = 0;
+            self.scroll_offset = 0;
+        }
+        self.target = Some(InspectorTarget::GalleryWidget { widget_type });
+        self.hex_error = None;
+    }
+
+    /// Switches the Inspector target to an existing status bar widget.
+    pub fn inspect_bar_widget(&mut self, line_index: usize, widget_index: usize) {
+        let same = matches!(
+            self.target,
+            Some(InspectorTarget::StatusLineWidget {
+                line_index: l,
+                widget_index: w,
+            }) if l == line_index && w == widget_index
+        );
+        if !same {
+            self.selected_row = 0;
+            self.scroll_offset = 0;
+        }
+        self.target = Some(InspectorTarget::StatusLineWidget {
+            line_index,
+            widget_index,
+        });
+        self.hex_error = None;
+    }
+
+    /// Switches the Inspector target to an existing Window Title widget.
+    pub fn inspect_title_widget(&mut self, widget_index: usize) {
+        let same = matches!(
+            self.target,
+            Some(InspectorTarget::TitleWidget { widget_index: w }) if w == widget_index
+        );
+        if !same {
+            self.selected_row = 0;
+            self.scroll_offset = 0;
+        }
+        self.target = Some(InspectorTarget::TitleWidget { widget_index });
+        self.hex_error = None;
+    }
+
+    /// Switches the Inspector target to Window Title settings (`separator` & `max_length`).
+    pub fn inspect_title_settings(&mut self) {
+        if self.target != Some(InspectorTarget::TitleSettings) {
+            self.selected_row = 0;
+            self.scroll_offset = 0;
+        }
+        self.target = Some(InspectorTarget::TitleSettings);
+        self.hex_error = None;
+    }
+
+    /// Moves row focus by `delta` and skips non-interactive section headers.
+    pub fn move_row(&mut self, delta: isize, rows: &[InspectorRow]) {
+        if rows.is_empty() {
+            self.selected_row = 0;
+            self.scroll_offset = 0;
+            return;
+        }
+        let len = rows.len();
+        let mut next = if delta >= 0 {
+            self.selected_row
+                .saturating_add(delta.unsigned_abs())
+                .min(len - 1)
+        } else {
+            self.selected_row.saturating_sub(delta.unsigned_abs())
+        };
+        if matches!(rows[next], InspectorRow::SectionHeader(_)) {
+            if delta >= 0 && next + 1 < len {
+                next += 1;
+            } else if delta < 0 && next > 0 {
+                next -= 1;
+            }
+        }
+        self.selected_row = next;
+        self.ensure_visible(self.last_visible_rows.max(1), len);
+    }
+
+    /// Jumps to the first Inspector row.
+    pub fn jump_top(&mut self) {
+        self.selected_row = 0;
+        self.scroll_offset = 0;
+    }
+
+    /// Jumps to the last Inspector row.
+    pub fn jump_bottom(&mut self, row_count: usize) {
+        if row_count == 0 {
+            self.selected_row = 0;
+            self.scroll_offset = 0;
+            return;
+        }
+        self.selected_row = row_count - 1;
+        self.ensure_visible(self.last_visible_rows.max(1), row_count);
+    }
+
+    /// Scrolls the Inspector viewport vertically by `delta_rows`.
+    pub fn scroll_by(&mut self, delta_rows: isize) {
+        let max_scroll = self
+            .last_row_count
+            .saturating_sub(self.last_visible_rows.max(1));
+        if delta_rows > 0 {
+            self.scroll_offset = self
+                .scroll_offset
+                .saturating_add(delta_rows.unsigned_abs())
+                .min(max_scroll);
+        } else if delta_rows < 0 {
+            self.scroll_offset = self.scroll_offset.saturating_sub(delta_rows.unsigned_abs());
+        }
+    }
+
+    /// Clamps `selected_row` and `scroll_offset` to valid bounds without snapping an active
+    /// mouse-wheel scroll position back to `selected_row`.
+    pub fn clamp(&mut self, visible_rows: usize, total_rows: usize) {
+        let vis = visible_rows.max(1);
+        if total_rows == 0 {
+            self.selected_row = 0;
+            self.scroll_offset = 0;
+            return;
+        }
+        if self.selected_row >= total_rows {
+            self.selected_row = total_rows - 1;
+        }
+        let max_scroll = total_rows.saturating_sub(vis);
+        if self.scroll_offset > max_scroll {
+            self.scroll_offset = max_scroll;
+        }
+    }
+
+    /// Keeps `selected_row` inside `[scroll_offset, scroll_offset + visible_rows)`.
+    pub fn ensure_visible(&mut self, visible_rows: usize, total_rows: usize) {
+        let vis = visible_rows.max(1);
+        self.clamp(vis, total_rows);
+        if total_rows == 0 {
+            return;
+        }
+        if self.selected_row < self.scroll_offset {
+            self.scroll_offset = self.selected_row;
+        } else if self.selected_row >= self.scroll_offset + vis {
+            self.scroll_offset = self.selected_row + 1 - vis;
+        }
+        let max_scroll = total_rows.saturating_sub(vis);
+        if self.scroll_offset > max_scroll {
+            self.scroll_offset = max_scroll;
+        }
+    }
+
+    /// Hit-tests `row_rects` at `(col, row)`.
+    #[must_use]
+    pub fn hit_test_row(&self, col: u16, row: u16) -> Option<usize> {
+        self.row_rects
+            .iter()
+            .find(|(_, r)| {
+                r.width > 0
+                    && r.height > 0
+                    && col >= r.x
+                    && col < r.right()
+                    && row >= r.y
+                    && row < r.bottom()
+            })
+            .map(|(idx, _)| *idx)
+    }
+}
+
+/// Resolves the active [`WidgetInstance`] for `target`, if inspecting a widget instance.
+#[must_use]
+pub fn resolve_inspected_instance<'a>(
+    inspector: &'a InspectorState,
+    config: &'a Config,
+) -> Option<&'a WidgetInstance> {
+    match inspector.target.as_ref()? {
+        InspectorTarget::GalleryWidget { widget_type } => {
+            if inspector.draft_widget.widget_type == *widget_type {
+                Some(&inspector.draft_widget)
+            } else {
+                None
+            }
+        }
+        InspectorTarget::StatusLineWidget {
+            line_index,
+            widget_index,
+        } => config
+            .lines
+            .get(*line_index)
+            .and_then(|l| l.widgets.get(*widget_index)),
+        InspectorTarget::TitleWidget { widget_index } => config.title.widgets.get(*widget_index),
+        InspectorTarget::TitleSettings => None,
+    }
+}
+
+/// Builds the ordered flat list of [`InspectorRow`] controls for `app`'s current Inspector target.
+#[must_use]
+pub fn build_inspector_rows(app: &WorkbenchApp) -> Vec<InspectorRow> {
+    let mut rows = Vec::new();
+    let Some(target) = app.inspector.target.as_ref() else {
+        return rows;
+    };
+
+    if matches!(target, InspectorTarget::TitleSettings) {
+        rows.push(InspectorRow::SectionHeader(
+            "Window Title Settings".to_owned(),
+        ));
+        rows.push(InspectorRow::TitleSeparator);
+        rows.push(InspectorRow::TitleMaxLength);
+        rows.push(InspectorRow::SectionHeader("v2 Extension Slots".to_owned()));
+        push_v2_slots(&mut rows);
+        return rows;
+    }
+
+    let Some(instance) = resolve_inspected_instance(&app.inspector, &app.config) else {
+        return rows;
+    };
+    let descriptor = app.registry.descriptor(&instance.widget_type);
+
+    match target {
+        InspectorTarget::GalleryWidget { .. } => {
+            if app.active_tab == WorkbenchTab::WindowTitle {
+                rows.push(InspectorRow::ActionAddToTitle);
+                rows.push(InspectorRow::ActionAddToLine);
+            } else {
+                rows.push(InspectorRow::ActionAddToLine);
+                rows.push(InspectorRow::ActionAddToTitle);
+            }
+        }
+        InspectorTarget::StatusLineWidget { .. } => {
+            rows.push(InspectorRow::ActionApply);
+            rows.push(InspectorRow::ActionRemoveBarWidget);
+        }
+        InspectorTarget::TitleWidget { .. } => {
+            rows.push(InspectorRow::ActionApply);
+            rows.push(InspectorRow::ActionRemoveTitleWidget);
+        }
+        InspectorTarget::TitleSettings => {}
+    }
+
+    if let Some(desc) = descriptor {
+        if !desc.options.is_empty() {
+            rows.push(InspectorRow::SectionHeader(format!(
+                "{} Options",
+                desc.display_name
+            )));
+            for opt in desc.options {
+                push_option_rows(&mut rows, opt);
+            }
+        }
+    }
+
+    rows.push(InspectorRow::SectionHeader("Common Styling".to_owned()));
+    rows.push(InspectorRow::ColorMode {
+        slot: ColorSlot::Fg,
+        label: "fg Mode".to_owned(),
+    });
+    rows.push(InspectorRow::ColorValue {
+        slot: ColorSlot::Fg,
+        label: "fg Color".to_owned(),
+    });
+    rows.push(InspectorRow::ColorClear {
+        slot: ColorSlot::Fg,
+        label: "Clear fg".to_owned(),
+    });
+    rows.push(InspectorRow::ColorMode {
+        slot: ColorSlot::Bg,
+        label: "bg Mode".to_owned(),
+    });
+    rows.push(InspectorRow::ColorValue {
+        slot: ColorSlot::Bg,
+        label: "bg Color".to_owned(),
+    });
+    rows.push(InspectorRow::ColorClear {
+        slot: ColorSlot::Bg,
+        label: "Clear bg".to_owned(),
+    });
+    rows.push(InspectorRow::CommonTriBool {
+        field: TriBoolField::Bold,
+        label: "bold",
+    });
+    rows.push(InspectorRow::CommonTriBool {
+        field: TriBoolField::Dim,
+        label: "dim",
+    });
+    rows.push(InspectorRow::CommonTriBool {
+        field: TriBoolField::DimParens,
+        label: "dim_parens",
+    });
+    rows.push(InspectorRow::CommonTriBool {
+        field: TriBoolField::Raw,
+        label: "raw",
+    });
+    rows.push(InspectorRow::CommonMerge);
+    rows.push(InspectorRow::CommonPaddingInfo);
+    rows.push(InspectorRow::CommonPriority);
+    rows.push(InspectorRow::CommonNumberFormatMode);
+    rows.push(InspectorRow::CommonNumberFormatDecimals);
+
+    rows.push(InspectorRow::SectionHeader(
+        "Conditional Hide (E7 hide_when)".to_owned(),
+    ));
+    if let Some(desc) = descriptor {
+        for &cond in desc.supported_hide_conditions {
+            rows.push(InspectorRow::HideConditionRow { condition: cond });
+        }
+    }
+
+    if app.active_tab == WorkbenchTab::WindowTitle
+        || matches!(target, InspectorTarget::TitleWidget { .. })
+    {
+        rows.push(InspectorRow::SectionHeader(
+            "Window Title Settings".to_owned(),
+        ));
+        rows.push(InspectorRow::TitleSeparator);
+        rows.push(InspectorRow::TitleMaxLength);
+    }
+
+    rows.push(InspectorRow::SectionHeader("v2 Extension Slots".to_owned()));
+    push_v2_slots(&mut rows);
+
+    rows
+}
+
+fn push_v2_slots(rows: &mut Vec<InspectorRow>) {
+    rows.push(InspectorRow::V2ExtensionSlot {
+        label: "Gradient (E4)",
+        value: "[v2 slot - read-only]",
+    });
+    rows.push(InspectorRow::V2ExtensionSlot {
+        label: "Powerline (E8)",
+        value: "[v2 slot - read-only]",
+    });
+    rows.push(InspectorRow::V2ExtensionSlot {
+        label: "Custom Command (D4)",
+        value: "[v2 slot - read-only]",
+    });
+}
+
+fn push_option_rows(rows: &mut Vec<InspectorRow>, opt: &crate::widgets::OptionDescriptor) {
+    match opt.kind {
+        OptionKind::Bool => {
+            let default = match opt.default {
+                OptionDefault::Bool(b) => b,
+                _ => false,
+            };
+            rows.push(InspectorRow::OptionBool {
+                key: opt.key,
+                label: opt.label,
+                default,
+            });
+        }
+        OptionKind::Enum { variants } => {
+            let default = match opt.default {
+                OptionDefault::Text(s) => s,
+                _ => variants.first().map_or("", |v| v.value),
+            };
+            rows.push(InspectorRow::OptionEnum {
+                key: opt.key,
+                label: opt.label,
+                variants,
+                default,
+            });
+        }
+        OptionKind::MultiSelect { variants } => {
+            let default = match opt.default {
+                OptionDefault::TextList(items) => items,
+                _ => &[],
+            };
+            rows.push(InspectorRow::SectionHeader(format!(
+                "{} (multi)",
+                opt.label
+            )));
+            for v in variants {
+                rows.push(InspectorRow::OptionMultiSelectItem {
+                    key: opt.key,
+                    variant_value: v.value,
+                    variant_label: v.label,
+                    variants,
+                    default,
+                });
+            }
+        }
+        OptionKind::Int { min, max, step } => {
+            let default = match opt.default {
+                OptionDefault::Int(i) => i,
+                _ => min,
+            };
+            rows.push(InspectorRow::OptionInt {
+                key: opt.key,
+                label: opt.label,
+                min,
+                max,
+                step: step.max(1),
+                default,
+            });
+        }
+        OptionKind::Text {
+            placeholder,
+            max_len,
+        } => {
+            let default = match opt.default {
+                OptionDefault::Text(s) => s,
+                _ => "",
+            };
+            rows.push(InspectorRow::OptionText {
+                key: opt.key,
+                label: opt.label,
+                placeholder,
+                max_len,
+                default,
+            });
+        }
+        OptionKind::Glyph { presets } => {
+            let default = match opt.default {
+                OptionDefault::Text(s) => s,
+                _ => "",
+            };
+            rows.push(InspectorRow::OptionGlyph {
+                key: opt.key,
+                label: opt.label,
+                presets,
+                default,
+            });
+        }
+        OptionKind::Color => {
+            let slot = ColorSlot::Option {
+                key: opt.key.to_owned(),
+            };
+            rows.push(InspectorRow::ColorMode {
+                slot: slot.clone(),
+                label: format!("{} Mode", opt.label),
+            });
+            rows.push(InspectorRow::ColorValue {
+                slot: slot.clone(),
+                label: format!("{} Color", opt.label),
+            });
+            rows.push(InspectorRow::ColorClear {
+                slot,
+                label: format!("Clear {}", opt.label),
+            });
+        }
+    }
+}
+
+/// Applies an activation (`Enter` / `Space` / click) or horizontal step (`delta != 0`, `h`/`l`)
+/// on Inspector row `row_idx`.
+pub fn apply_inspector_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) -> bool {
+    let rows = build_inspector_rows(app);
+    let Some(row) = rows.get(row_idx).cloned() else {
+        return false;
+    };
+
+    match row {
+        InspectorRow::SectionHeader(_) => false,
+        InspectorRow::ActionAddToLine => {
+            if let Some(InspectorTarget::GalleryWidget { widget_type }) =
+                app.inspector.target.clone()
+            {
+                let line_idx = app.selected_line;
+                let insert_idx = app
+                    .config
+                    .lines
+                    .get(line_idx)
+                    .map_or(0, |l| l.widgets.len());
+                return place_gallery_widget_on_bar(app, &widget_type, line_idx, insert_idx);
+            }
+            false
+        }
+        InspectorRow::ActionAddToTitle => {
+            if let Some(InspectorTarget::GalleryWidget { widget_type }) =
+                app.inspector.target.clone()
+            {
+                let insert_idx = app.config.title.widgets.len();
+                return place_gallery_widget_on_title(app, &widget_type, insert_idx);
+            }
+            false
+        }
+        InspectorRow::ActionApply => {
+            app.status_message = Some("Applied widget properties".to_owned());
+            false
+        }
+        InspectorRow::ActionRemoveBarWidget => {
+            if let Some(InspectorTarget::StatusLineWidget {
+                line_index,
+                widget_index,
+            }) = app.inspector.target
+            {
+                return remove_bar_widget(app, line_index, widget_index);
+            }
+            false
+        }
+        InspectorRow::ActionRemoveTitleWidget => {
+            if let Some(InspectorTarget::TitleWidget { widget_index }) = app.inspector.target {
+                return remove_title_widget(app, widget_index);
+            }
+            false
+        }
+        InspectorRow::OptionBool { key, default, .. } => mutate_inspected_widget(app, |inst| {
+            let cur = OptionBag::from_instance(inst).get_bool(key, default);
+            inst.options.insert(key.to_owned(), Value::Bool(!cur));
+        }),
+        InspectorRow::OptionEnum {
+            key,
+            variants,
+            default,
+            ..
+        } => {
+            if variants.is_empty() {
+                return false;
+            }
+            let step = if delta < 0 { -1isize } else { 1isize };
+            mutate_inspected_widget(app, |inst| {
+                let allowed: Vec<&str> = variants.iter().map(|v| v.value).collect();
+                let cur = OptionBag::from_instance(inst).get_enum(key, &allowed, default);
+                let pos = variants.iter().position(|v| v.value == cur).unwrap_or(0);
+                let next_pos = (pos as isize + step).rem_euclid(variants.len() as isize) as usize;
+                inst.options.insert(
+                    key.to_owned(),
+                    Value::String(variants[next_pos].value.to_owned()),
+                );
+            })
+        }
+        InspectorRow::OptionMultiSelectItem {
+            key,
+            variant_value,
+            variants,
+            default,
+            ..
+        } => mutate_inspected_widget(app, |inst| {
+            let allowed: Vec<&str> = variants.iter().map(|v| v.value).collect();
+            let mut cur = OptionBag::from_instance(inst).get_multi_select(key, &allowed, default);
+            if let Some(pos) = cur.iter().position(|v| v == variant_value) {
+                cur.remove(pos);
+            } else {
+                cur.push(variant_value.to_owned());
+            }
+            inst.options.insert(key.to_owned(), json!(cur));
+        }),
+        InspectorRow::OptionInt {
+            key,
+            min,
+            max,
+            step,
+            default,
+            ..
+        } => {
+            let dir = if delta < 0 { -1i64 } else { 1i64 };
+            mutate_inspected_widget(app, |inst| {
+                let cur = OptionBag::from_instance(inst).get_int(key, min, max, default);
+                let next = cur.saturating_add(dir * step).clamp(min, max);
+                inst.options.insert(key.to_owned(), json!(next));
+            })
+        }
+        InspectorRow::OptionText { key, default, .. } => {
+            let current = resolve_inspected_instance(&app.inspector, &app.config)
+                .map(|inst| {
+                    OptionBag::from_instance(inst)
+                        .get_str(key, default)
+                        .to_owned()
+                })
+                .unwrap_or_default();
+            app.text_capture = TextCapture::InspectorText { row_index: row_idx };
+            app.text_buffer = current;
+            false
+        }
+        InspectorRow::OptionGlyph {
+            key,
+            presets,
+            default,
+            ..
+        } => {
+            if presets.is_empty() {
+                let current = resolve_inspected_instance(&app.inspector, &app.config)
+                    .map(|inst| {
+                        OptionBag::from_instance(inst)
+                            .get_str(key, default)
+                            .to_owned()
+                    })
+                    .unwrap_or_default();
+                app.text_capture = TextCapture::InspectorText { row_index: row_idx };
+                app.text_buffer = current;
+                return false;
+            }
+            let step = if delta < 0 { -1isize } else { 1isize };
+            mutate_inspected_widget(app, |inst| {
+                let cur = OptionBag::from_instance(inst).get_str(key, default);
+                let pos = presets.iter().position(|&p| p == cur).unwrap_or(0);
+                let next_pos = (pos as isize + step).rem_euclid(presets.len() as isize) as usize;
+                let chosen = presets[next_pos];
+                if chosen.is_empty() {
+                    inst.options.remove(key);
+                } else {
+                    inst.options
+                        .insert(key.to_owned(), Value::String(chosen.to_owned()));
+                }
+            })
+        }
+        InspectorRow::ColorMode { .. } => {
+            let step = if delta < 0 { -1 } else { 1 };
+            app.inspector.color_mode = app.inspector.color_mode.step(step);
+            app.inspector.hex_error = None;
+            false
+        }
+        InspectorRow::ColorValue { slot, .. } => {
+            if app.inspector.color_mode == ColorPickerMode::TruecolorHex && delta == 0 {
+                let cur = resolve_inspected_instance(&app.inspector, &app.config)
+                    .and_then(|inst| get_color_slot(inst, &slot))
+                    .map(format_color_for_hex_input)
+                    .unwrap_or_else(|| String::from("#"));
+                app.text_capture = TextCapture::InspectorHexColor { row_index: row_idx };
+                app.text_buffer = cur;
+                app.inspector.hex_error = None;
+                return false;
+            }
+            let step = if delta < 0 { -1isize } else { 1isize };
+            let mode = app.inspector.color_mode;
+            mutate_inspected_widget(app, |inst| {
+                let cur = get_color_slot(inst, &slot);
+                let next = step_color_value(cur, mode, step);
+                set_color_slot(inst, &slot, Some(next));
+            })
+        }
+        InspectorRow::ColorClear { slot, .. } => mutate_inspected_widget(app, |inst| {
+            set_color_slot(inst, &slot, None);
+        }),
+        InspectorRow::CommonTriBool { field, .. } => {
+            let forward = delta >= 0;
+            mutate_inspected_widget(app, |inst| {
+                let slot = match field {
+                    TriBoolField::Bold => &mut inst.bold,
+                    TriBoolField::Dim => &mut inst.dim,
+                    TriBoolField::DimParens => &mut inst.dim_parens,
+                    TriBoolField::Raw => &mut inst.raw,
+                };
+                *slot = cycle_tri_bool(*slot, forward);
+            })
+        }
+        InspectorRow::CommonMerge => {
+            let forward = delta >= 0;
+            mutate_inspected_widget(app, |inst| {
+                let cur = inst.merge.unwrap_or(MergeMode::Off);
+                let next = if forward {
+                    match cur {
+                        MergeMode::Off => MergeMode::Merge,
+                        MergeMode::Merge => MergeMode::MergeNoPadding,
+                        MergeMode::MergeNoPadding => MergeMode::Off,
+                    }
+                } else {
+                    match cur {
+                        MergeMode::Off => MergeMode::MergeNoPadding,
+                        MergeMode::Merge => MergeMode::Off,
+                        MergeMode::MergeNoPadding => MergeMode::Merge,
+                    }
+                };
+                inst.merge = if next == MergeMode::Off {
+                    None
+                } else {
+                    Some(next)
+                };
+            })
+        }
+        InspectorRow::CommonPaddingInfo => false,
+        InspectorRow::CommonPriority => {
+            let dir = if delta < 0 { -10i16 } else { 10i16 };
+            mutate_inspected_widget(app, |inst| {
+                let cur = i16::from(inst.priority.unwrap_or(128));
+                let next = (cur + dir).clamp(0, 255) as u8;
+                inst.priority = Some(next);
+            })
+        }
+        InspectorRow::CommonNumberFormatMode => {
+            let forward = delta >= 0;
+            mutate_inspected_widget(app, |inst| {
+                let cur = inst.number_format.map(|nf| nf.mode);
+                let next = cycle_number_format_mode(cur, forward);
+                match next {
+                    None => inst.number_format = None,
+                    Some(mode) => {
+                        let decimals = inst.number_format.and_then(|nf| nf.decimals);
+                        inst.number_format = Some(NumberFormatConfig { mode, decimals });
+                    }
+                }
+            })
+        }
+        InspectorRow::CommonNumberFormatDecimals => {
+            let dir = if delta < 0 { -1i16 } else { 1i16 };
+            mutate_inspected_widget(app, |inst| {
+                let mut nf = inst.number_format.unwrap_or_default();
+                let cur = nf.decimals.map_or(-1i16, i16::from);
+                let next = (cur + dir).clamp(-1, 6);
+                nf.decimals = if next < 0 { None } else { Some(next as u8) };
+                inst.number_format = Some(nf);
+            })
+        }
+        InspectorRow::HideConditionRow { condition } => mutate_inspected_widget(app, |inst| {
+            if let Some(pos) = inst.hide_when.iter().position(|&c| c == condition) {
+                inst.hide_when.remove(pos);
+            } else {
+                inst.hide_when.push(condition);
+            }
+        }),
+        InspectorRow::TitleSeparator => {
+            app.text_capture = TextCapture::TitleSeparator;
+            app.text_buffer = app
+                .config
+                .title
+                .separator
+                .clone()
+                .unwrap_or_else(|| " - ".to_owned());
+            false
+        }
+        InspectorRow::TitleMaxLength => {
+            if delta != 0 {
+                let dir = if delta < 0 { -5isize } else { 5isize };
+                return app.mutate_config(|cfg| {
+                    let cur = cfg.title.max_length.unwrap_or(80) as isize;
+                    let next = (cur + dir).clamp(10, 500) as usize;
+                    cfg.title.max_length = Some(next);
+                });
+            }
+            app.text_capture = TextCapture::TitleMaxLength;
+            app.text_buffer = app
+                .config
+                .title
+                .max_length
+                .map_or_else(String::new, |n| n.to_string());
+            false
+        }
+        InspectorRow::V2ExtensionSlot { label, .. } => {
+            app.status_message = Some(format!("{label} is a read-only v2 extension slot in v1"));
+            false
+        }
+    }
+}
+
+/// Commits the active `TextCapture` buffer into `app.config` (or draft widget) via undoable
+/// `mutate_config` when applicable.
+pub fn commit_text_capture(app: &mut WorkbenchApp) -> bool {
+    let capture = std::mem::take(&mut app.text_capture);
+    let buffer = std::mem::take(&mut app.text_buffer);
+
+    match capture {
+        TextCapture::None | TextCapture::GallerySearch => false,
+        TextCapture::InspectorText { row_index } => {
+            let rows = build_inspector_rows(app);
+            match rows.get(row_index) {
+                Some(InspectorRow::OptionText { key, max_len, .. }) => {
+                    let key = *key;
+                    let val: String = match *max_len {
+                        Some(limit) => buffer.chars().take(limit).collect(),
+                        None => buffer,
+                    };
+                    mutate_inspected_widget(app, |inst| {
+                        if val.is_empty() {
+                            inst.options.remove(key);
+                        } else {
+                            inst.options.insert(key.to_owned(), Value::String(val));
+                        }
+                    })
+                }
+                Some(InspectorRow::OptionGlyph { key, .. }) => {
+                    let key = *key;
+                    mutate_inspected_widget(app, |inst| {
+                        if buffer.is_empty() {
+                            inst.options.remove(key);
+                        } else {
+                            inst.options.insert(key.to_owned(), Value::String(buffer));
+                        }
+                    })
+                }
+                _ => false,
+            }
+        }
+        TextCapture::InspectorHexColor { row_index } => {
+            let Some(color) = parse_hex_color(&buffer) else {
+                app.inspector.hex_error = Some("Expected #RRGGBB hex".to_owned());
+                app.status_message = Some("Invalid color: expected #RRGGBB hex".to_owned());
+                return false;
+            };
+            app.inspector.hex_error = None;
+            let rows = build_inspector_rows(app);
+            if let Some(InspectorRow::ColorValue { slot, .. }) = rows.get(row_index).cloned() {
+                return mutate_inspected_widget(app, |inst| {
+                    set_color_slot(inst, &slot, Some(color));
+                });
+            }
+            false
+        }
+        TextCapture::TitleSeparator => app.mutate_config(|cfg| {
+            cfg.title.separator = Some(buffer);
+        }),
+        TextCapture::TitleMaxLength => {
+            let trimmed = buffer.trim();
+            if trimmed.is_empty() {
+                return app.mutate_config(|cfg| {
+                    cfg.title.max_length = None;
+                });
+            }
+            match trimmed.parse::<usize>() {
+                Ok(n) if n > 0 => app.mutate_config(|cfg| {
+                    cfg.title.max_length = Some(n);
+                }),
+                _ => {
+                    app.status_message = Some("Invalid title.max_length (expected > 0)".to_owned());
+                    false
+                }
+            }
+        }
+    }
+}
+
+/// Parses `#RRGGBB` or `RRGGBB` into `ColorSpec::Rgb`.
+#[must_use]
+pub fn parse_hex_color(raw: &str) -> Option<ColorSpec> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(ColorSpec::Rgb { r, g, b })
+}
+
+/// Handles a left mouse click inside `inspector_pane` without triggering any bar/title swap.
+pub fn handle_inspector_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
+    app.focus_section(WorkbenchSection::Inspector);
+    let Some(row_idx) = app.inspector.hit_test_row(col, row) else {
+        return false;
+    };
+    app.inspector.selected_row = row_idx;
+    let delta = if let Some((_, rect)) = app
+        .inspector
+        .row_rects
+        .iter()
+        .find(|(idx, _)| *idx == row_idx)
+    {
+        let rows = build_inspector_rows(app);
+        match rows.get(row_idx) {
+            Some(
+                InspectorRow::OptionInt { .. }
+                | InspectorRow::CommonPriority
+                | InspectorRow::CommonNumberFormatDecimals,
+            ) => {
+                let mid = rect.x + rect.width / 2;
+                if col < mid { -1 } else { 1 }
+            }
+            _ => 0,
+        }
+    } else {
+        0
+    };
+    apply_inspector_row(app, row_idx, delta)
+}
+
+/// Renders the Property Inspector inside `area`, updating `app.inspector.row_rects`.
+pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect) {
+    app.inspector.row_rects.clear();
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
+
+    let rows = build_inspector_rows(app);
+    app.inspector.last_row_count = rows.len();
+
+    // Top 2 rows: dedicated live preview of the inspected widget (or title preview).
+    let preview_h = if area.height >= 4 { 2 } else { 1 };
+    let preview_rect = Rect {
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: preview_h,
+    };
+    render_inspector_preview(frame, app, preview_rect);
+
+    let list_y = area.y.saturating_add(preview_h);
+    let list_h = area.bottom().saturating_sub(list_y);
+    if list_h == 0 {
+        return;
+    }
+
+    let vis_rows = usize::from(list_h);
+    app.inspector.last_visible_rows = vis_rows;
+    app.inspector.clamp(vis_rows, rows.len());
+
+    let start = app.inspector.scroll_offset;
+    let end = (start + vis_rows).min(rows.len());
+    let insp_focused = app.focused_section == WorkbenchSection::Inspector;
+    let instance = resolve_inspected_instance(&app.inspector, &app.config).cloned();
+    let level = app.resolved_color_level();
+
+    for (offset, row_idx) in (start..end).enumerate() {
+        let y = list_y.saturating_add(u16::try_from(offset).unwrap_or(0));
+        let row_rect = Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            height: 1,
+        };
+        let row = &rows[row_idx];
+        if !matches!(row, InspectorRow::SectionHeader(_)) {
+            app.inspector.row_rects.push((row_idx, row_rect));
+        }
+
+        let is_selected = row_idx == app.inspector.selected_row;
+        let line = format_inspector_row(
+            row,
+            row_idx,
+            instance.as_ref(),
+            app,
+            level,
+            is_selected && insp_focused,
+        );
+        let style = if is_selected && insp_focused {
+            Style::default().bg(Color::DarkGray)
+        } else if is_selected {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        frame.render_widget(Paragraph::new(line).style(style), row_rect);
+    }
+}
+
+fn render_inspector_preview(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
+    let header_text = match &app.inspector.target {
+        Some(InspectorTarget::GalleryWidget { widget_type }) => {
+            let name = app
+                .registry
+                .descriptor(widget_type)
+                .map_or(widget_type.as_str(), |d| d.display_name);
+            format!("Preview: {name} (Gallery)")
+        }
+        Some(InspectorTarget::StatusLineWidget {
+            line_index,
+            widget_index,
+        }) => {
+            let wt = resolve_inspected_instance(&app.inspector, &app.config)
+                .map_or("?", |w| w.widget_type.as_str());
+            format!(
+                "Preview: {wt} (Line {} #{})",
+                line_index + 1,
+                widget_index + 1
+            )
+        }
+        Some(InspectorTarget::TitleWidget { widget_index }) => {
+            let wt = resolve_inspected_instance(&app.inspector, &app.config)
+                .map_or("?", |w| w.widget_type.as_str());
+            format!("Preview: {wt} (Title #{})", widget_index + 1)
+        }
+        Some(InspectorTarget::TitleSettings) => "Preview: Window Title".to_owned(),
+        None => "Inspector (select a widget)".to_owned(),
+    };
+
+    let preview_line = match &app.inspector.target {
+        Some(InspectorTarget::TitleSettings) => Line::from(Span::styled(
+            app.last_rendered_title.text.clone(),
+            Style::default().fg(Color::White),
+        )),
+        _ => match resolve_inspected_instance(&app.inspector, &app.config) {
+            Some(inst) => render_instance_preview_line(
+                &app.render_engine,
+                &app.config.globals,
+                app.mock_scenario,
+                &app.render_options,
+                inst,
+                usize::from(area.width),
+            ),
+            None => Line::from(Span::styled("(none)", Style::default().fg(Color::DarkGray))),
+        },
+    };
+
+    let mut lines = vec![Line::from(Span::styled(
+        header_text,
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    if area.height >= 2 {
+        lines.push(preview_line);
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_instance_preview_line(
+    engine: &crate::render::RenderEngine,
+    globals: &crate::config::GlobalConfig,
+    scenario: crate::widgets::MockScenario,
+    render_options: &crate::render::RenderOptions,
+    instance: &WidgetInstance,
+    width: usize,
+) -> Line<'static> {
+    let mut g = globals.clone();
+    g.default_padding = PaddingSpec::uniform(0);
+    let cfg = Config {
+        lines: vec![LineConfig {
+            widgets: vec![instance.clone()],
+            ..LineConfig::default()
+        }],
+        globals: g,
+        ..Config::default()
+    };
+    let ctx = scenario.build_context();
+    let opts = render_options.clone().with_terminal_width(width.max(4));
+    let rendered = engine.render_status_line(&cfg, &ctx, &opts);
+    let level = opts.resolve_color_level(&cfg.globals);
+    match rendered.lines.first() {
+        Some(line) if !line.plain.is_empty() => rendered_line_to_ratatui_line(line, level),
+        _ => Line::from(Span::styled(
+            format!("(hidden in {})", scenario.display_name()),
+            Style::default().fg(Color::DarkGray),
+        )),
+    }
+}
+
+fn format_inspector_row(
+    row: &InspectorRow,
+    row_idx: usize,
+    instance: Option<&WidgetInstance>,
+    app: &WorkbenchApp,
+    level: crate::render::ResolvedColorLevel,
+    highlighted: bool,
+) -> Line<'static> {
+    let prefix = if highlighted { "> " } else { "  " };
+    let key_style = Style::default().fg(Color::Gray);
+    let val_style = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+
+    match row {
+        InspectorRow::SectionHeader(title) => Line::from(Span::styled(
+            format!("-- {title} --"),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )),
+        InspectorRow::ActionAddToLine => Line::from(Span::styled(
+            format!("{prefix}[+ Add to Line {}]", app.selected_line + 1),
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        )),
+        InspectorRow::ActionAddToTitle => Line::from(Span::styled(
+            format!("{prefix}[+ Add to Window Title]"),
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        )),
+        InspectorRow::ActionApply => Line::from(Span::styled(
+            format!("{prefix}[Apply]"),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        InspectorRow::ActionRemoveBarWidget | InspectorRow::ActionRemoveTitleWidget => {
+            Line::from(Span::styled(
+                format!("{prefix}[Remove]"),
+                Style::default()
+                    .fg(Color::LightRed)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        }
+        InspectorRow::OptionBool {
+            key,
+            label,
+            default,
+        } => {
+            let checked = instance
+                .map(|i| OptionBag::from_instance(i).get_bool(key, *default))
+                .unwrap_or(*default);
+            let box_str = if checked { "[x]" } else { "[ ]" };
+            Line::from(vec![
+                Span::styled(format!("{prefix}{box_str} "), val_style),
+                Span::styled((*label).to_owned(), key_style),
+            ])
+        }
+        InspectorRow::OptionEnum {
+            key,
+            label,
+            variants,
+            default,
+        } => {
+            let allowed: Vec<&str> = variants.iter().map(|v| v.value).collect();
+            let cur = instance
+                .map(|i| OptionBag::from_instance(i).get_enum(key, &allowed, default))
+                .unwrap_or(*default);
+            Line::from(vec![
+                Span::styled(format!("{prefix}{label}: "), key_style),
+                Span::styled(format!("< {cur} >"), val_style),
+            ])
+        }
+        InspectorRow::OptionMultiSelectItem {
+            key,
+            variant_value,
+            variant_label,
+            variants,
+            default,
+        } => {
+            let allowed: Vec<&str> = variants.iter().map(|v| v.value).collect();
+            let selected = instance
+                .map(|i| {
+                    OptionBag::from_instance(i)
+                        .get_multi_select(key, &allowed, default)
+                        .iter()
+                        .any(|v| v == variant_value)
+                })
+                .unwrap_or(false);
+            let mark = if selected { "[x]" } else { "[ ]" };
+            Line::from(vec![
+                Span::styled(format!("{prefix}  {mark} "), val_style),
+                Span::styled((*variant_label).to_owned(), key_style),
+            ])
+        }
+        InspectorRow::OptionInt {
+            key,
+            label,
+            min,
+            max,
+            default,
+            ..
+        } => {
+            let val = instance
+                .map(|i| OptionBag::from_instance(i).get_int(key, *min, *max, *default))
+                .unwrap_or(*default);
+            Line::from(vec![
+                Span::styled(format!("{prefix}{label}: "), key_style),
+                Span::styled(format!("- {val} +"), val_style),
+            ])
+        }
+        InspectorRow::OptionText {
+            key,
+            label,
+            placeholder,
+            default,
+            ..
+        } => {
+            let editing = app.text_capture == TextCapture::InspectorText { row_index: row_idx };
+            let text = if editing {
+                format!("{}_", app.text_buffer)
+            } else {
+                let v = instance
+                    .map(|i| OptionBag::from_instance(i).get_str(key, default))
+                    .unwrap_or(*default);
+                if v.is_empty() {
+                    format!("<{placeholder}>")
+                } else {
+                    v.to_owned()
+                }
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}{label}: "), key_style),
+                Span::styled(
+                    format!("[{text}]"),
+                    if editing {
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        val_style
+                    },
+                ),
+            ])
+        }
+        InspectorRow::OptionGlyph {
+            key,
+            label,
+            default,
+            ..
+        } => {
+            let editing = app.text_capture == TextCapture::InspectorText { row_index: row_idx };
+            let val = if editing {
+                format!("{}_", app.text_buffer)
+            } else {
+                let v = instance
+                    .map(|i| OptionBag::from_instance(i).get_str(key, default))
+                    .unwrap_or(*default);
+                if v.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    v.to_owned()
+                }
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}{label}: "), key_style),
+                Span::styled(format!("< {val} >"), val_style),
+            ])
+        }
+        InspectorRow::ColorMode { label, .. } => Line::from(vec![
+            Span::styled(format!("{prefix}{label}: "), key_style),
+            Span::styled(
+                format!("< {} >", app.inspector.color_mode.label()),
+                val_style,
+            ),
+        ]),
+        InspectorRow::ColorValue { slot, label } => {
+            let editing_hex =
+                app.text_capture == TextCapture::InspectorHexColor { row_index: row_idx };
+            let color = instance.and_then(|i| get_color_slot(i, slot));
+            let display = if editing_hex {
+                format!("{}_", app.text_buffer)
+            } else {
+                color.map_or_else(|| "none".to_owned(), format_color_display)
+            };
+            let swatch_style = color
+                .and_then(|c| color_spec_to_ratatui(c, level))
+                .map_or(val_style, |c| {
+                    Style::default().fg(c).add_modifier(Modifier::BOLD)
+                });
+            let mut spans = vec![
+                Span::styled(format!("{prefix}{label}: "), key_style),
+                Span::styled(
+                    format!("[{display}]"),
+                    if editing_hex {
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        swatch_style
+                    },
+                ),
+            ];
+            if let Some(err) = &app.inspector.hex_error
+                && app.inspector.color_mode == ColorPickerMode::TruecolorHex
+            {
+                spans.push(Span::styled(
+                    format!(" ({err})"),
+                    Style::default().fg(Color::LightRed),
+                ));
+            }
+            Line::from(spans)
+        }
+        InspectorRow::ColorClear { label, .. } => Line::from(Span::styled(
+            format!("{prefix}[{label}]"),
+            Style::default().fg(Color::DarkGray),
+        )),
+        InspectorRow::CommonTriBool { field, label } => {
+            let val = instance.and_then(|i| match field {
+                TriBoolField::Bold => i.bold,
+                TriBoolField::Dim => i.dim,
+                TriBoolField::DimParens => i.dim_parens,
+                TriBoolField::Raw => i.raw,
+            });
+            let txt = match val {
+                None => "inherit",
+                Some(true) => "true",
+                Some(false) => "false",
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}{label}: "), key_style),
+                Span::styled(format!("< {txt} >"), val_style),
+            ])
+        }
+        InspectorRow::CommonMerge => {
+            let mode = instance.and_then(|i| i.merge).unwrap_or(MergeMode::Off);
+            let txt = match mode {
+                MergeMode::Off => "off",
+                MergeMode::Merge => "merge",
+                MergeMode::MergeNoPadding => "merge_no_padding",
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}merge: "), key_style),
+                Span::styled(format!("< {txt} >"), val_style),
+            ])
+        }
+        InspectorRow::CommonPaddingInfo => {
+            let p = app.config.globals.default_padding;
+            Line::from(Span::styled(
+                format!("{prefix}padding: L={} R={} (global)", p.left, p.right),
+                Style::default().fg(Color::DarkGray),
+            ))
+        }
+        InspectorRow::CommonPriority => {
+            let val = instance
+                .and_then(|i| i.priority)
+                .map_or_else(|| "128 (default)".to_owned(), |p| p.to_string());
+            Line::from(vec![
+                Span::styled(format!("{prefix}priority: "), key_style),
+                Span::styled(format!("- {val} +"), val_style),
+            ])
+        }
+        InspectorRow::CommonNumberFormatMode => {
+            let txt = match instance.and_then(|i| i.number_format).map(|nf| nf.mode) {
+                None => "inherit",
+                Some(NumberFormatMode::Compact) => "compact",
+                Some(NumberFormatMode::Precise) => "precise",
+                Some(NumberFormatMode::Whole) => "whole",
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}number_format: "), key_style),
+                Span::styled(format!("< {txt} >"), val_style),
+            ])
+        }
+        InspectorRow::CommonNumberFormatDecimals => {
+            let txt = instance
+                .and_then(|i| i.number_format)
+                .and_then(|nf| nf.decimals)
+                .map_or_else(|| "auto".to_owned(), |d| d.to_string());
+            Line::from(vec![
+                Span::styled(format!("{prefix}decimals: "), key_style),
+                Span::styled(format!("- {txt} +"), val_style),
+            ])
+        }
+        InspectorRow::HideConditionRow { condition } => {
+            let active = instance.is_some_and(|i| i.hide_when.contains(condition));
+            let mark = if active { "[x]" } else { "[ ]" };
+            Line::from(vec![
+                Span::styled(format!("{prefix}{mark} "), val_style),
+                Span::styled(
+                    format!("hide_when: {}", hide_condition_label(*condition)),
+                    key_style,
+                ),
+            ])
+        }
+        InspectorRow::TitleSeparator => {
+            let editing = app.text_capture == TextCapture::TitleSeparator;
+            let sep = if editing {
+                format!("{}_", app.text_buffer)
+            } else {
+                app.config
+                    .title
+                    .separator
+                    .clone()
+                    .unwrap_or_else(|| " - ".to_owned())
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}title.separator: "), key_style),
+                Span::styled(
+                    format!("[{sep}]"),
+                    if editing {
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        val_style
+                    },
+                ),
+            ])
+        }
+        InspectorRow::TitleMaxLength => {
+            let editing = app.text_capture == TextCapture::TitleMaxLength;
+            let val = if editing {
+                format!("{}_", app.text_buffer)
+            } else {
+                app.config
+                    .title
+                    .max_length
+                    .map_or_else(|| "none".to_owned(), |n| n.to_string())
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}title.max_length: "), key_style),
+                Span::styled(
+                    format!("< {val} >"),
+                    if editing {
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        val_style
+                    },
+                ),
+            ])
+        }
+        InspectorRow::V2ExtensionSlot { label, value } => Line::from(vec![
+            Span::styled(
+                format!("{prefix}{label}: "),
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::styled((*value).to_owned(), Style::default().fg(Color::DarkGray)),
+        ]),
+    }
+}
+
+/// Returns human-readable name for a [`HideCondition`].
+#[must_use]
+pub const fn hide_condition_label(cond: HideCondition) -> &'static str {
+    match cond {
+        HideCondition::Zero => "zero",
+        HideCondition::NoVcs => "no_vcs",
+        HideCondition::NoData => "no_data",
+        HideCondition::Empty => "empty",
+        HideCondition::DefaultValue => "default_value",
+        HideCondition::Idle => "idle",
+        HideCondition::MergeTargetHidden => "merge_target_hidden",
+    }
+}
+
+fn mutate_inspected_widget<F>(app: &mut WorkbenchApp, f: F) -> bool
+where
+    F: FnOnce(&mut WidgetInstance),
+{
+    match app.inspector.target.clone() {
+        Some(InspectorTarget::GalleryWidget { widget_type }) => {
+            if app.inspector.draft_widget.widget_type != widget_type {
+                app.inspector.draft_widget = WidgetInstance::new(widget_type);
+            }
+            let before = app.inspector.draft_widget.clone();
+            f(&mut app.inspector.draft_widget);
+            app.inspector.draft_widget != before
+        }
+        Some(InspectorTarget::StatusLineWidget {
+            line_index,
+            widget_index,
+        }) => app.mutate_config(|cfg| {
+            if let Some(inst) = cfg
+                .lines
+                .get_mut(line_index)
+                .and_then(|l| l.widgets.get_mut(widget_index))
+            {
+                f(inst);
+            }
+        }),
+        Some(InspectorTarget::TitleWidget { widget_index }) => app.mutate_config(|cfg| {
+            if let Some(inst) = cfg.title.widgets.get_mut(widget_index) {
+                f(inst);
+            }
+        }),
+        Some(InspectorTarget::TitleSettings) | None => false,
+    }
+}
+
+fn get_color_slot(inst: &WidgetInstance, slot: &ColorSlot) -> Option<ColorSpec> {
+    match slot {
+        ColorSlot::Fg => inst.fg,
+        ColorSlot::Bg => inst.bg,
+        ColorSlot::Option { key } => OptionBag::from_instance(inst).get_color(key),
+    }
+}
+
+fn set_color_slot(inst: &mut WidgetInstance, slot: &ColorSlot, value: Option<ColorSpec>) {
+    match slot {
+        ColorSlot::Fg => inst.fg = value,
+        ColorSlot::Bg => inst.bg = value,
+        ColorSlot::Option { key } => match value {
+            Some(color) => {
+                if let Ok(json_val) = serde_json::to_value(color) {
+                    inst.options.insert(key.clone(), json_val);
+                }
+            }
+            None => {
+                inst.options.remove(key);
+            }
+        },
+    }
+}
+
+fn step_color_value(cur: Option<ColorSpec>, mode: ColorPickerMode, step: isize) -> ColorSpec {
+    match mode {
+        ColorPickerMode::Basic16 => {
+            let idx = match cur {
+                Some(ColorSpec::Basic(b)) => BASIC_COLORS.iter().position(|&c| c == b).unwrap_or(0),
+                _ => return ColorSpec::Basic(BasicColor::Cyan),
+            };
+            let next = (idx as isize + step).rem_euclid(BASIC_COLORS.len() as isize) as usize;
+            ColorSpec::Basic(BASIC_COLORS[next])
+        }
+        ColorPickerMode::Ansi256 => {
+            let cur_idx = match cur {
+                Some(ColorSpec::Ansi256(n)) => isize::from(n),
+                _ => 39,
+            };
+            let next = (cur_idx + step).rem_euclid(256) as u8;
+            ColorSpec::Ansi256(next)
+        }
+        ColorPickerMode::TruecolorHex => match cur {
+            Some(ColorSpec::Rgb { r, g, b }) => ColorSpec::Rgb { r, g, b },
+            _ => ColorSpec::Rgb {
+                r: 0x38,
+                g: 0xbd,
+                b: 0xf8,
+            },
+        },
+    }
+}
+
+fn format_color_display(color: ColorSpec) -> String {
+    match color {
+        ColorSpec::Basic(b) => b.as_str().to_owned(),
+        ColorSpec::Ansi256(n) => format!("ansi256:{n}"),
+        ColorSpec::Rgb { r, g, b } => format!("#{r:02x}{g:02x}{b:02x}"),
+    }
+}
+
+fn format_color_for_hex_input(color: ColorSpec) -> String {
+    match color {
+        ColorSpec::Rgb { r, g, b } => format!("#{r:02x}{g:02x}{b:02x}"),
+        _ => "#".to_owned(),
+    }
+}
+
+const fn cycle_tri_bool(cur: Option<bool>, forward: bool) -> Option<bool> {
+    if forward {
+        match cur {
+            None => Some(true),
+            Some(true) => Some(false),
+            Some(false) => None,
+        }
+    } else {
+        match cur {
+            None => Some(false),
+            Some(true) => None,
+            Some(false) => Some(true),
+        }
+    }
+}
+
+const fn cycle_number_format_mode(
+    cur: Option<NumberFormatMode>,
+    forward: bool,
+) -> Option<NumberFormatMode> {
+    if forward {
+        match cur {
+            None => Some(NumberFormatMode::Compact),
+            Some(NumberFormatMode::Compact) => Some(NumberFormatMode::Precise),
+            Some(NumberFormatMode::Precise) => Some(NumberFormatMode::Whole),
+            Some(NumberFormatMode::Whole) => None,
+        }
+    } else {
+        match cur {
+            None => Some(NumberFormatMode::Whole),
+            Some(NumberFormatMode::Compact) => None,
+            Some(NumberFormatMode::Precise) => Some(NumberFormatMode::Compact),
+            Some(NumberFormatMode::Whole) => Some(NumberFormatMode::Precise),
+        }
+    }
+}
+
+/// Verifies `WidgetRegistry` contains descriptors covering every `OptionKind` for tests.
+#[must_use]
+pub fn descriptor_for(
+    registry: &WidgetRegistry,
+    widget_type: &str,
+) -> Option<&'static WidgetDescriptor> {
+    registry.descriptor(widget_type)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConfigStatus, widget_ids};
+    use crate::render::RenderOptions;
+
+    fn test_app() -> WorkbenchApp {
+        WorkbenchApp::new(
+            Config::default(),
+            None,
+            ConfigStatus::DefaultNewFile,
+            RenderOptions::default(),
+        )
+    }
+
+    #[test]
+    fn inspector_covers_option_kinds_colors_hide_when_and_v2_slots_with_undo() {
+        let mut app = test_app();
+        // Line 0 widget 3 is `git_status` (has Bool options + NoVcs/Idle hide_when).
+        app.inspector.inspect_bar_widget(0, 3);
+        let rows = build_inspector_rows(&app);
+
+        // Must contain v2 read-only slots.
+        assert!(rows.iter().any(|r| matches!(
+            r,
+            InspectorRow::V2ExtensionSlot {
+                label: "Gradient (E4)",
+                ..
+            }
+        )));
+        assert!(rows.iter().any(|r| matches!(
+            r,
+            InspectorRow::V2ExtensionSlot {
+                label: "Powerline (E8)",
+                ..
+            }
+        )));
+        assert!(rows.iter().any(|r| matches!(
+            r,
+            InspectorRow::V2ExtensionSlot {
+                label: "Custom Command (D4)",
+                ..
+            }
+        )));
+
+        // Toggle bold via CommonTriBool.
+        let bold_idx = rows
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::CommonTriBool {
+                        field: TriBoolField::Bold,
+                        ..
+                    }
+                )
+            })
+            .expect("bold row");
+        assert!(apply_inspector_row(&mut app, bold_idx, 1));
+        assert_eq!(app.config.lines[0].widgets[3].bold, Some(true));
+
+        // Pick Basic 16 fg color.
+        let fg_val_idx = rows
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::ColorValue {
+                        slot: ColorSlot::Fg,
+                        ..
+                    }
+                )
+            })
+            .expect("fg value row");
+        assert!(apply_inspector_row(&mut app, fg_val_idx, 1));
+        assert!(matches!(
+            app.config.lines[0].widgets[3].fg,
+            Some(ColorSpec::Basic(_))
+        ));
+
+        // Switch mode to Ansi256 and step.
+        let fg_mode_idx = rows
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::ColorMode {
+                        slot: ColorSlot::Fg,
+                        ..
+                    }
+                )
+            })
+            .expect("fg mode row");
+        apply_inspector_row(&mut app, fg_mode_idx, 1);
+        assert_eq!(app.inspector.color_mode, ColorPickerMode::Ansi256);
+        assert!(apply_inspector_row(&mut app, fg_val_idx, 1));
+        assert!(matches!(
+            app.config.lines[0].widgets[3].fg,
+            Some(ColorSpec::Ansi256(_))
+        ));
+
+        // Switch mode to TruecolorHex and commit #ff8800.
+        apply_inspector_row(&mut app, fg_mode_idx, 1);
+        assert_eq!(app.inspector.color_mode, ColorPickerMode::TruecolorHex);
+        apply_inspector_row(&mut app, fg_val_idx, 0);
+        assert_eq!(
+            app.text_capture,
+            TextCapture::InspectorHexColor {
+                row_index: fg_val_idx
+            }
+        );
+        app.text_buffer = "#ff8800".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(
+            app.config.lines[0].widgets[3].fg,
+            Some(ColorSpec::Rgb {
+                r: 0xff,
+                g: 0x88,
+                b: 0x00,
+            })
+        );
+
+        // Toggle E7 hide_when rule.
+        let hide_idx = rows
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::HideConditionRow {
+                        condition: HideCondition::NoVcs
+                    }
+                )
+            })
+            .expect("NoVcs row");
+        assert!(apply_inspector_row(&mut app, hide_idx, 0));
+        assert!(
+            !app.config.lines[0].widgets[3]
+                .hide_when
+                .contains(&HideCondition::NoVcs)
+        );
+
+        // Undo restores NoVcs.
+        assert!(app.undo());
+        assert!(
+            app.config.lines[0].widgets[3]
+                .hide_when
+                .contains(&HideCondition::NoVcs)
+        );
+
+        // Click v2 slot -> does not mutate Config.
+        let v2_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::V2ExtensionSlot { .. }))
+            .expect("v2 row");
+        let undo_len = app.history.undo_len();
+        assert!(!apply_inspector_row(&mut app, v2_idx, 0));
+        assert_eq!(app.history.undo_len(), undo_len);
+    }
+
+    #[test]
+    fn inspector_covers_enum_int_multiselect_text_glyph_and_title_settings() {
+        let mut app = test_app();
+        // Test Enum, Int, Text on `context_bar` (line 0 + add).
+        app.inspector
+            .inspect_gallery_widget(widget_ids::CONTEXT_BAR.to_owned());
+        let rows = build_inspector_rows(&app);
+        let add_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::ActionAddToLine))
+            .expect("add row");
+        assert!(apply_inspector_row(&mut app, add_idx, 0));
+        let added_idx = app.config.lines[0].widgets.len() - 1;
+        assert_eq!(
+            app.config.lines[0].widgets[added_idx].widget_type,
+            widget_ids::CONTEXT_BAR
+        );
+
+        // Now inspecting the added status line widget (`context_bar` has width: Int, style: Enum).
+        let rows2 = build_inspector_rows(&app);
+        let int_idx = rows2
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionInt { key: "width", .. }))
+            .expect("width int row");
+        assert!(apply_inspector_row(&mut app, int_idx, 1));
+        assert!(
+            app.config.lines[0].widgets[added_idx]
+                .options
+                .contains_key("width")
+        );
+
+        let enum_idx = rows2
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionEnum { .. }))
+            .expect("enum row");
+        assert!(apply_inspector_row(&mut app, enum_idx, 1));
+
+        // Test MultiSelect on `modes`.
+        app.inspector
+            .inspect_gallery_widget(widget_ids::MODES.to_owned());
+        let mode_rows = build_inspector_rows(&app);
+        let ms_idx = mode_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionMultiSelectItem { .. }))
+            .expect("multiselect row");
+        assert!(apply_inspector_row(&mut app, ms_idx, 0));
+        assert!(app.inspector.draft_widget.options.contains_key("parts"));
+
+        // Test Text & Glyph on `custom_text` / `custom_symbol`.
+        app.inspector
+            .inspect_gallery_widget(widget_ids::CUSTOM_TEXT.to_owned());
+        let txt_rows = build_inspector_rows(&app);
+        let txt_idx = txt_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionText { .. }))
+            .expect("text row");
+        apply_inspector_row(&mut app, txt_idx, 0);
+        app.text_buffer = "HELLO".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(
+            app.inspector.draft_widget.options.get("text"),
+            Some(&json!("HELLO"))
+        );
+
+        app.inspector
+            .inspect_gallery_widget(widget_ids::CUSTOM_SYMBOL.to_owned());
+        let glyph_rows = build_inspector_rows(&app);
+        let glyph_idx = glyph_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionGlyph { .. }))
+            .expect("glyph row");
+        assert!(apply_inspector_row(&mut app, glyph_idx, 1));
+
+        // Title settings (`title.separator` and `title.max_length`).
+        app.inspector.inspect_title_settings();
+        let t_rows = build_inspector_rows(&app);
+        let sep_idx = t_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::TitleSeparator))
+            .expect("title sep");
+        apply_inspector_row(&mut app, sep_idx, 0);
+        app.text_buffer = " :: ".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(app.config.title.separator.as_deref(), Some(" :: "));
+
+        let max_idx = t_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::TitleMaxLength))
+            .expect("title max len");
+        assert!(apply_inspector_row(&mut app, max_idx, 1));
+        assert_eq!(app.config.title.max_length, Some(85));
+    }
+
+    #[test]
+    fn inspector_covers_color_clear_invalid_hex_rejection_and_option_color_slot() {
+        use crate::ingest::RenderContext;
+        use crate::widgets::{
+            OptionDescriptor, RenderEvalOptions, RenderedSegment, Widget, WidgetCapabilities,
+            WidgetCategory, WidgetDescriptor, WidgetOutput,
+        };
+
+        struct ColorOptWidget;
+        static COLOR_OPT_OPTIONS: &[OptionDescriptor] = &[OptionDescriptor {
+            key: "accent",
+            label: "Accent",
+            description: "Custom accent color option.",
+            kind: OptionKind::Color,
+            default: OptionDefault::None,
+        }];
+        static COLOR_OPT_DESC: WidgetDescriptor = WidgetDescriptor {
+            id: "test_color_opt",
+            display_name: "Test Color Opt",
+            description: "Test widget exposing OptionKind::Color.",
+            category: WidgetCategory::LayoutComposition,
+            keywords: &[],
+            options: COLOR_OPT_OPTIONS,
+            supported_hide_conditions: &[],
+            capabilities: WidgetCapabilities::NONE,
+        };
+        impl Widget for ColorOptWidget {
+            fn descriptor(&self) -> &'static WidgetDescriptor {
+                &COLOR_OPT_DESC
+            }
+            fn render(
+                &self,
+                _ctx: &RenderContext,
+                _instance: &WidgetInstance,
+                _globals: &crate::config::GlobalConfig,
+                _eval: RenderEvalOptions,
+            ) -> WidgetOutput {
+                WidgetOutput::Visible(RenderedSegment::from_text("ok"))
+            }
+        }
+
+        let mut app = test_app();
+        app.registry.register(ColorOptWidget).expect("register");
+        app.inspector
+            .inspect_gallery_widget("test_color_opt".to_owned());
+
+        // Add to line 0 so mutations go through Config + undo stack.
+        let rows = build_inspector_rows(&app);
+        let add_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::ActionAddToLine))
+            .expect("add row");
+        assert!(apply_inspector_row(&mut app, add_idx, 0));
+        let added_idx = app.config.lines[0].widgets.len() - 1;
+
+        let rows2 = build_inspector_rows(&app);
+        let opt_mode_idx = rows2
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::ColorMode {
+                        slot: ColorSlot::Option { key },
+                        ..
+                    } if key == "accent"
+                )
+            })
+            .expect("option color mode row");
+        let opt_val_idx = rows2
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::ColorValue {
+                        slot: ColorSlot::Option { key },
+                        ..
+                    } if key == "accent"
+                )
+            })
+            .expect("option color value row");
+        let opt_clear_idx = rows2
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::ColorClear {
+                        slot: ColorSlot::Option { key },
+                        ..
+                    } if key == "accent"
+                )
+            })
+            .expect("option color clear row");
+
+        // Set Basic 16 color on OptionKind::Color slot.
+        assert!(apply_inspector_row(&mut app, opt_val_idx, 1));
+        assert!(
+            app.config.lines[0].widgets[added_idx]
+                .options
+                .contains_key("accent")
+        );
+
+        // Switch to TruecolorHex, enter invalid hex -> hex_error set, Config unmutated.
+        apply_inspector_row(&mut app, opt_mode_idx, -1);
+        assert_eq!(app.inspector.color_mode, ColorPickerMode::TruecolorHex);
+        let cfg_before = app.config.clone();
+        let undo_before = app.history.undo_len();
+        apply_inspector_row(&mut app, opt_val_idx, 0);
+        assert_eq!(
+            app.text_capture,
+            TextCapture::InspectorHexColor {
+                row_index: opt_val_idx
+            }
+        );
+        app.text_buffer = "#zzzzzz".to_owned();
+        assert!(!commit_text_capture(&mut app));
+        assert!(app.inspector.hex_error.is_some());
+        assert_eq!(app.config, cfg_before);
+        assert_eq!(app.history.undo_len(), undo_before);
+
+        // Enter valid #12ab34 hex on OptionKind::Color slot.
+        apply_inspector_row(&mut app, opt_val_idx, 0);
+        app.text_buffer = "#12ab34".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert!(app.inspector.hex_error.is_none());
+        assert_eq!(
+            app.config.lines[0].widgets[added_idx].options.get("accent"),
+            Some(&json!("#12ab34"))
+        );
+
+        // Clear OptionKind::Color via ColorClear.
+        assert!(apply_inspector_row(&mut app, opt_clear_idx, 0));
+        assert!(
+            !app.config.lines[0].widgets[added_idx]
+                .options
+                .contains_key("accent")
+        );
+
+        // Also verify ColorClear on common fg slot.
+        let fg_val_idx = rows2
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::ColorValue {
+                        slot: ColorSlot::Fg,
+                        ..
+                    }
+                )
+            })
+            .expect("fg value row");
+        let fg_clear_idx = rows2
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::ColorClear {
+                        slot: ColorSlot::Fg,
+                        ..
+                    }
+                )
+            })
+            .expect("fg clear row");
+        apply_inspector_row(&mut app, opt_mode_idx, 1); // back to Basic16
+        assert!(apply_inspector_row(&mut app, fg_val_idx, 1));
+        assert!(app.config.lines[0].widgets[added_idx].fg.is_some());
+        assert!(apply_inspector_row(&mut app, fg_clear_idx, 0));
+        assert!(app.config.lines[0].widgets[added_idx].fg.is_none());
+    }
+}
