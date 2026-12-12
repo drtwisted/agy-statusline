@@ -1,0 +1,8 @@
+# Tasks
+
+## 1. Model Telemetry, Context Occupancy, and Budget Widgets
+
+- [x] 1.1 Implement `src/widgets/catalog/model.rs` (`model`, `context_window`, `context_bar`) with static `WidgetDescriptor`/`OptionDescriptor` metadata, `E6` `NumberFormatConfig` integration, `exceeds_200k_tokens` and warn/critical severity hints, configurable bar styles (`ascii`/`blocks`/`braille`) and widths, `SpanRole::Paren`, `raw`/`minimalist`, and `E7` hide signals; verify with unit tests
+- [x] 1.2 Implement `src/widgets/catalog/budget.rs` (`tokens`, `quota`, `cost`) with static metadata, `E6` numeric/currency/duration formatting, all four dynamic `quota` selection modes (`active_model`, `lowest_remaining`, `specific`, `all`) with deterministic tie-breaking and disabled/exhausted severity, and `Zero`/`NoData` hiding; verify with unit tests
+- [x] 1.3 Wire `model::register` and `budget::register` into `src/widgets/catalog/mod.rs::register_builtins()` (23 registered built-ins total) and verify existing Phase 1–2 tests continue passing cleanly (`cargo test`)
+- [x] 1.4 Add integration tests in `tests/widgets_model_budget.rs` covering all 6 Phase 3 widgets across `tests/fixtures/payloads/quota_buckets_and_cost.json`, all 5 `MockScenario` states, all 11 Wave 1 payload fixtures, `E6` `precise`/`compact`/`whole` modes, all 4 `quota` selection modes, `context_bar` styles/widths, `E7` hiding, `raw`/`minimalist`, and empty contexts; verify `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `openspec validate wave-5-phase-3-model-context-and-budget-widgets --strict`, and `decisions.py validate --change wave-5-phase-3-model-context-and-budget-widgets --strict`
