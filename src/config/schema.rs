@@ -63,6 +63,29 @@ pub mod widget_ids {
     /// Process or system memory usage indicator.
     pub const MEMORY: &str = "memory";
 
+    /// Active subagents summary indicator.
+    pub const SUBAGENTS: &str = "subagents";
+    /// Active tasks counter indicator.
+    pub const TASKS: &str = "tasks";
+    /// Current agent cycle/approval mode indicator.
+    pub const CYCLE_MODE: &str = "cycle_mode";
+    /// Active sandbox mode indicator.
+    pub const SANDBOX: &str = "sandbox";
+    /// Vim keybinding mode indicator.
+    pub const VIM_MODE: &str = "vim_mode";
+    /// Human-readable active conversation title.
+    pub const CONVERSATION_TITLE: &str = "conversation_title";
+    /// Authenticated user email / account tier indicator.
+    pub const ACCOUNT: &str = "account";
+    /// Antigravity CLI version indicator.
+    pub const CLI_VERSION: &str = "cli_version";
+    /// Standalone Git branch name indicator.
+    pub const GIT_BRANCH: &str = "git_branch";
+    /// Standalone Git working-tree and diff change counts.
+    pub const GIT_CHANGES: &str = "git_changes";
+    /// User-supplied static icon or glyph symbol.
+    pub const CUSTOM_SYMBOL: &str = "custom_symbol";
+
     /// Complete list of all canonical v1 widget type identifiers.
     pub const ALL: &[&str] = &[
         AGENT_STATE,
@@ -87,6 +110,17 @@ pub mod widget_ids {
         FLEX_SPACER,
         LINK,
         MEMORY,
+        SUBAGENTS,
+        TASKS,
+        CYCLE_MODE,
+        SANDBOX,
+        VIM_MODE,
+        CONVERSATION_TITLE,
+        ACCOUNT,
+        CLI_VERSION,
+        GIT_BRANCH,
+        GIT_CHANGES,
+        CUSTOM_SYMBOL,
     ];
 
     /// Returns `true` if `widget_type` matches one of the canonical v1 widget IDs.

@@ -100,6 +100,21 @@ impl DataDemand {
                 if !widget_disables_diff_stats(widget) {
                     self.git_diff_stats = true;
                 }
+                if widget_enables_hyperlink(widget) {
+                    self.git_remote = true;
+                }
+            }
+            widget_ids::GIT_BRANCH => {
+                self.git_core = true;
+                if widget_enables_hyperlink(widget) {
+                    self.git_remote = true;
+                }
+            }
+            widget_ids::GIT_CHANGES => {
+                self.git_core = true;
+                if !widget_disables_diff_stats(widget) {
+                    self.git_diff_stats = true;
+                }
             }
             widget_ids::GIT_WORKTREE => {
                 self.git_worktree = true;
@@ -122,6 +137,10 @@ fn widget_disables_diff_stats(widget: &WidgetInstance) -> bool {
         .and_then(Value::as_bool)
         == Some(false)
         || widget.options.get("diff_stats").and_then(Value::as_bool) == Some(false)
+}
+
+fn widget_enables_hyperlink(widget: &WidgetInstance) -> bool {
+    widget.options.get("hyperlink").and_then(Value::as_bool) == Some(true)
 }
 
 /// Resolution of whether Git collectors are permitted for the current `stdin` payload.
@@ -395,5 +414,81 @@ mod tests {
         let _ = fs::remove_dir_all(&dir_repo);
         let _ = fs::remove_dir_all(&worktree_repo);
         let _ = fs::remove_dir_all(&plain_dir);
+    }
+
+    #[test]
+    fn git_branch_git_changes_and_hyperlink_demand_rules() {
+        let branch_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![widget(widget_ids::GIT_BRANCH)],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        let branch_demand = DataDemand::from_config(&branch_cfg, RenderTarget::StatusLine);
+        assert!(branch_demand.git_core);
+        assert!(!branch_demand.git_diff_stats);
+        assert!(!branch_demand.git_remote);
+
+        let mut branch_link = widget(widget_ids::GIT_BRANCH);
+        branch_link
+            .options
+            .insert("hyperlink".to_owned(), json!(true));
+        let branch_link_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![branch_link],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        let branch_link_demand =
+            DataDemand::from_config(&branch_link_cfg, RenderTarget::StatusLine);
+        assert!(branch_link_demand.git_core);
+        assert!(branch_link_demand.git_remote);
+
+        let mut status_link = widget(widget_ids::GIT_STATUS);
+        status_link
+            .options
+            .insert("hyperlink".to_owned(), json!(true));
+        let status_link_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![status_link],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        let status_link_demand =
+            DataDemand::from_config(&status_link_cfg, RenderTarget::StatusLine);
+        assert!(status_link_demand.git_core);
+        assert!(status_link_demand.git_diff_stats);
+        assert!(status_link_demand.git_remote);
+
+        let changes_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![widget(widget_ids::GIT_CHANGES)],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        let changes_demand = DataDemand::from_config(&changes_cfg, RenderTarget::StatusLine);
+        assert!(changes_demand.git_core);
+        assert!(changes_demand.git_diff_stats);
+        assert!(!changes_demand.git_remote);
+
+        let mut changes_no_diff = widget(widget_ids::GIT_CHANGES);
+        changes_no_diff
+            .options
+            .insert("show_diff_stats".to_owned(), json!(false));
+        let changes_no_diff_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![changes_no_diff],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        let changes_no_diff_demand =
+            DataDemand::from_config(&changes_no_diff_cfg, RenderTarget::StatusLine);
+        assert!(changes_no_diff_demand.git_core);
+        assert!(!changes_no_diff_demand.git_diff_stats);
     }
 }

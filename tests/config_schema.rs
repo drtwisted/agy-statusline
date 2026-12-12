@@ -7,9 +7,54 @@ use agy_statusline::config::{
 
 #[test]
 fn canonical_widget_ids_are_unique_and_snake_case() {
-    assert_eq!(widget_ids::ALL.len(), 22);
+    assert_eq!(widget_ids::ALL.len(), 33);
     let unique: BTreeSet<&str> = widget_ids::ALL.iter().copied().collect();
     assert_eq!(unique.len(), widget_ids::ALL.len());
+
+    let legacy_22 = [
+        widget_ids::AGENT_STATE,
+        widget_ids::TOOL_CONFIRMATION,
+        widget_ids::MODEL,
+        widget_ids::CONTEXT_WINDOW,
+        widget_ids::CONTEXT_BAR,
+        widget_ids::TOKENS,
+        widget_ids::QUOTA,
+        widget_ids::COST,
+        widget_ids::ACTIVITY,
+        widget_ids::MODES,
+        widget_ids::SESSION_INFO,
+        widget_ids::CWD,
+        widget_ids::TERMINAL_WIDTH,
+        widget_ids::SESSION_CLOCK,
+        widget_ids::GIT_STATUS,
+        widget_ids::GIT_WORKTREE,
+        widget_ids::GIT_REMOTE,
+        widget_ids::CUSTOM_TEXT,
+        widget_ids::SEPARATOR,
+        widget_ids::FLEX_SPACER,
+        widget_ids::LINK,
+        widget_ids::MEMORY,
+    ];
+    for id in legacy_22 {
+        assert!(widget_ids::is_canonical(id), "missing legacy ID: {id}");
+    }
+
+    let added_11 = [
+        widget_ids::SUBAGENTS,
+        widget_ids::TASKS,
+        widget_ids::CYCLE_MODE,
+        widget_ids::SANDBOX,
+        widget_ids::VIM_MODE,
+        widget_ids::CONVERSATION_TITLE,
+        widget_ids::ACCOUNT,
+        widget_ids::CLI_VERSION,
+        widget_ids::GIT_BRANCH,
+        widget_ids::GIT_CHANGES,
+        widget_ids::CUSTOM_SYMBOL,
+    ];
+    for id in added_11 {
+        assert!(widget_ids::is_canonical(id), "missing new ID: {id}");
+    }
 
     for id in widget_ids::ALL {
         assert!(!id.is_empty());
