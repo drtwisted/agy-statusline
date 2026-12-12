@@ -1,0 +1,829 @@
+mod harness;
+
+use agy_statusline::config::{ColorSpec, Config, ConfigStatus, HideCondition, widget_ids};
+use agy_statusline::render::RenderOptions;
+use agy_statusline::tui::inspector::{
+    ColorPickerMode, ColorSlot, InspectorRow, TriBoolField, build_inspector_rows,
+};
+use agy_statusline::tui::{
+    ActiveItem, LayoutMode, WorkbenchApp, WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
+    render_workbench_frame, run_headless_events,
+};
+use agy_statusline::widgets::MockScenario;
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+
+fn default_app() -> WorkbenchApp {
+    WorkbenchApp::new(
+        Config::default(),
+        None,
+        ConfigStatus::DefaultNewFile,
+        RenderOptions::default(),
+    )
+}
+
+fn key(code: KeyCode) -> Event {
+    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ctrl_key(ch: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
+    Event::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+#[test]
+fn gallery_search_category_filtering_and_live_mock_updates() {
+    let mut app = default_app();
+    let initial_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let initial_text = harness::buffer_text(&initial_buf);
+    assert!(initial_text.contains("1. Agent State"));
+    assert!(initial_text.contains("WORKING"));
+
+    // Activate '/' search and type "git".
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char('/')),
+            key(KeyCode::Char('g')),
+            key(KeyCode::Char('i')),
+            key(KeyCode::Char('t')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.gallery.search_query, "git");
+    assert_eq!(app.gallery.tile_rects.len(), 5);
+    assert!(
+        app.gallery
+            .tile_rects
+            .iter()
+            .all(|(id, _)| id.starts_with("git_"))
+    );
+
+    // Clear search, then click [Git] category chip -> only Git VCS widgets remain.
+    app.gallery.search_query.clear();
+    let _ = run_headless_events(&mut app, 160, 45, &[]);
+    let git_chip = app
+        .gallery
+        .category_rects
+        .iter()
+        .find(|(cat, _)| *cat == Some(agy_statusline::widgets::WidgetCategory::GitVcs))
+        .expect("Git chip rect")
+        .1;
+    let git_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            git_chip.x,
+            git_chip.y,
+        )],
+    );
+    assert_eq!(app.gallery.tile_rects.len(), 5);
+    assert!(harness::buffer_text(&git_buf).contains("Git Status"));
+
+    // Click [All] to restore all 33 widgets, then switch MockScenario to Error.
+    let all_chip = app
+        .gallery
+        .category_rects
+        .iter()
+        .find(|(cat, _)| cat.is_none())
+        .expect("All chip rect")
+        .1;
+    let err_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                all_chip.x,
+                all_chip.y,
+            ),
+            key(KeyCode::Char('m')),
+            key(KeyCode::Char('m')),
+            key(KeyCode::Char('m')),
+        ],
+    );
+    assert_eq!(app.mock_scenario, MockScenario::Error);
+    let err_text = harness::buffer_text(&err_buf);
+    assert!(err_text.contains("ERROR"));
+}
+
+#[test]
+fn inspector_edits_options_colors_e7_hide_rules_and_v2_slots_with_undo() {
+    let mut app = default_app();
+    let _ = run_headless_events(&mut app, 160, 45, &[]);
+
+    // Select widget 3 (`git_status`) via BottomBar navigation ('4', 'l' x3).
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char('4')),
+            key(KeyCode::Char('l')),
+            key(KeyCode::Char('l')),
+            key(KeyCode::Char('l')),
+        ],
+    );
+    assert_eq!(app.selected_bar_widget, Some((0, 3)));
+
+    // Focus Inspector ('3') and jump to bottom ('G') to verify v2 read-only extension slots.
+    let buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[key(KeyCode::Char('3')), key(KeyCode::Char('G'))],
+    );
+    let text = harness::buffer_text(&buf);
+    assert!(text.contains("Gradient (E4)"));
+    assert!(text.contains("Powerline (E8)"));
+    assert!(text.contains("Custom Command (D4)"));
+
+    let rows = build_inspector_rows(&app);
+
+    let find_row = |pred: fn(&InspectorRow) -> bool| -> usize {
+        rows.iter().position(pred).expect("expected inspector row")
+    };
+
+    // Bold toggle.
+    let bold_row = find_row(|r| {
+        matches!(
+            r,
+            InspectorRow::CommonTriBool {
+                field: TriBoolField::Bold,
+                ..
+            }
+        )
+    });
+    app.inspector.selected_row = bold_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(app.config.lines[0].widgets[3].bold, Some(true));
+
+    // Basic 16 fg color -> step right.
+    let fg_val_row = find_row(|r| {
+        matches!(
+            r,
+            InspectorRow::ColorValue {
+                slot: ColorSlot::Fg,
+                ..
+            }
+        )
+    });
+    app.inspector.selected_row = fg_val_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert!(matches!(
+        app.config.lines[0].widgets[3].fg,
+        Some(ColorSpec::Basic(_))
+    ));
+
+    // Switch color mode -> Ansi256 -> TruecolorHex and enter #ff5500.
+    let fg_mode_row = find_row(|r| {
+        matches!(
+            r,
+            InspectorRow::ColorMode {
+                slot: ColorSlot::Fg,
+                ..
+            }
+        )
+    });
+    app.inspector.selected_row = fg_mode_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(app.inspector.color_mode, ColorPickerMode::Ansi256);
+    app.inspector.selected_row = fg_val_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert!(matches!(
+        app.config.lines[0].widgets[3].fg,
+        Some(ColorSpec::Ansi256(_))
+    ));
+
+    app.inspector.selected_row = fg_mode_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(app.inspector.color_mode, ColorPickerMode::TruecolorHex);
+    app.inspector.selected_row = fg_val_row;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Char('#')),
+            key(KeyCode::Char('f')),
+            key(KeyCode::Char('f')),
+            key(KeyCode::Char('5')),
+            key(KeyCode::Char('5')),
+            key(KeyCode::Char('0')),
+            key(KeyCode::Char('0')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(
+        app.config.lines[0].widgets[3].fg,
+        Some(ColorSpec::Rgb {
+            r: 0xff,
+            g: 0x55,
+            b: 0x00,
+        })
+    );
+
+    // Toggle a schema Bool option (`show_branch` or first OptionBool).
+    let bool_row = find_row(|r| matches!(r, InspectorRow::OptionBool { .. }));
+    app.inspector.selected_row = bool_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert!(!app.config.lines[0].widgets[3].options.is_empty());
+
+    // Toggle E7 hide_when (`NoVcs`).
+    let hide_row = find_row(|r| {
+        matches!(
+            r,
+            InspectorRow::HideConditionRow {
+                condition: HideCondition::NoVcs
+            }
+        )
+    });
+    app.inspector.selected_row = hide_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert!(
+        !app.config.lines[0].widgets[3]
+            .hide_when
+            .contains(&HideCondition::NoVcs)
+    );
+
+    // Undo restores NoVcs.
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert!(
+        app.config.lines[0].widgets[3]
+            .hide_when
+            .contains(&HideCondition::NoVcs)
+    );
+}
+
+#[test]
+fn narrow_80x24_inspector_opens_as_overlay_preserving_title_and_bottom_and_dismisses_with_esc_or_tab()
+ {
+    let mut app = default_app();
+    let closed_buf = run_headless_events(&mut app, 80, 24, &[]);
+    assert_eq!(
+        app.last_layout.as_ref().unwrap().mode,
+        LayoutMode::NarrowOverlay
+    );
+    assert!(!app.inspector_overlay_open);
+    let closed_text = harness::buffer_text(&closed_buf);
+    assert!(closed_text.contains("Title:"));
+    assert!(closed_text.contains("[4] Live Preview"));
+
+    // Select a Gallery widget with Enter -> overlay opens, Title & Bottom stay visible.
+    let open_buf = run_headless_events(&mut app, 80, 24, &[key(KeyCode::Enter)]);
+    assert!(app.inspector_overlay_open);
+    let open_text = harness::buffer_text(&open_buf);
+    assert!(open_text.contains("[3] Inspector Overlay"));
+    assert!(open_text.contains("Title:"));
+    assert!(open_text.contains("[4] Live Preview"));
+
+    // Dismiss with Tab.
+    let after_tab = run_headless_events(&mut app, 80, 24, &[key(KeyCode::Tab)]);
+    assert!(!app.inspector_overlay_open);
+    assert!(!harness::buffer_text(&after_tab).contains("[3] Inspector Overlay"));
+    assert_eq!(app.active_tab, WorkbenchTab::StatusLine);
+
+    // Click a widget on the Bottom Preview Bar -> overlay opens; Esc dismisses it.
+    let line_rect = app.last_layout.as_ref().unwrap().preview_line_rects[0];
+    let span0 = app.last_rendered_status.lines[0].widget_spans[0].clone();
+    let open_from_bar = run_headless_events(
+        &mut app,
+        80,
+        24,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            line_rect.x + u16::try_from(span0.start_col).unwrap(),
+            line_rect.y,
+        )],
+    );
+    assert!(app.inspector_overlay_open);
+    assert!(harness::buffer_text(&open_from_bar).contains("[3] Inspector Overlay"));
+
+    let after_esc = run_headless_events(&mut app, 80, 24, &[key(KeyCode::Esc)]);
+    assert!(!app.inspector_overlay_open);
+    assert!(app.interaction.active.is_none());
+    assert!(!harness::buffer_text(&after_esc).contains("[3] Inspector Overlay"));
+}
+
+#[test]
+fn window_title_tab_edits_widgets_separator_and_max_length_with_live_preview_and_undo() {
+    let mut app = default_app();
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Tab)]);
+    assert_eq!(app.active_tab, WorkbenchTab::WindowTitle);
+
+    // Select a Gallery widget (`model`) and add to Window Title via Inspector action.
+    app.inspector
+        .inspect_gallery_widget(widget_ids::MODEL.to_owned());
+    let rows = build_inspector_rows(&app);
+    let add_title_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::ActionAddToTitle))
+        .expect("ActionAddToTitle");
+    let orig_len = app.config.title.widgets.len();
+    app.inspector.selected_row = add_title_row;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[key(KeyCode::Char('3')), key(KeyCode::Enter)],
+    );
+    assert_eq!(app.config.title.widgets.len(), orig_len + 1);
+
+    // Reorder title widget with '['.
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('['))]);
+    assert_eq!(
+        app.config.title.widgets[orig_len - 1].widget_type,
+        widget_ids::MODEL
+    );
+
+    // Edit title.separator -> Top Title preview reflects " :: ".
+    let rows2 = build_inspector_rows(&app);
+    let sep_row = rows2
+        .iter()
+        .position(|r| matches!(r, InspectorRow::TitleSeparator))
+        .expect("TitleSeparator");
+    app.inspector.selected_row = sep_row;
+    let title_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Char(' ')),
+            key(KeyCode::Char(':')),
+            key(KeyCode::Char(':')),
+            key(KeyCode::Char(' ')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.title.separator.as_deref(), Some(" :: "));
+    let first_row = &harness::buffer_lines(&title_buf)[0];
+    assert!(first_row.contains(" :: "));
+
+    // Edit title.max_length -> truncated Top Title updates immediately, Ctrl+Z undoes.
+    let rows3 = build_inspector_rows(&app);
+    let max_row = rows3
+        .iter()
+        .position(|r| matches!(r, InspectorRow::TitleMaxLength))
+        .expect("TitleMaxLength");
+    app.inspector.selected_row = max_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('h'))]);
+    assert_eq!(app.config.title.max_length, Some(75));
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert_eq!(app.config.title.max_length, Some(80));
+}
+
+#[test]
+fn click_activate_hover_swap_place_deselect_and_inspector_click_while_active() {
+    let mut app = default_app();
+    let _ = run_headless_events(&mut app, 160, 45, &[]);
+
+    let line_rect = app.last_layout.as_ref().unwrap().preview_line_rects[0];
+    let span0 = app.last_rendered_status.lines[0].widget_spans[0].clone();
+    let span2 = app.last_rendered_status.lines[0].widget_spans[2].clone();
+    let w0_orig = app.config.lines[0].widgets[span0.widget_index]
+        .widget_type
+        .clone();
+    let w2_orig = app.config.lines[0].widgets[span2.widget_index]
+        .widget_type
+        .clone();
+
+    let col0 = line_rect.x + u16::try_from(span0.start_col).unwrap();
+    let col2 = line_rect.x + u16::try_from(span2.start_col).unwrap();
+    let row = line_rect.y;
+
+    // 1. Click widget A -> activates ([ACTIVE] shown, no [SWAP]/[PLACE]);
+    //    hover widget B -> shows [SWAP]; click B -> swaps with undo.
+    let active_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(MouseEventKind::Down(MouseButton::Left), col0, row)],
+    );
+    let active_text = harness::buffer_text(&active_buf);
+    assert!(active_text.contains("[ACTIVE]"));
+    assert!(!active_text.contains("[SWAP]"));
+    assert!(!active_text.contains("[PLACE]"));
+    assert_eq!(
+        app.interaction.active,
+        Some(ActiveItem::BarWidget {
+            line_index: 0,
+            widget_index: span0.widget_index,
+        })
+    );
+
+    let hovered_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(MouseEventKind::Moved, col2, row)],
+    );
+    assert!(harness::buffer_text(&hovered_buf).contains("[SWAP]"));
+
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(MouseEventKind::Down(MouseButton::Left), col2, row)],
+    );
+    assert!(app.interaction.active.is_none());
+    assert_eq!(
+        app.config.lines[0].widgets[span0.widget_index].widget_type,
+        w2_orig
+    );
+    assert_eq!(
+        app.config.lines[0].widgets[span2.widget_index].widget_type,
+        w0_orig
+    );
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert_eq!(
+        app.config.lines[0].widgets[span0.widget_index].widget_type,
+        w0_orig
+    );
+
+    // 2. Activate a gallery tile, hover an empty trailing slot -> [PLACE], click -> places widget.
+    let tile_rect = app
+        .gallery
+        .tile_rects
+        .iter()
+        .find(|(id, _)| id == widget_ids::MEMORY)
+        .expect("memory tile")
+        .1;
+    let empty_col = line_rect.right().saturating_sub(2);
+    let place_hover_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                tile_rect.x + 1,
+                tile_rect.y + 1,
+            ),
+            mouse(MouseEventKind::Moved, empty_col, row),
+        ],
+    );
+    assert!(harness::buffer_text(&place_hover_buf).contains("[PLACE]"));
+
+    let count_before = app.config.lines[0].widgets.len();
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            empty_col,
+            row,
+        )],
+    );
+    assert_eq!(app.config.lines[0].widgets.len(), count_before + 1);
+    assert_eq!(
+        app.config.lines[0].widgets.last().unwrap().widget_type,
+        widget_ids::MEMORY
+    );
+
+    // 3. Re-clicking active element or pressing Esc deselects without mutating Config.
+    let undo_before = app.history.undo_len();
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            mouse(MouseEventKind::Down(MouseButton::Left), col0, row),
+            mouse(MouseEventKind::Down(MouseButton::Left), col0, row),
+        ],
+    );
+    assert!(app.interaction.active.is_none());
+    assert_eq!(app.history.undo_len(), undo_before);
+
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            mouse(MouseEventKind::Down(MouseButton::Left), col0, row),
+            key(KeyCode::Esc),
+        ],
+    );
+    assert!(app.interaction.active.is_none());
+    assert_eq!(app.history.undo_len(), undo_before);
+
+    // 4. Clicking Property Inspector control while a widget is active applies Inspector control
+    // without triggering a swap or placement!
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(MouseEventKind::Down(MouseButton::Left), col0, row)],
+    );
+    assert!(app.interaction.active.is_some());
+    let rows = build_inspector_rows(&app);
+    let bold_row_idx = rows
+        .iter()
+        .position(|r| {
+            matches!(
+                r,
+                InspectorRow::CommonTriBool {
+                    field: TriBoolField::Bold,
+                    ..
+                }
+            )
+        })
+        .expect("bold row");
+    let bold_rect = app
+        .inspector
+        .row_rects
+        .iter()
+        .find(|(idx, _)| *idx == bold_row_idx)
+        .expect("bold row rect")
+        .1;
+
+    let order_before: Vec<String> = app.config.lines[0]
+        .widgets
+        .iter()
+        .map(|w| w.widget_type.clone())
+        .collect();
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            bold_rect.x + 1,
+            bold_rect.y,
+        )],
+    );
+    let order_after: Vec<String> = app.config.lines[0]
+        .widgets
+        .iter()
+        .map(|w| w.widget_type.clone())
+        .collect();
+    assert_eq!(order_after, order_before);
+    assert_eq!(
+        app.config.lines[0].widgets[span0.widget_index].bold,
+        Some(true)
+    );
+}
+
+#[test]
+fn opt_in_drag_and_drop_and_hovered_pane_scroll_routing() {
+    let mut app = default_app();
+    let _ = run_headless_events(&mut app, 120, 30, &[]);
+
+    let line_rect = app.last_layout.as_ref().unwrap().preview_line_rects[0];
+    let span0 = app.last_rendered_status.lines[0].widget_spans[0].clone();
+    let span2 = app.last_rendered_status.lines[0].widget_spans[2].clone();
+    let col0 = line_rect.x + u16::try_from(span0.start_col).unwrap();
+    let col2 = line_rect.x + u16::try_from(span2.start_col).unwrap();
+    let row = line_rect.y;
+    let orig_order: Vec<String> = app.config.lines[0]
+        .widgets
+        .iter()
+        .map(|w| w.widget_type.clone())
+        .collect();
+
+    // Default drag_and_drop == false -> Drag + Up leaves widget order unchanged.
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        30,
+        &[
+            mouse(MouseEventKind::Down(MouseButton::Left), col0, row),
+            mouse(MouseEventKind::Drag(MouseButton::Left), col2, row),
+            mouse(MouseEventKind::Up(MouseButton::Left), col2, row),
+        ],
+    );
+    let after_disabled: Vec<String> = app.config.lines[0]
+        .widgets
+        .iter()
+        .map(|w| w.widget_type.clone())
+        .collect();
+    assert_eq!(after_disabled, orig_order);
+    app.interaction.clear_active();
+
+    // Opt in -> Drag + Up swaps widgets with undo.
+    app.set_prefs(WorkbenchPrefs {
+        drag_and_drop: true,
+        ..WorkbenchPrefs::default()
+    });
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        30,
+        &[
+            mouse(MouseEventKind::Down(MouseButton::Left), col0, row),
+            mouse(MouseEventKind::Drag(MouseButton::Left), col2, row),
+            mouse(MouseEventKind::Up(MouseButton::Left), col2, row),
+        ],
+    );
+    assert_eq!(
+        app.config.lines[0].widgets[span0.widget_index].widget_type,
+        orig_order[span2.widget_index]
+    );
+    assert_eq!(
+        app.config.lines[0].widgets[span2.widget_index].widget_type,
+        orig_order[span0.widget_index]
+    );
+
+    // Hovered-pane scroll routing: scroll Gallery only, then Inspector only.
+    let layout = app.last_layout.as_ref().unwrap().clone();
+    let main_pt = (layout.main_pane.x + 2, layout.main_pane.y + 4);
+    let insp = layout.inspector_pane.unwrap();
+    let insp_pt = (insp.x + 2, insp.y + 4);
+
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        30,
+        &[mouse(MouseEventKind::ScrollDown, main_pt.0, main_pt.1)],
+    );
+    let gallery_scroll_after_main = app.gallery.scroll_row;
+    assert!(gallery_scroll_after_main > 0);
+    assert_eq!(app.inspector.scroll_offset, 0);
+
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        30,
+        &[mouse(MouseEventKind::ScrollDown, insp_pt.0, insp_pt.1)],
+    );
+    assert!(app.inspector.scroll_offset > 0);
+    assert_eq!(app.gallery.scroll_row, gallery_scroll_after_main);
+}
+
+#[test]
+fn vim_hjkl_number_focus_brackets_and_text_input_hotkey_suppression() {
+    let mut app = default_app();
+    let mut terminal = harness::create_test_terminal(160, 45);
+    terminal
+        .draw(|f| render_workbench_frame(f, &mut app))
+        .expect("initial draw");
+
+    // 2 -> Gallery, l -> right, j -> down (3-col grid -> index 4), 4 -> BottomBar, ] -> shift right.
+    let orig0 = app.config.lines[0].widgets[0].widget_type.clone();
+    let orig1 = app.config.lines[0].widgets[1].widget_type.clone();
+
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char('2')),
+            key(KeyCode::Char('l')),
+            key(KeyCode::Char('j')),
+        ],
+    );
+    assert_eq!(app.focused_section, WorkbenchSection::MainPane);
+    assert_eq!(app.gallery.selected_index, 4);
+
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[key(KeyCode::Char('4')), key(KeyCode::Char(']'))],
+    );
+    assert_eq!(app.focused_section, WorkbenchSection::BottomBar);
+    assert_eq!(app.config.lines[0].widgets[0].widget_type, orig1);
+    assert_eq!(app.config.lines[0].widgets[1].widget_type, orig0);
+
+    // '/' search captures h/j/k/l/q/1-4 literally without navigating or quitting.
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char('/')),
+            key(KeyCode::Char('h')),
+            key(KeyCode::Char('j')),
+            key(KeyCode::Char('k')),
+            key(KeyCode::Char('l')),
+            key(KeyCode::Char('q')),
+            key(KeyCode::Char('1')),
+            key(KeyCode::Char('2')),
+            key(KeyCode::Char('3')),
+            key(KeyCode::Char('4')),
+        ],
+    );
+    assert_eq!(app.gallery.search_query, "hjklq1234");
+    assert!(!app.should_quit);
+    assert_eq!(app.focused_section, WorkbenchSection::MainPane);
+
+    // Exit search, switch to WindowTitle tab, capture title.separator -> h/j/k/l/q/1 insert literally.
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Esc), key(KeyCode::Tab)]);
+    app.inspector.inspect_title_settings();
+    let rows = build_inspector_rows(&app);
+    let sep_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::TitleSeparator))
+        .expect("TitleSeparator");
+    app.inspector.selected_row = sep_row;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char('3')),
+            key(KeyCode::Enter),
+            key(KeyCode::Char('h')),
+            key(KeyCode::Char('q')),
+            key(KeyCode::Char('1')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(!app.should_quit);
+    assert_eq!(app.focused_section, WorkbenchSection::Inspector);
+    assert_eq!(app.config.title.separator.as_deref(), Some(" - hq1"));
+}
+
+#[test]
+fn shift_arrow_reordering_and_hover_feedback_preference_suppression() {
+    let mut app = default_app();
+    let _ = run_headless_events(&mut app, 160, 45, &[]);
+
+    let orig0 = app.config.lines[0].widgets[0].widget_type.clone();
+    let orig1 = app.config.lines[0].widgets[1].widget_type.clone();
+
+    // Focus BottomBar and reorder widget 0 right and left with Shift+Right / Shift+Left.
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char('4')),
+            Event::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT)),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[0].widget_type, orig1);
+    assert_eq!(app.config.lines[0].widgets[1].widget_type, orig0);
+    assert_eq!(app.selected_bar_widget, Some((0, 1)));
+
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[Event::Key(KeyEvent::new(
+            KeyCode::Left,
+            KeyModifiers::SHIFT,
+        ))],
+    );
+    assert_eq!(app.config.lines[0].widgets[0].widget_type, orig0);
+    assert_eq!(app.config.lines[0].widgets[1].widget_type, orig1);
+    assert_eq!(app.selected_bar_widget, Some((0, 0)));
+
+    // Disable hover_feedback -> [SWAP] and [PLACE] indicators are suppressed while [ACTIVE] stays.
+    app.set_prefs(WorkbenchPrefs {
+        hover_feedback: false,
+        ..WorkbenchPrefs::default()
+    });
+    let line_rect = app.last_layout.as_ref().unwrap().preview_line_rects[0];
+    let span0 = app.last_rendered_status.lines[0].widget_spans[0].clone();
+    let span2 = app.last_rendered_status.lines[0].widget_spans[2].clone();
+    let col0 = line_rect.x + u16::try_from(span0.start_col).unwrap();
+    let col2 = line_rect.x + u16::try_from(span2.start_col).unwrap();
+    let empty_col = line_rect.right().saturating_sub(2);
+    let row = line_rect.y;
+
+    let hover_swap_suppressed = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            mouse(MouseEventKind::Down(MouseButton::Left), col0, row),
+            mouse(MouseEventKind::Moved, col2, row),
+        ],
+    );
+    let swap_text = harness::buffer_text(&hover_swap_suppressed);
+    assert!(swap_text.contains("[ACTIVE]"));
+    assert!(!swap_text.contains("[SWAP]"));
+    assert!(!swap_text.contains("[PLACE]"));
+
+    let hover_place_suppressed = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(MouseEventKind::Moved, empty_col, row)],
+    );
+    let place_text = harness::buffer_text(&hover_place_suppressed);
+    assert!(place_text.contains("[ACTIVE]"));
+    assert!(!place_text.contains("[PLACE]"));
+    assert!(!place_text.contains("[SWAP]"));
+}
