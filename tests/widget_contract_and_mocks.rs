@@ -1,0 +1,421 @@
+use std::collections::BTreeSet;
+
+use agy_statusline::config::{
+    BasicColor, ColorSpec, Config, GlobalConfig, HideCondition, LineConfig, NumberFormatConfig,
+    NumberFormatMode, TitleConfig, WidgetInstance, widget_ids,
+};
+use agy_statusline::ingest::{DataDemand, RenderContext, RenderTarget, TranscriptStart};
+use agy_statusline::widgets::{
+    EnumVariant, HideSignals, ICON_OPTION, MOCK_NOW_EPOCH_MS, MockScenario, OptionBag,
+    OptionDefault, OptionDescriptor, OptionKind, OutputSpan, RegistryError, RenderEvalOptions,
+    RenderedSegment, Severity, SpanRole, Widget, WidgetCapabilities, WidgetCategory,
+    WidgetDescriptor, WidgetOutput, WidgetRegistry, effective_number_format, effective_raw,
+    format_bytes_iec, format_currency_usd, format_duration_secs, format_f64, format_percent,
+    format_u64, sanitize_hyperlink_url, should_hide,
+};
+use serde_json::json;
+
+struct PrBadgeWidget;
+
+static PR_MODES: &[EnumVariant] = &[
+    EnumVariant {
+        value: "short",
+        label: "Short",
+        description: "Show PR number and check state.",
+    },
+    EnumVariant {
+        value: "full",
+        label: "Full",
+        description: "Show PR number, branch, and check state.",
+    },
+];
+
+static PR_FIELDS: &[EnumVariant] = &[
+    EnumVariant {
+        value: "number",
+        label: "Number",
+        description: "Include PR number.",
+    },
+    EnumVariant {
+        value: "checks",
+        label: "Checks",
+        description: "Include CI check status.",
+    },
+];
+
+static PR_OPTIONS: &[OptionDescriptor] = &[
+    ICON_OPTION,
+    OptionDescriptor {
+        key: "enabled",
+        label: "Enabled",
+        description: "Enable PR badge rendering.",
+        kind: OptionKind::Bool,
+        default: OptionDefault::Bool(true),
+    },
+    OptionDescriptor {
+        key: "mode",
+        label: "Display Mode",
+        description: "Formatting mode for the PR badge.",
+        kind: OptionKind::Enum { variants: PR_MODES },
+        default: OptionDefault::Text("short"),
+    },
+    OptionDescriptor {
+        key: "fields",
+        label: "Fields",
+        description: "Fields included in the badge.",
+        kind: OptionKind::MultiSelect {
+            variants: PR_FIELDS,
+        },
+        default: OptionDefault::TextList(&["number", "checks"]),
+    },
+    OptionDescriptor {
+        key: "max_width",
+        label: "Max Width",
+        description: "Maximum badge width in cells.",
+        kind: OptionKind::Int {
+            min: 4,
+            max: 64,
+            step: 2,
+        },
+        default: OptionDefault::Int(24),
+    },
+    OptionDescriptor {
+        key: "prefix",
+        label: "Prefix",
+        description: "Optional text prefix.",
+        kind: OptionKind::Text {
+            placeholder: "PR ",
+            max_len: Some(12),
+        },
+        default: OptionDefault::Text("PR"),
+    },
+    OptionDescriptor {
+        key: "accent_color",
+        label: "Accent Color",
+        description: "Badge accent color.",
+        kind: OptionKind::Color,
+        default: OptionDefault::Color(ColorSpec::Basic(BasicColor::BrightCyan)),
+    },
+];
+
+static PR_HIDE_CONDITIONS: &[HideCondition] = &[
+    HideCondition::NoVcs,
+    HideCondition::NoData,
+    HideCondition::Idle,
+    HideCondition::MergeTargetHidden,
+];
+
+static PR_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
+    id: "custom_pr_badge",
+    display_name: "Custom PR Badge",
+    description: "v2 extension widget showing pull request status from collector extensions.",
+    category: WidgetCategory::GitVcs,
+    keywords: &["github", "pull-request", "ci", "v2"],
+    options: PR_OPTIONS,
+    supported_hide_conditions: PR_HIDE_CONDITIONS,
+    capabilities: WidgetCapabilities {
+        supports_raw: true,
+        supports_dim_parens: true,
+        supports_number_format: true,
+        supports_hyperlink: true,
+        is_layout_element: false,
+    },
+};
+
+impl Widget for PrBadgeWidget {
+    fn descriptor(&self) -> &'static WidgetDescriptor {
+        &PR_DESCRIPTOR
+    }
+
+    fn demand(&self, instance: &WidgetInstance) -> DataDemand {
+        let bag = OptionBag::from_instance(instance);
+        let mut custom_collectors = BTreeSet::from(["pr_status".to_owned()]);
+        if bag.get_bool("fetch_checks", false) {
+            custom_collectors.insert("pr_checks".to_owned());
+        }
+        DataDemand {
+            git_core: true,
+            git_remote: bag.get_bool("hyperlink", false),
+            custom_collectors,
+            ..DataDemand::default()
+        }
+    }
+
+    fn render(
+        &self,
+        ctx: &RenderContext,
+        instance: &WidgetInstance,
+        globals: &GlobalConfig,
+        eval: RenderEvalOptions,
+    ) -> WidgetOutput {
+        let bag = OptionBag::from_instance(instance);
+        if !bag.get_bool("enabled", true) {
+            return WidgetOutput::Hidden;
+        }
+
+        let ext = ctx.extension("pr_status");
+        let pr_num = ext.and_then(|v| v.get("number")).and_then(|v| v.as_u64());
+        let mut signals = HideSignals::from_context(ctx);
+        signals.no_data = pr_num.is_none();
+        signals.is_zero = pr_num == Some(0);
+        if should_hide(&instance.hide_when, signals, eval) {
+            return WidgetOutput::Hidden;
+        }
+
+        let Some(num) = pr_num else {
+            return WidgetOutput::Hidden;
+        };
+
+        let nf = effective_number_format(instance, globals);
+        let formatted_num = format_u64(num, nf);
+        let raw_mode = effective_raw(instance, globals);
+        let mode = bag.get_enum("mode", &["short", "full"], "short");
+        let accent = bag
+            .get_color("accent_color")
+            .unwrap_or(ColorSpec::Basic(BasicColor::BrightCyan));
+
+        let mut spans = Vec::new();
+        if !raw_mode && let Some(icon) = bag.get_non_empty_str("icon") {
+            spans.push(OutputSpan::icon(icon));
+            spans.push(OutputSpan::normal(" "));
+        }
+        if !raw_mode {
+            let prefix = bag.get_str("prefix", "PR");
+            spans.push(OutputSpan::label(format!("{prefix} ")));
+        }
+
+        let mut value_span = OutputSpan::value(format!("#{formatted_num}")).with_fg(accent);
+        if let Some(url) = ext.and_then(|v| v.get("url")).and_then(|v| v.as_str()) {
+            value_span = value_span.with_http_hyperlink(url);
+        }
+        spans.push(value_span);
+
+        if mode == "full" {
+            spans.push(OutputSpan::paren(" (open)"));
+        }
+
+        WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(Severity::Success))
+    }
+}
+
+#[test]
+fn custom_v2_widget_lifecycle_registry_demand_and_render() {
+    let mut registry = WidgetRegistry::with_builtins();
+    assert!(registry.is_empty());
+
+    registry.register(PrBadgeWidget).unwrap();
+    assert_eq!(registry.len(), 1);
+    assert_eq!(
+        registry.register(PrBadgeWidget),
+        Err(RegistryError::DuplicateWidgetId(
+            "custom_pr_badge".to_owned()
+        ))
+    );
+
+    let desc = registry.descriptor("custom_pr_badge").unwrap();
+    assert_eq!(desc.category, WidgetCategory::GitVcs);
+    assert_eq!(desc.options.len(), 7);
+    assert!(desc.capabilities.supports_hyperlink);
+    assert_eq!(desc.options[1].default.to_json(), json!(true));
+    assert_eq!(
+        desc.options[3].default.to_json(),
+        json!(["number", "checks"])
+    );
+    assert_eq!(desc.options[6].default.to_json(), json!("bright_cyan"));
+
+    assert_eq!(registry.by_category(WidgetCategory::GitVcs).len(), 1);
+    assert!(registry.by_category(WidgetCategory::UsageBudget).is_empty());
+    assert_eq!(registry.search("PULL-REQUEST").len(), 1);
+    assert_eq!(registry.search("extension").len(), 1);
+    assert!(registry.search("does-not-exist").is_empty());
+
+    let mut custom_widget = WidgetInstance::new("custom_pr_badge")
+        .with_hide_when(vec![HideCondition::Idle, HideCondition::MergeTargetHidden]);
+    custom_widget.options.insert("icon".to_owned(), json!("🔀"));
+    custom_widget
+        .options
+        .insert("mode".to_owned(), json!("invalid_mode"));
+    custom_widget
+        .options
+        .insert("max_width".to_owned(), json!(999));
+    custom_widget
+        .options
+        .insert("accent_color".to_owned(), json!("not_a_color"));
+    custom_widget
+        .options
+        .insert("fetch_checks".to_owned(), json!(true));
+
+    let mut git_branch = WidgetInstance::new(widget_ids::GIT_BRANCH);
+    git_branch
+        .options
+        .insert("hyperlink".to_owned(), json!(true));
+
+    let config = Config {
+        lines: vec![LineConfig {
+            widgets: vec![
+                custom_widget.clone(),
+                git_branch,
+                WidgetInstance::new(widget_ids::GIT_CHANGES),
+            ],
+            ..LineConfig::default()
+        }],
+        title: TitleConfig {
+            widgets: vec![WidgetInstance::new(widget_ids::CONVERSATION_TITLE)],
+            ..TitleConfig::default()
+        },
+        ..Config::default()
+    };
+
+    let status_demand = registry.demand_for_config(&config, RenderTarget::StatusLine);
+    assert!(status_demand.git_core);
+    assert!(status_demand.git_diff_stats);
+    assert!(status_demand.git_remote);
+    assert_eq!(
+        status_demand.custom_collectors,
+        BTreeSet::from(["pr_checks".to_owned(), "pr_status".to_owned()])
+    );
+
+    let title_demand = registry.demand_for_config(&config, RenderTarget::Title);
+    assert!(title_demand.is_empty());
+
+    // Idle scenario hides due to HideCondition::Idle.
+    let mut idle_ctx = MockScenario::Idle.build_context();
+    idle_ctx.insert_extension(
+        "pr_status",
+        json!({ "number": 108, "url": "https://github.com/org/repo/pull/108\x1b[0m\x07\n" }),
+    );
+    let idle_out = registry.render_widget(
+        &idle_ctx,
+        &custom_widget,
+        &GlobalConfig::default(),
+        RenderEvalOptions::default(),
+    );
+    assert!(idle_out.is_hidden());
+
+    // Working scenario renders visible spans with sanitized hyperlink and fallback defaults.
+    let mut working_ctx = MockScenario::Working.build_context();
+    working_ctx.insert_extension(
+        "pr_status",
+        json!({ "number": 108, "url": "https://github.com/org/repo/pull/108\x1b\x07\n" }),
+    );
+    let working_out = registry.render_widget(
+        &working_ctx,
+        &custom_widget,
+        &GlobalConfig::default(),
+        RenderEvalOptions::default(),
+    );
+    assert_eq!(working_out.plain_text(), "🔀 PR #108");
+    let seg = working_out.as_segment().unwrap();
+    assert_eq!(seg.severity, Severity::Success);
+    assert_eq!(seg.spans[0].role, SpanRole::Icon);
+    assert_eq!(
+        seg.spans[3].hyperlink.as_deref(),
+        Some("https://github.com/org/repo/pull/108")
+    );
+    assert!(!working_out.plain_text().contains('\x1b'));
+
+    // merge_target_hidden hides the widget via RenderEvalOptions.
+    let merge_hidden = registry.render_widget(
+        &working_ctx,
+        &custom_widget,
+        &GlobalConfig::default(),
+        RenderEvalOptions {
+            merge_target_hidden: true,
+        },
+    );
+    assert!(merge_hidden.is_hidden());
+}
+
+#[test]
+fn option_bag_hide_evaluator_formatters_and_url_sanitizer_behave_safely() {
+    let mut map = std::collections::BTreeMap::new();
+    map.insert("flag".to_owned(), json!("not_a_bool"));
+    map.insert("count".to_owned(), json!(1_000_000));
+    map.insert("color".to_owned(), json!(999));
+    map.insert("choice".to_owned(), json!(42));
+    map.insert("unknown".to_owned(), json!(true));
+    let bag = OptionBag::new(&map);
+
+    assert!(!bag.get_bool("flag", false));
+    assert_eq!(bag.get_int("count", 1, 100, 16), 16);
+    assert_eq!(bag.get_color("color"), None);
+    assert_eq!(bag.get_enum("choice", &["a", "b"], "a"), "a");
+    assert!(bag.contains_key("unknown"));
+
+    let all_conditions = [
+        HideCondition::Zero,
+        HideCondition::NoVcs,
+        HideCondition::NoData,
+        HideCondition::Empty,
+        HideCondition::DefaultValue,
+        HideCondition::Idle,
+        HideCondition::MergeTargetHidden,
+    ];
+    assert!(!should_hide(
+        &all_conditions,
+        HideSignals::default(),
+        RenderEvalOptions::default()
+    ));
+
+    let compact = NumberFormatConfig::default();
+    let precise = NumberFormatConfig {
+        mode: NumberFormatMode::Precise,
+        decimals: Some(2),
+    };
+    let whole = NumberFormatConfig {
+        mode: NumberFormatMode::Whole,
+        decimals: None,
+    };
+
+    assert_eq!(format_u64(12_400, compact), "12.4k");
+    assert_eq!(format_u64(12_400, precise), "12400.00");
+    assert_eq!(format_u64(12_400, whole), "12400");
+    assert_eq!(format_f64(f64::NAN, compact), "--");
+    assert_eq!(format_currency_usd(4.86, compact), "$4.86");
+    assert_eq!(format_currency_usd(4.86, whole), "$5");
+    assert_eq!(format_percent(88.4, compact), "88.4%");
+    assert_eq!(format_percent(88.6, whole), "89%");
+    assert_eq!(format_duration_secs(16_200), "4h30m");
+    assert_eq!(format_bytes_iec(8 * 1_024 * 1_024 * 1_024, compact), "8GiB");
+
+    assert_eq!(sanitize_hyperlink_url("ftp://example.com/file", true), None);
+    assert_eq!(
+        sanitize_hyperlink_url("https://example.com/\x1b]8;;bad\x07path\n", true),
+        Some("https://example.com/]8;;badpath".to_owned())
+    );
+}
+
+#[test]
+fn mock_scenarios_are_complete_distinct_and_deterministic() {
+    assert_eq!(MockScenario::ALL.len(), 5);
+
+    let mut seen_states = BTreeSet::new();
+    for &scenario in MockScenario::ALL {
+        let ctx = scenario.build_context();
+        assert_eq!(ctx, scenario.build_context());
+        assert_eq!(ctx.now_epoch_ms, MOCK_NOW_EPOCH_MS);
+
+        assert!(matches!(
+            ctx.transcript_start,
+            TranscriptStart::Available {
+                created_at_epoch_ms,
+                ..
+            } if created_at_epoch_ms < MOCK_NOW_EPOCH_MS
+        ));
+        assert!(ctx.git.as_ref().and_then(|g| g.core.as_ref()).is_some());
+        assert!(ctx.git.as_ref().and_then(|g| g.worktree.as_ref()).is_some());
+        assert!(ctx.git.as_ref().and_then(|g| g.remote.as_ref()).is_some());
+        assert!(ctx.memory.is_some());
+        assert!(ctx.payload.quota.len() >= 2);
+        assert!(ctx.payload.cost.is_some());
+
+        seen_states.insert(format!(
+            "{:?}:{:?}:{:?}",
+            ctx.payload.agent_state,
+            ctx.payload.tool_confirmation_pending,
+            ctx.payload.exceeds_200k_tokens
+        ));
+    }
+
+    assert_eq!(seen_states.len(), 5);
+}
