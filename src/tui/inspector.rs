@@ -511,15 +511,15 @@ pub fn build_inspector_rows(app: &WorkbenchApp) -> Vec<InspectorRow> {
         InspectorTarget::TitleSettings => {}
     }
 
-    if let Some(desc) = descriptor {
-        if !desc.options.is_empty() {
-            rows.push(InspectorRow::SectionHeader(format!(
-                "{} Options",
-                desc.display_name
-            )));
-            for opt in desc.options {
-                push_option_rows(&mut rows, opt);
-            }
+    if let Some(desc) = descriptor
+        && !desc.options.is_empty()
+    {
+        rows.push(InspectorRow::SectionHeader(format!(
+            "{} Options",
+            desc.display_name
+        )));
+        for opt in desc.options {
+            push_option_rows(&mut rows, opt);
         }
     }
 

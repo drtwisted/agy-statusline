@@ -43,9 +43,28 @@ jobs:
           echo "version=${cargo_version}" >> "${GITHUB_OUTPUT}"
           echo "tag=${expected_tag}" >> "${GITHUB_OUTPUT}"
 
+  quality-gate:
+    name: Quality Gate
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --all-targets
+      - name: Verify packaging (dry-run)
+        run: ./scripts/verify-packaging.sh
+
   build:
     name: Build (${{ matrix.target }})
-    needs: validate
+    needs: [validate, quality-gate]
     strategy:
       fail-fast: false
       matrix:
@@ -78,7 +97,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
@@ -223,7 +242,7 @@ jobs:
           fi
       - uses: actions/checkout@v4
         if: steps.auth.outputs.enabled == 'true'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         if: steps.auth.outputs.enabled == 'true'
       - name: Publish crate
         if: steps.auth.outputs.enabled == 'true'

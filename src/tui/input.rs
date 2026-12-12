@@ -745,15 +745,14 @@ fn reorder_active_selection(app: &mut WorkbenchApp, delta: isize) {
         if let Some((line_idx, widget_idx)) = app.selected_bar_widget {
             reorder_bar_widget_by_delta(app, line_idx, widget_idx, delta);
         }
-    } else if app.active_tab == WorkbenchTab::WindowTitle
+    } else if (app.active_tab == WorkbenchTab::WindowTitle
         || matches!(
             app.inspector.target,
             Some(InspectorTarget::TitleWidget { .. })
-        )
+        ))
+        && let Some(widget_idx) = app.selected_title_widget
     {
-        if let Some(widget_idx) = app.selected_title_widget {
-            reorder_title_widget_by_delta(app, widget_idx, delta);
-        }
+        reorder_title_widget_by_delta(app, widget_idx, delta);
     }
 }
 

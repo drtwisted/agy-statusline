@@ -470,7 +470,7 @@ fn list_bridge_backups(parent: &Path, base_name: &str) -> Result<Vec<BackupEntry
 
 fn prune_old_bridge_backups(parent: &Path, base_name: &str) -> Result<(), HostIoError> {
     let mut backups = list_bridge_backups(parent, base_name)?;
-    backups.sort_by(|a, b| (b.unix_ts, b.seq).cmp(&(a.unix_ts, a.seq)));
+    backups.sort_by_key(|a| std::cmp::Reverse((a.unix_ts, a.seq)));
 
     for stale in backups.into_iter().skip(MAX_HOST_BACKUPS) {
         fs::remove_file(&stale.path).map_err(|err| HostIoError::Io {
