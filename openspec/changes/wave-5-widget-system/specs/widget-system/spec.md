@@ -1,0 +1,105 @@
+# Spec Delta
+
+## Purpose
+
+Defines the pluggable widget contract, declarative TUI option metadata schema, structured span and hyperlink output model, `E7` conditional hiding rules, canonical mock state scenarios, and the complete 33-widget v1 catalog for `agy-statusline`.
+
+## ADDED Requirements
+
+### Requirement: Unified widget contract and extensible registry
+The widget system SHALL expose a pluggable widget interface and registry supporting deterministic lookup, category listing, keyword search, demand declaration, and registration of both built-in v1 widgets and custom v2 extension widgets.
+
+#### Scenario: Looking up and searching registered built-in widgets
+- **WHEN** a caller queries the default registry by canonical widget ID, category, or search keyword
+- **THEN** the registry returns the matching widget metadata deterministically, and unknown widget IDs return `None` without panicking
+
+#### Scenario: Registering a v2 extension widget
+- **WHEN** a caller registers a custom widget implementation (such as a future `custom_command` or `git_pr` widget) with a non-conflicting ID
+- **THEN** the registry stores the widget, exposes its metadata and demand, and dispatches rendering identically to built-in widgets
+
+### Requirement: Declarative option metadata and tolerant option parsing
+Each registered widget SHALL publish static metadata declaring its typed option descriptors (`Bool`, `Enum`, `MultiSelect`, `Int`, `Text`, `Glyph`, `Color`), supported conditional hide rules, and rendering capability flags, and SHALL fall back safely to defaults when configured option values are missing, unrecognized, or mistyped.
+
+#### Scenario: Inspecting widget metadata for generic TUI controls
+- **WHEN** the Wave 8 Property Inspector reads a widget's metadata descriptor
+- **THEN** it receives typed option definitions with labels, defaults, bounds or enum variants, supported `HideCondition` items, and capability flags without requiring widget-specific UI logic
+
+#### Scenario: Handling malformed or unknown widget options gracefully
+- **WHEN** a `WidgetInstance` supplies an out-of-range integer, invalid enum string, wrong JSON type, or unrecognized option key
+- **THEN** the widget ignores unknown keys, falls back to safe default values for invalid entries, and renders without panicking
+
+### Requirement: Structured span output with clean plain-text hyperlink degradation
+Widgets SHALL return structured output consisting of ordered text spans carrying semantic roles, optional style hints, and optional sanitized hyperlink URLs rather than embedding raw ANSI or OSC 8 escape sequences.
+
+#### Scenario: Rendering hyperlink-capable widgets for statusLine and title modes
+- **WHEN** `git_remote`, `link`, or hyperlink-enabled `git_status` renders against a valid URL
+- **THEN** the widget attaches the sanitized URL as span metadata with zero raw escape characters in span text, allowing `statusLine` rendering to emit OSC 8 links and `--title` rendering to output clean visible text
+
+#### Scenario: Sanitizing unsafe or control-character URLs
+- **WHEN** a configured link or remote URL contains control characters or an unsupported control sequence
+- **THEN** control characters are stripped or the hyperlink is omitted while preserving safe visible label text
+
+### Requirement: Conditional hiding evaluation (E7)
+The widget system SHALL evaluate all seven conditional hide rules (`zero`, `no_vcs`, `no_data`, `empty`, `default_value`, `idle`, `merge_target_hidden`) consistently across widgets using widget-reported semantic state and render context metadata.
+
+#### Scenario: Suppressing widgets when configured hide conditions match
+- **WHEN** a widget instance specifies `hide_when: ["no_vcs"]` outside a Git repository, `hide_when: ["zero"]` on a zero-valued cost or count, or `hide_when: ["idle"]` while `agent_state` is `"IDLE"`
+- **THEN** the widget evaluates to hidden and emits no visible spans
+
+#### Scenario: Evaluating merge target hiding
+- **WHEN** a widget specifies `hide_when: ["merge_target_hidden"]` and its merge neighbor was hidden
+- **THEN** the widget evaluator suppresses the widget cleanly without leaving orphaned separators or empty spans
+
+### Requirement: Canonical mock state scenarios for live TUI previews
+The widget system SHALL provide five deterministic built-in mock state scenarios (`idle`, `working`, `tool_confirm`, `high_context`, `error`) supplying complete `RenderContext` snapshots (stdin payload, transcript start, Git metadata, and memory metrics) so every widget renders realistic previews without external I/O.
+
+#### Scenario: Switching mock scenarios updates widget previews deterministically
+- **WHEN** a caller renders widgets across `idle`, `working`, `tool_confirm`, `high_context`, and `error` mock scenarios
+- **THEN** each scenario produces distinct, realistic outputs reflecting its state (including pending tool confirmation, elevated context usage, active subagents, multi-bucket quota, and error state) with zero filesystem or subprocess access
+
+### Requirement: Additive 33-widget canonical v1 catalog
+The widget system SHALL implement and register all 33 canonical v1 widgets—preserving all 22 existing `widget_ids::ALL` entries and adding 11 standalone high-frequency widgets (`subagents`, `tasks`, `cycle_mode`, `sandbox`, `vim_mode`, `conversation_title`, `account`, `cli_version`, `git_branch`, `git_changes`, `custom_symbol`)—grouped across architectural domains.
+
+#### Scenario: Default registry covers all canonical widget IDs and built-in presets
+- **WHEN** the default widget registry is initialized and evaluated against every canonical ID in `widget_ids::ALL` and every widget referenced by the six built-in presets
+- **THEN** every widget resolves to a registered implementation and renders safely across all five mock scenarios and an empty `RenderContext`
+
+### Requirement: Agent runtime, modes, session, and environment widgets
+The widget system SHALL provide built-in widgets for agent execution (`agent_state`, `tool_confirmation`, `activity`, `subagents`, `tasks`), control modes (`modes`, `cycle_mode`, `sandbox`, `vim_mode`), session and identity (`conversation_title`, `account`, `cli_version`, `session_info`, `session_clock`), and workspace/host environment (`cwd`, `terminal_width`, `memory`).
+
+#### Scenario: Formatting working directory and session clock across options
+- **WHEN** `cwd` is rendered with `tilde`, `fish`, `basename`, `segments`, or `project_relative` style options and `session_clock` is rendered against an available `TranscriptStart`
+- **THEN** `cwd` formats the active path accurately without panicking on non-UTF-8-edge or root paths and `session_clock` formats elapsed session duration deterministically from `now_epoch_ms`
+
+#### Scenario: Standalone mode and session widgets degrade cleanly when inactive
+- **WHEN** `vim_mode` renders with Vim disabled or `conversation_title` renders when `conversation_title` is omitted
+- **THEN** each widget reports its empty/default/no-data hide flags accurately and produces clean output or suppresses itself according to `hide_when`
+
+### Requirement: Model telemetry, context occupancy, and budget widgets
+The widget system SHALL provide built-in widgets for `model`, `context_window`, `context_bar`, `tokens`, `quota`, and `cost`, sharing unified `E6` number formatting (`precise`, `compact`, `whole` with configurable decimals) and dynamic quota bucket resolution (`active_model`, `lowest_remaining`, `specific`, `all`).
+
+#### Scenario: Resolving dynamic quota buckets across selection modes
+- **WHEN** `quota` renders a multi-bucket payload containing arbitrary model keys under `active_model`, `lowest_remaining`, `specific`, and `all` modes
+- **THEN** `active_model` selects `payload.model.id` (falling back to lowest remaining non-disabled bucket), `lowest_remaining` selects the minimum remaining fraction deterministically, `specific` matches the configured bucket key, and `all` renders a bounded deterministic summary with optional reset timers
+
+#### Scenario: Rendering context progress bar and numeric formatting consistently
+- **WHEN** `context_bar`, `context_window`, `tokens`, and `cost` render with configured `NumberFormatConfig` and bar width/style options
+- **THEN** numeric values respect `precise`/`compact`/`whole` precision and `context_bar` renders an accurate proportional bar with threshold severity hints
+
+### Requirement: Git VCS and layout composition widgets
+The widget system SHALL provide Git widgets (`git_status`, `git_branch`, `git_changes`, `git_worktree`, `git_remote`) integrated with lazy `DataDemand` (including `git_remote` demand when `git_status` enables hyperlinks) alongside layout and composition widgets (`custom_text`, `custom_symbol`, `separator`, `flex_spacer`, `link`).
+
+#### Scenario: Lazy demand and non-Git hiding across Git widgets
+- **WHEN** `git_branch`, `git_changes`, `git_status`, `git_worktree`, or `git_remote` is configured with `NoVcs` hiding and `RenderContext.git` is `None`
+- **THEN** each Git widget reports `no_vcs` and hides cleanly, while demand computation accurately requests only the required `git_core`, `git_diff_stats`, `git_worktree`, and `git_remote` collectors
+
+#### Scenario: Rendering layout primitives and clickable links
+- **WHEN** `custom_text`, `custom_symbol`, `separator`, `flex_spacer`, and `link` are evaluated
+- **THEN** `flex_spacer` marks itself as an expanding layout element for Wave 6, `separator` and `custom_text`/`custom_symbol` emit their configured glyphs/text, and `link` attaches its sanitized target URL to its visible label span
+
+### Requirement: Wave 5 architectural four-phase decomposition
+The Wave 5 investigation SHALL decompose its implementation into four atomic OpenSpec phase changes named `wave-5-phase-<number>-<phase-title>` grouped by architectural domain: core contract/registry/mocks, agent/session/environment widgets, model/context/budget widgets, and Git/layout composition widgets.
+
+#### Scenario: Reviewing scaffolded Wave 5 phase handoffs
+- **WHEN** a developer inspects active OpenSpec changes after Wave 5 investigation completes
+- **THEN** `wave-5-phase-1-widget-contract-registry-and-mocks`, `wave-5-phase-2-agent-session-and-env-widgets`, `wave-5-phase-3-model-context-and-budget-widgets`, and `wave-5-phase-4-git-and-layout-composition-widgets` exist as proposal-only handoff changes linked to `wave-5-widget-system`
