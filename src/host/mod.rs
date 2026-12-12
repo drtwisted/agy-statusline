@@ -1,6 +1,7 @@
 //! Atomic Antigravity CLI `settings.json` integration bridge for `statusLine` and `title` (Wave 4).
 
 pub mod command;
+pub mod doctor;
 pub mod hooks;
 pub mod io;
 pub mod paths;
@@ -10,6 +11,7 @@ pub use command::{
     CommandEnv, CommandFormatError, CommandFormatOptions, CommandStrategy, format_hook_command,
     is_agy_statusline_command, parse_leading_executable_token,
 };
+pub use doctor::{DiagnosticSeverity, HostDiagnostic, HostReport, diagnose_host, diagnostic_codes};
 pub use hooks::{
     HookError, HookInspection, HookKind, HookMutationOutcome, HookState, HostHooksInspection,
     InstallHookRequest, InstalledHook, StatusLineOptions, StatusLinePatch, TitleOptions,
