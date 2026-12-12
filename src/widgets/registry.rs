@@ -53,13 +53,12 @@ impl WidgetRegistry {
         Self::default()
     }
 
-    /// Creates a [`WidgetRegistry`] pre-populated with all built-in widgets.
-    ///
-    /// Built-in catalog widgets are added in Wave 5 Phases 2–4; in Phase 1 this returns an
-    /// empty registry ready for built-in or custom v2 registrations.
+    /// Creates a [`WidgetRegistry`] pre-populated with all built-in catalog widgets.
     #[must_use]
     pub fn with_builtins() -> Self {
-        Self::new()
+        let mut registry = Self::new();
+        crate::widgets::catalog::register_builtins(&mut registry);
+        registry
     }
 
     /// Registers a widget instance, rejecting empty or duplicate widget IDs.
@@ -276,7 +275,7 @@ mod tests {
 
     #[test]
     fn registry_rejects_duplicates_and_supports_lookup_category_search_and_demand() {
-        let mut registry = WidgetRegistry::with_builtins();
+        let mut registry = WidgetRegistry::new();
         assert!(registry.is_empty());
 
         registry.register(StubCustomWidget).unwrap();

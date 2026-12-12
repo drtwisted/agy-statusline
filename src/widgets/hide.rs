@@ -132,6 +132,7 @@ mod tests {
                 HideSignals::default(),
                 RenderEvalOptions {
                     merge_target_hidden: true,
+                    ..RenderEvalOptions::default()
                 },
             ),
         ];
@@ -172,6 +173,7 @@ mod tests {
             },
             RenderEvalOptions {
                 merge_target_hidden: true,
+                ..RenderEvalOptions::default()
             }
         ));
     }

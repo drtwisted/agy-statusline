@@ -1,5 +1,6 @@
 //! Widget contract, option schemas, conditional hide rules, formatting, registry, and mocks (Wave 5).
 
+pub mod catalog;
 pub mod contract;
 pub mod format;
 pub mod hide;

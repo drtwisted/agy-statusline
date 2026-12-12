@@ -337,11 +337,13 @@ impl WidgetOutput {
     }
 }
 
-/// Contextual flags passed by the Wave 6 layout engine during widget evaluation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Contextual flags and overrides passed during widget evaluation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RenderEvalOptions {
     /// `true` when this widget's merge target neighbor evaluated to [`WidgetOutput::Hidden`].
     pub merge_target_hidden: bool,
+    /// Optional home directory override used by `cwd` for deterministic `~` abbreviation.
+    pub home_dir: Option<String>,
 }
 
 impl RenderEvalOptions {
@@ -349,6 +351,13 @@ impl RenderEvalOptions {
     #[must_use]
     pub const fn with_merge_target_hidden(mut self, hidden: bool) -> Self {
         self.merge_target_hidden = hidden;
+        self
+    }
+
+    /// Sets an explicit home directory override for deterministic `cwd` abbreviation.
+    #[must_use]
+    pub fn with_home_dir(mut self, home_dir: impl Into<String>) -> Self {
+        self.home_dir = Some(home_dir.into());
         self
     }
 }
