@@ -1,0 +1,525 @@
+mod harness;
+
+use std::path::PathBuf;
+
+use agy_statusline::config::{
+    ColorLevel, Config, LineConfig, PresetApplyOptions, PresetApplyScope, TitleConfig,
+    WidgetInstance, apply_preset, builtin_presets, widget_ids,
+};
+use agy_statusline::ingest::{RenderContext, decode_stdin_payload};
+use agy_statusline::render::{
+    OSC8_CLOSE, RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, display_width,
+    display_width_plain, strip_ansi,
+};
+use agy_statusline::widgets::{MOCK_NOW_EPOCH_MS, MockScenario};
+use serde_json::json;
+
+fn deterministic_options() -> RenderOptions {
+    RenderOptions::default()
+        .with_color_level(ColorLevel::Truecolor)
+        .with_home_dir("/Users/dev")
+}
+
+fn snapshot_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/snapshots/render_engine")
+        .join(name)
+}
+
+fn escape_visible_ansi(input: &str) -> String {
+    input.replace('\x1b', "<ESC>")
+}
+
+fn format_render_snapshot(status: &RenderedStatusLine, title: &RenderedTitle) -> String {
+    format!(
+        "[plain]\n{}\n\n[ansi]\n{}\n\n[title]\n{}\n",
+        status.to_plain_string(),
+        escape_visible_ansi(&status.to_ansi_string()),
+        title.text
+    )
+}
+
+fn assert_status_invariants(
+    label: &str,
+    config: &Config,
+    rendered: &RenderedStatusLine,
+    expected_max_width: Option<usize>,
+) {
+    assert_eq!(
+        rendered.lines.len(),
+        config.lines.len(),
+        "{label}: rendered line count must match config.lines"
+    );
+
+    if let Some(max_w) = expected_max_width {
+        harness::assert_lines_fit_width(&rendered.to_ansi_string(), max_w)
+            .unwrap_or_else(|err| panic!("{label}: harness width check failed: {err}"));
+    }
+
+    for (line_idx, line) in rendered.lines.iter().enumerate() {
+        assert_eq!(line.line_index, line_idx, "{label}: line_index mismatch");
+        assert_eq!(
+            strip_ansi(&line.ansi),
+            line.plain,
+            "{label}: strip_ansi(&ansi) must equal plain on line {line_idx}"
+        );
+        assert_eq!(
+            display_width(&line.ansi),
+            line.display_width,
+            "{label}: display_width(&ansi) mismatch on line {line_idx}"
+        );
+        assert_eq!(
+            display_width_plain(&line.plain),
+            line.display_width,
+            "{label}: display_width_plain(&plain) mismatch on line {line_idx}"
+        );
+
+        if let Some(max_w) = expected_max_width {
+            assert!(
+                line.display_width <= max_w,
+                "{label}: line {line_idx} exceeded max width ({} > {max_w}): {:?}",
+                line.display_width,
+                line.plain
+            );
+        }
+
+        // Verify monotonic contiguous StyledRuns tiling [0, line.display_width).
+        let mut cursor = 0usize;
+        for (run_idx, run) in line.styled_runs.iter().enumerate() {
+            assert!(
+                !run.text.is_empty(),
+                "{label}: empty styled_run at ({line_idx}, {run_idx})"
+            );
+            assert_eq!(
+                run.start_col, cursor,
+                "{label}: non-contiguous styled_run at ({line_idx}, {run_idx})"
+            );
+            assert_eq!(
+                run.width(),
+                display_width_plain(&run.text),
+                "{label}: styled_run width mismatch at ({line_idx}, {run_idx})"
+            );
+            cursor = run.end_col;
+        }
+        assert_eq!(
+            cursor, line.display_width,
+            "{label}: styled_runs did not tile [0, display_width) on line {line_idx}"
+        );
+
+        // Verify WidgetHitSpan validity and ordering.
+        let mut prev_span_end = 0usize;
+        for span in &line.widget_spans {
+            assert_eq!(span.line_index, line_idx);
+            let inst = config
+                .lines
+                .get(line_idx)
+                .and_then(|cfg_line| cfg_line.widgets.get(span.widget_index))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{label}: hit span references missing widget ({line_idx}, {})",
+                        span.widget_index
+                    )
+                });
+            assert_eq!(
+                span.widget_type, inst.widget_type,
+                "{label}: widget_type mismatch"
+            );
+            assert_eq!(span.widget_id, inst.id, "{label}: widget_id mismatch");
+            assert!(
+                span.start_col < span.end_col && span.end_col <= line.display_width,
+                "{label}: invalid hit span bounds {:?} on line {line_idx} (width {})",
+                span,
+                line.display_width
+            );
+            assert!(
+                span.start_col >= prev_span_end,
+                "{label}: overlapping or out-of-order hit spans on line {line_idx}"
+            );
+            prev_span_end = span.end_col;
+        }
+
+        // Verify column-by-column hit_test across [0, line.display_width) and out-of-bounds.
+        for col in 0..line.display_width {
+            let expected = line
+                .widget_spans
+                .iter()
+                .find(|span| col >= span.start_col && col < span.end_col);
+            let actual = rendered.hit_test(line_idx, col);
+            assert_eq!(
+                actual, expected,
+                "{label}: hit_test({line_idx}, {col}) mismatch"
+            );
+
+            let covering_run = line
+                .styled_runs
+                .iter()
+                .find(|run| col >= run.start_col && col < run.end_col);
+            if let Some(run) = covering_run {
+                assert_eq!(
+                    run.widget_index,
+                    expected.map(|s| s.widget_index),
+                    "{label}: run widget_index disagrees with hit_test at ({line_idx}, {col})"
+                );
+            }
+        }
+
+        assert!(
+            rendered.hit_test(line_idx, line.display_width).is_none(),
+            "{label}: hit_test at display_width must be None"
+        );
+        assert!(
+            rendered
+                .hit_test(line_idx, line.display_width + 5)
+                .is_none(),
+            "{label}: hit_test past display_width must be None"
+        );
+    }
+
+    assert!(
+        rendered.hit_test(rendered.lines.len(), 0).is_none(),
+        "{label}: hit_test on out-of-bounds line_index must be None"
+    );
+}
+
+fn assert_title_invariants(label: &str, config: &Config, title: &RenderedTitle) {
+    harness::assert_plain_text_title(&title.text)
+        .unwrap_or_else(|err| panic!("{label}: title purity failed: {err}"));
+    assert_eq!(
+        title.display_width,
+        display_width_plain(&title.text),
+        "{label}: title display_width mismatch"
+    );
+    if let Some(max_len) = config.title.max_length {
+        assert!(
+            title.display_width <= max_len,
+            "{label}: title exceeded max_length ({} > {max_len}): {:?}",
+            title.display_width,
+            title.text
+        );
+    }
+}
+
+#[test]
+fn matrix_all_presets_across_all_mock_scenarios_and_widths() {
+    let engine = RenderEngine::with_builtins();
+    let presets = builtin_presets();
+    assert_eq!(presets.len(), 6);
+
+    let widths = [Some(40usize), Some(80), Some(160), None];
+    let base = Config::default();
+
+    for preset in &presets {
+        let config = apply_preset(
+            &base,
+            preset,
+            PresetApplyOptions {
+                scope: PresetApplyScope::LayoutAndVisual,
+                include_title: true,
+            },
+        )
+        .config;
+
+        for &scenario in MockScenario::ALL {
+            for width in widths {
+                let mut ctx = scenario.build_context();
+                let mut opts = deterministic_options();
+                match width {
+                    Some(w) => {
+                        opts = opts.with_terminal_width(w);
+                    }
+                    None => {
+                        // Clear payload terminal_width so unbounded mode is genuinely exercised.
+                        ctx.payload.terminal_width = None;
+                    }
+                }
+
+                let label = format!(
+                    "preset={} scenario={} width={width:?}",
+                    preset.id,
+                    scenario.id()
+                );
+                let rendered = engine.render_status_line(&config, &ctx, &opts);
+                assert_status_invariants(&label, &config, &rendered, width);
+
+                let title = engine.render_title(&config, &ctx, &opts);
+                assert_title_invariants(&label, &config, &title);
+            }
+        }
+    }
+}
+
+#[test]
+fn matrix_all_presets_across_all_payload_fixtures() {
+    let engine = RenderEngine::with_builtins();
+    let presets = builtin_presets();
+    let fixtures = harness::all_payload_fixture_names();
+    assert_eq!(fixtures.len(), 11);
+
+    let base = Config::default();
+
+    for preset in &presets {
+        let config = apply_preset(
+            &base,
+            preset,
+            PresetApplyOptions {
+                scope: PresetApplyScope::LayoutAndVisual,
+                include_title: true,
+            },
+        )
+        .config;
+
+        for &fixture_name in fixtures {
+            let bytes = harness::read_payload_fixture(fixture_name);
+            let ctx =
+                RenderContext::from_decode_result(decode_stdin_payload(&bytes), MOCK_NOW_EPOCH_MS);
+
+            // Native fixture width (bounded if payload specifies terminal_width, else unbounded)
+            let native_opts = deterministic_options();
+            let native_width = native_opts.resolve_terminal_width(&ctx);
+            let native_label = format!(
+                "preset={} fixture={fixture_name} native={native_width:?}",
+                preset.id
+            );
+            let native_status = engine.render_status_line(&config, &ctx, &native_opts);
+            assert_status_invariants(&native_label, &config, &native_status, native_width);
+            let native_title = engine.render_title(&config, &ctx, &native_opts);
+            assert_title_invariants(&native_label, &config, &native_title);
+
+            // Explicit narrow, standard, and wide overrides
+            for w in [40usize, 80, 160] {
+                let opts = deterministic_options().with_terminal_width(w);
+                let label = format!("preset={} fixture={fixture_name} width={w}", preset.id);
+                let status = engine.render_status_line(&config, &ctx, &opts);
+                assert_status_invariants(&label, &config, &status, Some(w));
+            }
+        }
+    }
+}
+
+#[test]
+fn osc8_hyperlinks_emit_in_status_line_with_zero_width_and_degrade_cleanly_in_title() {
+    let engine = RenderEngine::with_builtins();
+    let ctx = MockScenario::Working.build_context();
+
+    let mut link_inst = WidgetInstance::new(widget_ids::LINK);
+    link_inst.id = Some("repo_link".to_owned());
+    link_inst.options.insert(
+        "url".to_owned(),
+        json!("https://github.com/drtwisted/agy-statusline"),
+    );
+    link_inst
+        .options
+        .insert("label".to_owned(), json!("Repository"));
+
+    let mut remote_inst = WidgetInstance::new(widget_ids::GIT_REMOTE);
+    remote_inst.id = Some("remote".to_owned());
+
+    let mut title_link = WidgetInstance::new(widget_ids::LINK);
+    title_link.options.insert(
+        "url".to_owned(),
+        json!("https://github.com/drtwisted/agy-statusline"),
+    );
+    title_link
+        .options
+        .insert("label".to_owned(), json!("Repository"));
+
+    let config = Config {
+        lines: vec![LineConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                link_inst,
+                remote_inst,
+            ],
+            ..LineConfig::default()
+        }],
+        title: TitleConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                title_link,
+                WidgetInstance::new(widget_ids::GIT_REMOTE),
+            ],
+            separator: Some(" - ".to_owned()),
+            max_length: Some(80),
+            ..TitleConfig::default()
+        },
+        ..Config::default()
+    };
+
+    let opts = deterministic_options().with_terminal_width(120);
+    let status = engine.render_status_line(&config, &ctx, &opts);
+    assert_status_invariants("osc8_status", &config, &status, Some(120));
+
+    let line = &status.lines[0];
+    assert!(
+        line.ansi
+            .contains("\x1b]8;;https://github.com/drtwisted/agy-statusline\x1b\\"),
+        "expected OSC 8 open sequence in ANSI output: {:?}",
+        line.ansi
+    );
+    assert!(
+        line.ansi.contains(OSC8_CLOSE),
+        "expected OSC 8 close sequence in ANSI output: {:?}",
+        line.ansi
+    );
+    assert!(!line.plain.contains("https://"));
+    assert!(!line.plain.contains('\x1b'));
+    assert!(line.plain.contains("Repository"));
+
+    let link_span = line
+        .widget_spans
+        .iter()
+        .find(|s| s.widget_id.as_deref() == Some("repo_link"))
+        .expect("repo_link hit span must exist");
+    for col in link_span.start_col..link_span.end_col {
+        assert_eq!(
+            status.hit_test(0, col).and_then(|s| s.widget_id.as_deref()),
+            Some("repo_link")
+        );
+    }
+
+    let title = engine.render_title(&config, &ctx, &opts);
+    assert_title_invariants("osc8_title", &config, &title);
+    assert!(title.text.contains("Repository"));
+    assert!(!title.text.contains("https://"));
+    assert!(!title.text.contains('\x1b'));
+}
+
+#[test]
+fn golden_snapshots_for_all_builtin_presets_on_working_scenario() {
+    let engine = RenderEngine::with_builtins();
+    let ctx = MockScenario::Working.build_context();
+    let opts = deterministic_options().with_terminal_width(100);
+    let base = Config::default();
+
+    for preset in builtin_presets() {
+        let config = apply_preset(
+            &base,
+            &preset,
+            PresetApplyOptions {
+                scope: PresetApplyScope::LayoutAndVisual,
+                include_title: true,
+            },
+        )
+        .config;
+
+        let status = engine.render_status_line(&config, &ctx, &opts);
+        let title = engine.render_title(&config, &ctx, &opts);
+        assert_status_invariants(&format!("snap_{}", preset.id), &config, &status, Some(100));
+        assert_title_invariants(&format!("snap_title_{}", preset.id), &config, &title);
+
+        let snap = format_render_snapshot(&status, &title);
+        harness::assert_golden(
+            snapshot_path(&format!("preset_{}_working_100.snap", preset.id)),
+            &snap,
+        );
+    }
+}
+
+#[test]
+fn golden_snapshots_for_narrow_40_wide_160_and_osc8_hyperlink() {
+    let engine = RenderEngine::with_builtins();
+    let presets = builtin_presets();
+    let base = Config::default();
+
+    let default_cfg = apply_preset(
+        &base,
+        presets
+            .iter()
+            .find(|p| p.id == "default")
+            .expect("default preset"),
+        PresetApplyOptions {
+            scope: PresetApplyScope::LayoutAndVisual,
+            include_title: true,
+        },
+    )
+    .config;
+    let compact_cfg = apply_preset(
+        &base,
+        presets
+            .iter()
+            .find(|p| p.id == "compact")
+            .expect("compact preset"),
+        PresetApplyOptions {
+            scope: PresetApplyScope::LayoutAndVisual,
+            include_title: true,
+        },
+    )
+    .config;
+
+    for (fixture_name, stem, expected_w) in [
+        ("narrow_terminal_40.json", "narrow_40", 40usize),
+        ("wide_terminal_160.json", "wide_160", 160usize),
+    ] {
+        let bytes = harness::read_payload_fixture(fixture_name);
+        let ctx =
+            RenderContext::from_decode_result(decode_stdin_payload(&bytes), MOCK_NOW_EPOCH_MS);
+        let opts = deterministic_options();
+        assert_eq!(opts.resolve_terminal_width(&ctx), Some(expected_w));
+
+        for (preset_id, cfg) in [("default", &default_cfg), ("compact", &compact_cfg)] {
+            let status = engine.render_status_line(cfg, &ctx, &opts);
+            let title = engine.render_title(cfg, &ctx, &opts);
+            assert_status_invariants(
+                &format!("{stem}_{preset_id}"),
+                cfg,
+                &status,
+                Some(expected_w),
+            );
+            assert_title_invariants(&format!("{stem}_{preset_id}_title"), cfg, &title);
+
+            let snap = format_render_snapshot(&status, &title);
+            harness::assert_golden(
+                snapshot_path(&format!("fixture_{stem}_{preset_id}.snap")),
+                &snap,
+            );
+        }
+    }
+
+    // OSC 8 hyperlink snapshot
+    let ctx = MockScenario::Working.build_context();
+    let mut link_inst = WidgetInstance::new(widget_ids::LINK);
+    link_inst.options.insert(
+        "url".to_owned(),
+        json!("https://github.com/drtwisted/agy-statusline"),
+    );
+    link_inst.options.insert("label".to_owned(), json!("Repo"));
+
+    let mut title_link = WidgetInstance::new(widget_ids::LINK);
+    title_link.options.insert(
+        "url".to_owned(),
+        json!("https://github.com/drtwisted/agy-statusline"),
+    );
+    title_link.options.insert("label".to_owned(), json!("Repo"));
+
+    let osc_cfg = Config {
+        lines: vec![LineConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                link_inst,
+                WidgetInstance::new(widget_ids::GIT_REMOTE),
+            ],
+            ..LineConfig::default()
+        }],
+        title: TitleConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                title_link,
+                WidgetInstance::new(widget_ids::GIT_REMOTE),
+            ],
+            separator: Some(" - ".to_owned()),
+            max_length: Some(80),
+            ..TitleConfig::default()
+        },
+        ..Config::default()
+    };
+    let opts = deterministic_options().with_terminal_width(100);
+    let status = engine.render_status_line(&osc_cfg, &ctx, &opts);
+    let title = engine.render_title(&osc_cfg, &ctx, &opts);
+    assert_status_invariants("osc8_snap", &osc_cfg, &status, Some(100));
+    assert_title_invariants("osc8_snap_title", &osc_cfg, &title);
+
+    harness::assert_golden(
+        snapshot_path("osc8_hyperlink_working.snap"),
+        &format_render_snapshot(&status, &title),
+    );
+}

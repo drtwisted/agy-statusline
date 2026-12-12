@@ -1,0 +1,8 @@
+[plain]
+ > WORKING  |  Repo  |  shyguy/agy-statusline (fork: drtwisted/agy-statusline) 
+
+[ansi]
+ > WORKING  |  <ESC>]8;;https://github.com/drtwisted/agy-statusline<ESC>\Repo<ESC>]8;;<ESC>\  |  <ESC>]8;;https://github.com/shyguy/agy-statusline<ESC>\shyguy/agy-statusline<ESC>]8;;<ESC>\ (<ESC>[2mfork: drtwisted/agy-statusline<ESC>[0m) 
+
+[title]
+> WORKING - Repo - shyguy/agy-statusline (fork: drtwisted/agy-statusline)
