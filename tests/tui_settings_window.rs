@@ -1,0 +1,615 @@
+mod harness;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use agy_statusline::config::{
+    BasicColor, ColorLevel, ColorSpec, Config, ConfigStatus, LOCAL_METADATA_KEY, NumberFormatMode,
+    SaveOptions, export_portable, load_config, save_config,
+};
+use agy_statusline::render::RenderOptions;
+use agy_statusline::tui::settings::{SettingsRow, build_settings_rows};
+use agy_statusline::tui::{
+    GlobalColorSlot, LayoutMode, TextCapture, WorkbenchApp, WorkbenchPrefs, run_headless_events,
+};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use serde_json::{Value, json};
+
+static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    let id = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "agy-statusline-tui-settings-{label}-{}-{id}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn default_app() -> WorkbenchApp {
+    WorkbenchApp::new(
+        Config::default(),
+        None,
+        ConfigStatus::DefaultNewFile,
+        RenderOptions::default(),
+    )
+}
+
+fn key(code: KeyCode) -> Event {
+    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ctrl_key(ch: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
+    Event::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+fn row_index(target: &SettingsRow) -> usize {
+    build_settings_rows()
+        .iter()
+        .position(|r| r == target)
+        .expect("settings row present")
+}
+
+fn navigate_to_row_events(from_row: usize, target_row: usize) -> Vec<Event> {
+    let rows = build_settings_rows();
+    let mut cur = from_row;
+    let mut events = Vec::new();
+    let forward = target_row >= from_row;
+    while cur != target_row {
+        if forward {
+            events.push(key(KeyCode::Char('j')));
+            cur += 1;
+            while cur < rows.len() && !rows[cur].is_interactive() {
+                cur += 1;
+            }
+        } else {
+            events.push(key(KeyCode::Char('k')));
+            cur = cur.saturating_sub(1);
+            while cur > 0 && !rows[cur].is_interactive() {
+                cur -= 1;
+            }
+        }
+    }
+    events
+}
+
+#[test]
+fn settings_entry_dismissal_footer_hint_and_close_buttons() {
+    let mut app = default_app();
+    let initial_buf = run_headless_events(&mut app, 120, 35, &[]);
+    let initial_text = harness::buffer_text(&initial_buf);
+    assert!(initial_text.contains("[Settings]"));
+    assert!(initial_text.contains(", Settings"));
+    assert!(!app.settings.open);
+
+    // 1. Open via ',' hotkey and verify Bottom Status Line preview stays visible below Settings.
+    let open_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
+    assert!(app.settings.open);
+    assert!(!app.should_quit);
+    let open_text = harness::buffer_text(&open_buf);
+    assert!(open_text.contains("Settings"));
+    assert!(open_text.contains("[Close]"));
+    assert!(open_text.contains("[4] Live Preview"));
+    let layout = app.last_layout.as_ref().expect("layout");
+    assert!(app.settings.window_rect.bottom() <= layout.bottom_bar.y);
+
+    // 2. Close via ',' toggle without quitting.
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
+    assert!(!app.settings.open);
+    assert!(!app.should_quit);
+
+    // 3. Re-open by clicking [Settings] in top_strip_row1, then close by clicking header [Close].
+    let settings_btn = app.last_layout.as_ref().unwrap().settings_button_rect;
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            settings_btn.x,
+            settings_btn.y,
+        )],
+    );
+    assert!(app.settings.open);
+
+    let close_btn = app.settings.close_button_rect;
+    assert!(close_btn.width > 0);
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            close_btn.x,
+            close_btn.y,
+        )],
+    );
+    assert!(!app.settings.open);
+    assert!(!app.should_quit);
+
+    // 4. Open via [Settings] click, dismiss via Esc without quitting.
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                settings_btn.x,
+                settings_btn.y,
+            ),
+            key(KeyCode::Esc),
+        ],
+    );
+    assert!(!app.settings.open);
+    assert!(!app.should_quit);
+
+    // 5. Open via ',', jump to bottom 'G' (ActionClose), press Enter to close.
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[
+            key(KeyCode::Char(',')),
+            key(KeyCode::Char('G')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(!app.settings.open);
+    assert!(!app.should_quit);
+}
+
+#[test]
+fn settings_local_workbench_prefs_caveat_persistence_and_portable_stripping() {
+    let tmp = unique_temp_dir("prefs");
+    let cfg_path = tmp.join("settings.json");
+
+    let mut cfg = Config::default();
+    cfg.extra.insert(
+        LOCAL_METADATA_KEY.to_owned(),
+        json!({ "sibling_note": "preserve-me" }),
+    );
+    let mut app = WorkbenchApp::new(
+        cfg,
+        Some(cfg_path.clone()),
+        ConfigStatus::DefaultNewFile,
+        RenderOptions::default(),
+    );
+
+    // Open Settings and verify caveat text alongside experimental drag-and-drop checkbox.
+    let open_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
+    let open_text = harness::buffer_text(&open_buf);
+    assert!(open_text.contains("Don't show welcome window on startup"));
+    assert!(open_text.contains("Enable experimental mouse drag-and-drop"));
+    assert!(open_text.contains("flaky"));
+    assert!(open_text.contains("terminals"));
+    assert!(open_text.contains("tmux"));
+    assert!(open_text.contains("SSH"));
+    assert!(open_text.contains("Mouse hover feedback"));
+
+    // Toggle welcome_dismissed (row 1), drag_and_drop (row 2), and hover_feedback (row 4).
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[
+            key(KeyCode::Char(' ')), // toggle welcome_dismissed -> true
+            key(KeyCode::Char('j')), // -> drag_and_drop
+            key(KeyCode::Enter),     // toggle drag_and_drop -> true
+            key(KeyCode::Char('j')), // skips InfoNote -> hover_feedback
+            key(KeyCode::Char(' ')), // toggle hover_feedback -> false
+        ],
+    );
+
+    assert_eq!(
+        app.prefs(),
+        WorkbenchPrefs {
+            welcome_dismissed: true,
+            drag_and_drop: true,
+            hover_feedback: false,
+        }
+    );
+
+    // Save to disk, reload, and verify `_local.workbench` and sibling `_local` keys persist.
+    save_config(&cfg_path, &app.config, SaveOptions::default()).expect("save config");
+    let loaded = load_config(&cfg_path);
+    assert_eq!(
+        WorkbenchPrefs::from_config(&loaded.config),
+        WorkbenchPrefs {
+            welcome_dismissed: true,
+            drag_and_drop: true,
+            hover_feedback: false,
+        }
+    );
+    assert_eq!(
+        loaded.config.extra[LOCAL_METADATA_KEY]["sibling_note"],
+        json!("preserve-me")
+    );
+
+    // Portable export must strip `_local` completely.
+    let portable = export_portable(&loaded.config).expect("export portable");
+    let portable_val: Value = serde_json::from_str(&portable).expect("parse portable json");
+    assert!(portable_val.get(LOCAL_METADATA_KEY).is_none());
+    assert!(!portable.contains("welcome_dismissed"));
+    assert!(!portable.contains("drag_and_drop"));
+    assert!(!portable.contains("hover_feedback"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn settings_e9_global_styling_updates_live_preview_and_supports_undo_redo() {
+    let mut app = default_app();
+    let initial_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let preview_y = usize::from(app.last_layout.as_ref().unwrap().preview_line_rects[0].y);
+    let initial_preview = harness::buffer_lines(&initial_buf)[preview_y].clone();
+    assert!(initial_preview.contains('|'));
+
+    // Open Settings and change default_separator via preset stepping ('l') and minimalist toggle.
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char(','))]);
+    let mut events = navigate_to_row_events(1, row_index(&SettingsRow::GlobalDefaultSeparator));
+    events.push(key(KeyCode::Char('l'))); // " | " -> " · "
+    let sep_buf = run_headless_events(&mut app, 160, 45, &events);
+    assert_eq!(app.config.globals.default_separator.as_deref(), Some(" · "));
+    assert!(app.is_dirty());
+    let sep_text = harness::buffer_text(&sep_buf);
+    assert!(sep_text.contains(" *"));
+    let updated_preview = &harness::buffer_lines(&sep_buf)[preview_y];
+    assert_ne!(updated_preview, &initial_preview);
+    assert!(updated_preview.contains('·'));
+
+    // Edit padding left (+1), padding right (-1), color level, number format, bold, minimalist, inherit_colors.
+    let mut events2 = navigate_to_row_events(
+        row_index(&SettingsRow::GlobalDefaultSeparator),
+        row_index(&SettingsRow::GlobalPaddingLeft),
+    );
+    events2.push(key(KeyCode::Char('+'))); // left: 1 -> 2
+    events2.push(key(KeyCode::Char('j'))); // GlobalPaddingRight
+    events2.push(key(KeyCode::Char('-'))); // right: 1 -> 0
+    events2.extend(navigate_to_row_events(
+        row_index(&SettingsRow::GlobalPaddingRight),
+        row_index(&SettingsRow::GlobalColorLevel),
+    ));
+    events2.push(key(KeyCode::Char('l'))); // Auto -> None
+    events2.push(key(KeyCode::Char('j'))); // NumberFormatMode
+    events2.push(key(KeyCode::Char('l'))); // Compact -> Precise
+    events2.push(key(KeyCode::Char('j'))); // NumberFormatDecimals
+    events2.push(key(KeyCode::Char('+'))); // None -> Some(0)
+    events2.push(key(KeyCode::Char('j'))); // GlobalBold
+    events2.push(key(KeyCode::Char(' '))); // false -> true
+    events2.push(key(KeyCode::Char('j'))); // GlobalMinimalist
+    events2.push(key(KeyCode::Char(' '))); // false -> true
+    events2.push(key(KeyCode::Char('j'))); // GlobalInheritColors
+    events2.push(key(KeyCode::Char(' '))); // false -> true
+
+    let styled_buf = run_headless_events(&mut app, 160, 45, &events2);
+    assert_eq!(app.config.globals.default_padding.left, 2);
+    assert_eq!(app.config.globals.default_padding.right, 0);
+    assert_eq!(app.config.globals.color_level, ColorLevel::None);
+    assert_eq!(
+        app.config.globals.number_format.mode,
+        NumberFormatMode::Precise
+    );
+    assert_eq!(app.config.globals.number_format.decimals, Some(0));
+    assert!(app.config.globals.global_bold);
+    assert!(app.config.globals.minimalist);
+    assert!(app.config.globals.inherit_colors);
+
+    let minimalist_preview = &harness::buffer_lines(&styled_buf)[preview_y];
+    assert_ne!(minimalist_preview, updated_preview);
+
+    // Ctrl+Z undoes inherit_colors -> minimalist -> ... while Settings stays open!
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z'), ctrl_key('z')]);
+    assert!(app.settings.open);
+    assert!(!app.config.globals.inherit_colors);
+    assert!(!app.config.globals.minimalist);
+
+    // Ctrl+Y redoes minimalist.
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
+    assert!(app.config.globals.minimalist);
+    assert!(!app.config.globals.inherit_colors);
+}
+
+#[test]
+fn settings_global_fg_bg_colors_16_256_truecolor_invalid_hex_and_clear() {
+    let mut app = default_app();
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char(','))]);
+
+    // Navigate to GlobalColorValue(Fg) and pick Basic16.
+    let mut events = navigate_to_row_events(
+        1,
+        row_index(&SettingsRow::GlobalColorValue {
+            slot: GlobalColorSlot::Fg,
+        }),
+    );
+    events.push(key(KeyCode::Char('l')));
+    let _ = run_headless_events(&mut app, 160, 45, &events);
+    assert_eq!(
+        app.config.globals.fg,
+        Some(ColorSpec::Basic(BasicColor::Cyan))
+    );
+
+    // Switch mode up to ANSI 256 and step GlobalColorValue(Bg).
+    let mut events = navigate_to_row_events(
+        row_index(&SettingsRow::GlobalColorValue {
+            slot: GlobalColorSlot::Fg,
+        }),
+        row_index(&SettingsRow::GlobalColorMode),
+    );
+    events.push(key(KeyCode::Char('l'))); // Basic16 -> Ansi256
+    events.extend(navigate_to_row_events(
+        row_index(&SettingsRow::GlobalColorMode),
+        row_index(&SettingsRow::GlobalColorValue {
+            slot: GlobalColorSlot::Bg,
+        }),
+    ));
+    events.push(key(KeyCode::Char('l'))); // Ansi256(40)
+    let _ = run_headless_events(&mut app, 160, 45, &events);
+    assert_eq!(app.config.globals.bg, Some(ColorSpec::Ansi256(40)));
+
+    // Switch mode to #RRGGBB, try invalid hex (shows error, does NOT mutate), then valid hex.
+    let mut events = navigate_to_row_events(
+        row_index(&SettingsRow::GlobalColorValue {
+            slot: GlobalColorSlot::Bg,
+        }),
+        row_index(&SettingsRow::GlobalColorMode),
+    );
+    events.push(key(KeyCode::Char('l'))); // Ansi256 -> TruecolorHex
+    events.push(key(KeyCode::Char('j'))); // GlobalColorValue(Fg)
+    events.push(key(KeyCode::Enter)); // enter SettingsHexColor capture (buffer = "#")
+    events.push(key(KeyCode::Char('z')));
+    events.push(key(KeyCode::Char('z')));
+    events.push(key(KeyCode::Enter)); // invalid hex!
+    let err_buf = run_headless_events(&mut app, 160, 45, &events);
+    assert!(app.settings.hex_error.is_some());
+    assert!(harness::buffer_text(&err_buf).contains("Expected #RRGGBB hex"));
+    assert_eq!(
+        app.config.globals.fg,
+        Some(ColorSpec::Basic(BasicColor::Cyan))
+    );
+
+    // Now enter valid hex including literal 'h','j','k','l','q','1',',' check below too.
+    let valid_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Char('a')),
+            key(KeyCode::Char('1')),
+            key(KeyCode::Char('b')),
+            key(KeyCode::Char('2')),
+            key(KeyCode::Char('c')),
+            key(KeyCode::Char('3')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(app.settings.hex_error.is_none());
+    assert_eq!(
+        app.config.globals.fg,
+        Some(ColorSpec::Rgb {
+            r: 0xa1,
+            g: 0xb2,
+            b: 0xc3
+        })
+    );
+    assert!(harness::buffer_text(&valid_buf).contains("#a1b2c3"));
+
+    // Clear Global fg and bg via GlobalColorClear rows.
+    let mut clear_events = navigate_to_row_events(
+        row_index(&SettingsRow::GlobalColorValue {
+            slot: GlobalColorSlot::Fg,
+        }),
+        row_index(&SettingsRow::GlobalColorClear {
+            slot: GlobalColorSlot::Fg,
+        }),
+    );
+    clear_events.push(key(KeyCode::Enter));
+    clear_events.extend(navigate_to_row_events(
+        row_index(&SettingsRow::GlobalColorClear {
+            slot: GlobalColorSlot::Fg,
+        }),
+        row_index(&SettingsRow::GlobalColorClear {
+            slot: GlobalColorSlot::Bg,
+        }),
+    ));
+    clear_events.push(key(KeyCode::Enter));
+    let _ = run_headless_events(&mut app, 160, 45, &clear_events);
+    assert_eq!(app.config.globals.fg, None);
+    assert_eq!(app.config.globals.bg, None);
+}
+
+#[test]
+fn settings_inline_text_capture_suppresses_hotkeys_and_esc_keeps_settings_open() {
+    let mut app = default_app();
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
+
+    // Move to GlobalDefaultSeparator and enter inline text capture.
+    let mut events = navigate_to_row_events(1, row_index(&SettingsRow::GlobalDefaultSeparator));
+    events.push(key(KeyCode::Enter));
+    let _ = run_headless_events(&mut app, 120, 35, &events);
+    assert_eq!(app.text_capture, TextCapture::SettingsDefaultSeparator);
+
+    // Typing literal h, j, k, l, 1, 2, 3, 4, ',', q must insert into text_buffer without quitting or closing.
+    let mut char_events = Vec::new();
+    for ch in ['h', 'j', 'k', 'l', '1', '2', '3', '4', ',', 'q'] {
+        char_events.push(key(KeyCode::Char(ch)));
+    }
+    let _ = run_headless_events(&mut app, 120, 35, &char_events);
+    assert!(app.settings.open);
+    assert!(!app.should_quit);
+    assert_eq!(app.text_buffer, " | hjkl1234,q");
+
+    // Esc cancels text capture WITHOUT closing Settings.
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Esc)]);
+    assert_eq!(app.text_capture, TextCapture::None);
+    assert!(app.settings.open);
+    assert_eq!(app.config.globals.default_separator.as_deref(), Some(" | "));
+
+    // Re-enter capture, clear with Backspaces, type " => ", and Enter commits.
+    let mut commit_events = vec![key(KeyCode::Enter)];
+    for _ in 0..3 {
+        commit_events.push(key(KeyCode::Backspace));
+    }
+    for ch in [' ', '=', '>', ' '] {
+        commit_events.push(key(KeyCode::Char(ch)));
+    }
+    commit_events.push(key(KeyCode::Enter));
+    let _ = run_headless_events(&mut app, 120, 35, &commit_events);
+    assert_eq!(app.text_capture, TextCapture::None);
+    assert!(app.settings.open);
+    assert_eq!(
+        app.config.globals.default_separator.as_deref(),
+        Some(" => ")
+    );
+}
+
+#[test]
+fn settings_modal_isolates_keyboard_clicks_scroll_and_v2_readonly_slots() {
+    let mut app = default_app();
+    let _ = run_headless_events(&mut app, 160, 45, &[]);
+
+    let orig_gallery_idx = app.gallery.selected_index;
+    let orig_gallery_scroll = app.gallery.scroll_row;
+    let orig_insp_row = app.inspector.selected_row;
+    let orig_insp_scroll = app.inspector.scroll_offset;
+    let orig_bar_sel = app.selected_bar_widget;
+    let orig_section = app.focused_section;
+    let orig_lines_len = app.config.lines.len();
+    let layout = app.last_layout.as_ref().unwrap().clone();
+    let insp_rect = layout.inspector_pane.expect("split inspector");
+
+    // Open Settings and send navigation/focus/quit/line keys, outside click, and outside scroll.
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char(',')),
+            key(KeyCode::Char('4')),
+            key(KeyCode::Char('3')),
+            key(KeyCode::Char('1')),
+            key(KeyCode::Char('q')),
+            key(KeyCode::Char('l')), // toggles/steps inside settings? Row 1 is PrefWelcomeDismissed (checkbox, no-op or toggle on space/enter? Let's check!)
+            key(KeyCode::Char('+')), // Row 1 is checkbox, so '+' must NOT add a line!
+            key(KeyCode::Char('-')), // Row 1 is checkbox, so '-' must NOT remove a line!
+            // Click outside Settings window (inside Inspector pane) -> absorbed!
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                insp_rect.right().saturating_sub(2),
+                insp_rect.y + 3,
+            ),
+            // Scroll wheel outside Settings window (inside Inspector pane) -> absorbed!
+            mouse(
+                MouseEventKind::ScrollDown,
+                insp_rect.right().saturating_sub(2),
+                insp_rect.y + 3,
+            ),
+        ],
+    );
+
+    assert!(app.settings.open);
+    assert!(!app.should_quit);
+    assert_eq!(app.focused_section, orig_section);
+    assert_eq!(app.gallery.selected_index, orig_gallery_idx);
+    assert_eq!(app.gallery.scroll_row, orig_gallery_scroll);
+    assert_eq!(app.inspector.selected_row, orig_insp_row);
+    assert_eq!(app.inspector.scroll_offset, orig_insp_scroll);
+    assert_eq!(app.selected_bar_widget, orig_bar_sel);
+    assert_eq!(app.config.lines.len(), orig_lines_len);
+    assert!(app.interaction.active.is_none());
+
+    // Scroll wheel inside Settings window at 60x20 scrolls Settings without affecting background.
+    let _ = run_headless_events(&mut app, 60, 20, &[]);
+    let win = app.settings.window_rect;
+    let _ = run_headless_events(
+        &mut app,
+        60,
+        20,
+        &[mouse(MouseEventKind::ScrollDown, win.x + 2, win.y + 2)],
+    );
+    assert!(app.settings.scroll_offset > 0);
+    assert_eq!(app.gallery.scroll_row, orig_gallery_scroll);
+
+    // Also verify mouse click on a Settings row mutates only Settings (e.g. GlobalPaddingLeft right half -> +1).
+    let pad_left_idx = row_index(&SettingsRow::GlobalPaddingLeft);
+    let _ = run_headless_events(&mut app, 160, 45, &navigate_to_row_events(1, pad_left_idx));
+    let pad_rect = app
+        .settings
+        .row_rects
+        .iter()
+        .find(|(idx, _)| *idx == pad_left_idx)
+        .expect("GlobalPaddingLeft rect")
+        .1;
+    let before_pad = app.config.globals.default_padding.left;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            pad_rect.right().saturating_sub(2),
+            pad_rect.y,
+        )],
+    );
+    assert_eq!(app.config.globals.default_padding.left, before_pad + 1);
+
+    // Jump to bottom and activate v2 Gradient (E4) & Powerline (E8) rows -> visible and non-mutating.
+    let before_cfg = app.config.clone();
+    let v2_buf = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[
+            key(KeyCode::Char('G')), // ActionClose
+            key(KeyCode::Char('k')), // Powerline (E8)
+            key(KeyCode::Enter),
+            key(KeyCode::Char('k')), // Gradient (E4)
+            key(KeyCode::Enter),
+        ],
+    );
+    let v2_text = harness::buffer_text(&v2_buf);
+    assert!(v2_text.contains("Gradient (E4)"));
+    assert!(v2_text.contains("Powerline (E8)"));
+    assert!(v2_text.contains("Coming in v2 (read-only)"));
+    assert_eq!(app.config, before_cfg);
+}
+
+#[test]
+fn settings_renders_cleanly_across_all_responsive_breakpoints_and_resize_guard() {
+    let mut app = default_app();
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char(','))]);
+
+    for (w, h) in [(160, 45), (120, 35), (80, 24), (60, 20)] {
+        let buf = run_headless_events(&mut app, w, h, &[]);
+        let layout = app.last_layout.as_ref().expect("layout");
+        assert_ne!(layout.mode, LayoutMode::TooSmall);
+        assert!(app.settings.window_rect.width > 0);
+        assert!(app.settings.window_rect.bottom() <= layout.bottom_bar.y);
+        assert!(app.settings.window_rect.y >= layout.middle_area.y);
+        let text = harness::buffer_text(&buf);
+        assert!(text.contains("Settings"));
+        assert!(text.contains("[Close]"));
+        assert!(text.contains("[4] Live Preview"));
+    }
+
+    // Below 40x12 displays resize guard even when settings.open is true.
+    let small_buf = run_headless_events(&mut app, 36, 10, &[]);
+    assert_eq!(app.last_layout.as_ref().unwrap().mode, LayoutMode::TooSmall);
+    let small_text = harness::buffer_text(&small_buf);
+    assert!(small_text.contains("Terminal too small (36x10)"));
+    assert!(small_text.contains("40x12"));
+}
