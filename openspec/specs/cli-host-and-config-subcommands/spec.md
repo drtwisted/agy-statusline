@@ -1,0 +1,70 @@
+# cli-host-and-config-subcommands Specification
+
+## Purpose
+
+Defines the non-interactive CLI subcommands `install`, `uninstall`, `export`, and `import` for `agy-statusline`, delegating Antigravity CLI hook management to Wave 4 and portable configuration transfer, RFC 7396 merging, v2 `custom_command` safety inspection, and corrupt-file backup safeguards to Wave 2.
+
+## Requirements
+
+### Requirement: Non-interactive host install subcommand
+The CLI SHALL provide an `install` subcommand backed by the Wave 4 host integration bridge supporting `--status-line`, `--title`, `--all` (defaulting to `--status-line` when none is specified), `--padding <u32>`, `--stack-with-default`, `--disabled`, `--command-strategy <auto|bare|absolute>`, `--forward-config`, `--force`, and `--agy-settings <path>`.
+
+#### Scenario: Installing both statusLine and title hooks with options
+- **WHEN** a user runs `agy-statusline install --all --padding 1 --stack-with-default`
+- **THEN** the command backs up existing Antigravity `settings.json`, writes structured `statusLine` and `title` command objects (never booleans), prints a summary of applied changes to `stdout`, and exits with code `0`
+
+#### Scenario: Forwarding custom config path and selecting command strategy
+- **WHEN** a user runs `agy-statusline --config /custom/settings.json install --status-line --command-strategy bare --forward-config`
+- **THEN** the installed `statusLine.command` embeds bare `agy-statusline` with `--config /custom/settings.json` forwarded cleanly
+
+#### Scenario: Refusing external hook overwrite without force and snapshotting on force
+- **WHEN** `statusLine` is owned by an external command and `install` runs without `--force`, then runs with `--force`
+- **THEN** the unforced run leaves `settings.json` unmodified, writes an actionable conflict message advising `--force` to `stderr`, and exits with code `1`; the forced run snapshots the displaced hook in the sidecar store, writes `agy-statusline`, and exits with code `0`
+
+### Requirement: Non-interactive host uninstall subcommand
+The CLI SHALL provide an `uninstall` subcommand backed by the Wave 4 host integration bridge supporting `--status-line`, `--title`, `--all` (defaulting to `--status-line` when none is specified), `--force`, `--restore-previous`, and `--agy-settings <path>`.
+
+#### Scenario: Uninstalling statusLine cleanly preserves sibling title hook
+- **WHEN** both `statusLine` and `title` are installed and a user runs `agy-statusline uninstall --status-line`
+- **THEN** `statusLine` is removed, `title` and unrelated keys remain untouched, a summary is printed to `stdout`, and the command exits with code `0`
+
+#### Scenario: Restoring a previously displaced external hook on uninstall
+- **WHEN** a user runs `agy-statusline uninstall --status-line --restore-previous` after a forced install over an external command
+- **THEN** the exact displaced hook JSON block is restored from the sidecar into `settings.json`, the sidecar slot is cleared, and the command exits with code `0`
+
+#### Scenario: Guarding external hooks against unforced uninstall
+- **WHEN** `statusLine` is owned by an external command and `uninstall` runs without `--force`
+- **THEN** `settings.json` remains unchanged, an error explaining `--force` is written to `stderr`, and the process exits with code `1`
+
+### Requirement: Portable configuration export subcommand
+The CLI SHALL provide an `export` subcommand supporting optional `--output <path>` that loads the active configuration (respecting `--config`), strips machine-local `_local` metadata via Wave 2 portable export, and writes formatted versioned JSON to `stdout` or `<path>`.
+
+#### Scenario: Exporting portable JSON to stdout and to a file
+- **WHEN** a user runs `agy-statusline export` versus `agy-statusline export --output backup.json`
+- **THEN** valid pretty-printed `schemaVersion: 1` JSON with `_local` removed is written to `stdout` or `backup.json` respectively, and the process exits with code `0`
+
+#### Scenario: Refusing export when active configuration file is corrupt
+- **WHEN** the active `settings.json` cannot be parsed or validated and a user runs `agy-statusline export`
+- **THEN** the command writes the diagnostic error to `stderr` without overwriting disk and exits with code `1`
+
+### Requirement: Portable configuration import subcommand with safety and recovery guards
+The CLI SHALL provide an `import <path|->` subcommand supporting `--merge` (RFC 7396 Merge Patch instead of default Replace), `--allow-custom-commands`, and `--overwrite-corrupt`, reading from a file or `stdin` (`-`), blocking v2 `custom_command` entries unless explicitly permitted, and honoring `.corrupt.<timestamp>.bak` overwrite protection.
+
+#### Scenario: Replace versus Merge import from file and stdin
+- **WHEN** a user runs `agy-statusline import full.json` versus `agy-statusline import - --merge` with partial JSON on `stdin`
+- **THEN** Replace mode replaces the configuration with the validated document, Merge mode applies RFC 7396 Merge Patch semantics onto the active configuration, both atomically persist the result, and both exit with code `0`
+
+#### Scenario: Blocking v2 custom_command widgets unless explicitly allowed
+- **WHEN** an imported JSON document contains a `custom_command` widget or top-level `custom_commands` field and `--allow-custom-commands` is not passed
+- **THEN** the command refuses to save, lists every detected executable entry location on `stderr`, and exits with code `1`; re-running with `--allow-custom-commands` succeeds and exits with code `0`
+
+#### Scenario: Protecting an existing corrupt config unless --overwrite-corrupt is set
+- **WHEN** the target `settings.json` on disk is malformed and `import valid.json` runs without `--overwrite-corrupt`, then with `--overwrite-corrupt`
+- **THEN** the unflagged run leaves the broken file untouched and exits with code `1`; the flagged run writes a `.corrupt.<timestamp>.bak` backup, atomically saves the imported configuration, and exits with code `0`
+
+### Requirement: Subcommand argument error routing under non-TTY stdin
+When a recognized subcommand (`install`, `uninstall`, `export`, `import`) is invoked with invalid arguments or flags under non-TTY `stdin`, the CLI SHALL emit the usage error on `stderr` and exit with code `2` instead of silently exiting `0`, while preserving exit-code-`0` circuit-breaker behavior for non-subcommand piped invocations.
+
+#### Scenario: Invalid subcommand flag in CI exits non-zero with usage error
+- **WHEN** a script invokes `agy-statusline install --unknown-flag` with `stdin` redirected from `/dev/null`
+- **THEN** the CLI prints the `clap` error to `stderr` and exits with code `2`
