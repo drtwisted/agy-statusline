@@ -84,14 +84,49 @@ pub fn read_transcript_fixture(name: &str) -> String {
 
 /// Runs the compiled `agy-statusline` binary with piped `stdin` and captures outputs & duration.
 pub fn run_piped(args: &[&str], stdin_bytes: &[u8]) -> PipedRunResult {
+    run_piped_configured(args, stdin_bytes, |_| {})
+}
+
+/// Runs the compiled `agy-statusline` binary with piped `stdin` under deterministic config,
+/// cache, color, and `PATH` isolation so golden snapshots match across machines and CI.
+pub fn run_piped_isolated(args: &[&str], stdin_bytes: &[u8]) -> PipedRunResult {
+    let isolated_root = std::env::temp_dir().join("agy-statusline-test-isolated");
+    let missing_config = isolated_root.join("missing-config").join("settings.json");
+    let cache_home = isolated_root.join("cache");
+
+    run_piped_configured(args, stdin_bytes, |cmd| {
+        cmd.env("AGY_STATUSLINE_CONFIG", &missing_config)
+            .env("HOME", "/Users/dev")
+            .env("USERPROFILE", "/Users/dev")
+            .env("XDG_CACHE_HOME", &cache_home)
+            .env("COLORTERM", "truecolor")
+            .env("TERM", "xterm-256color")
+            .env("PATH", "")
+            .env_remove("AGY_STATUSLINE_CACHE_DIR")
+            .env_remove("LOCALAPPDATA")
+            .env_remove("APPDATA")
+            .env_remove("NO_COLOR")
+            .env_remove("COLUMNS")
+            .env_remove("XDG_CONFIG_HOME");
+    })
+}
+
+fn run_piped_configured(
+    args: &[&str],
+    stdin_bytes: &[u8],
+    configure: impl FnOnce(&mut Command),
+) -> PipedRunResult {
     let bin = env!("CARGO_BIN_EXE_agy-statusline");
     let start = Instant::now();
 
-    let mut child = Command::new(bin)
-        .args(args)
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure(&mut cmd);
+
+    let mut child = cmd
         .spawn()
         .unwrap_or_else(|err| panic!("failed to spawn {bin}: {err}"));
 
@@ -250,6 +285,71 @@ pub fn assert_plain_text_title(output: &str) -> Result<(), String> {
         return Err(format!(
             "title output must not contain control character {ctrl:?}: {output:?}"
         ));
+    }
+
+    Ok(())
+}
+
+/// Verifies `output` contains zero alternate-screen, mouse-capture, or terminal-query escape
+/// sequences, while permitting normal SGR (`\x1b[...m`) and OSC 8 (`\x1b]8;...`) sequences.
+pub fn assert_no_terminal_control_sequences(output: &str) -> Result<(), String> {
+    let bytes = output.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] != 0x1b {
+            i += 1;
+            continue;
+        }
+
+        let Some(&next) = bytes.get(i + 1) else {
+            return Err(format!("trailing bare ESC byte in output: {output:?}"));
+        };
+
+        match next {
+            b'[' => {
+                let mut j = i + 2;
+                while j < bytes.len() && !(0x40..=0x7e).contains(&bytes[j]) {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return Err(format!(
+                        "unterminated CSI sequence in output starting at byte {i}: {output:?}"
+                    ));
+                }
+                let final_byte = bytes[j];
+                let params = &bytes[i + 2..j];
+                let is_sgr = final_byte == b'm'
+                    && params
+                        .iter()
+                        .all(|b| b.is_ascii_digit() || *b == b';' || *b == b':');
+                if !is_sgr {
+                    let seq = String::from_utf8_lossy(&bytes[i..=j]);
+                    return Err(format!(
+                        "forbidden terminal-control CSI sequence {seq:?} in output: {output:?}"
+                    ));
+                }
+                i = j + 1;
+            }
+            b']' => {
+                let end = skip_until_bel_or_st(bytes, i + 2, true);
+                let is_osc8 = bytes.get(i + 2..i + 4) == Some(b"8;");
+                if !is_osc8 {
+                    let seq = String::from_utf8_lossy(&bytes[i..end]);
+                    return Err(format!(
+                        "forbidden terminal-control OSC sequence {seq:?} in output: {output:?}"
+                    ));
+                }
+                i = end;
+            }
+            _ => {
+                let end = skip_escape_sequence(bytes, i);
+                let seq = String::from_utf8_lossy(&bytes[i..end]);
+                return Err(format!(
+                    "forbidden terminal-control escape sequence {seq:?} in output: {output:?}"
+                ));
+            }
+        }
     }
 
     Ok(())

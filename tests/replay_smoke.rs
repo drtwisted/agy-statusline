@@ -153,7 +153,7 @@ fn replay_all_payloads_in_status_line_and_title_modes() {
         let parsed: Value = serde_json::from_slice(&bytes).expect("fixture must parse as JSON");
 
         // statusLine mode (no mode flags)
-        let status_res = harness::run_piped(&[], &bytes);
+        let status_res = harness::run_piped_isolated(&[], &bytes);
         assert_eq!(
             status_res.exit_code,
             Some(0),
@@ -165,10 +165,16 @@ fn replay_all_payloads_in_status_line_and_title_modes() {
             status_res.stderr
         );
         assert!(
+            !status_res.stdout.is_empty(),
+            "statusLine stdout must render live output for {name}"
+        );
+        assert!(
             status_res.duration < Duration::from_secs(5),
             "statusLine run exceeded 5s hard timeout for {name}: {:?}",
             status_res.duration
         );
+        harness::assert_no_terminal_control_sequences(&status_res.stdout)
+            .unwrap_or_else(|err| panic!("terminal-control check failed for {name}: {err}"));
         if let Some(width) = parsed
             .get("terminal_width")
             .and_then(Value::as_u64)
@@ -180,7 +186,7 @@ fn replay_all_payloads_in_status_line_and_title_modes() {
         harness::assert_golden(snapshot_path(name, "status_line"), &status_res.stdout);
 
         // --title mode
-        let title_res = harness::run_piped(&["--title"], &bytes);
+        let title_res = harness::run_piped_isolated(&["--title"], &bytes);
         assert_eq!(
             title_res.exit_code,
             Some(0),
@@ -192,10 +198,17 @@ fn replay_all_payloads_in_status_line_and_title_modes() {
             title_res.stderr
         );
         assert!(
+            !title_res.stdout.is_empty(),
+            "--title stdout must render live output for {name}"
+        );
+        assert!(
             title_res.duration < Duration::from_secs(5),
             "--title run exceeded 5s hard timeout for {name}: {:?}",
             title_res.duration
         );
+        harness::assert_no_terminal_control_sequences(&title_res.stdout).unwrap_or_else(|err| {
+            panic!("--title terminal-control check failed for {name}: {err}")
+        });
         harness::assert_plain_text_title(&title_res.stdout)
             .unwrap_or_else(|err| panic!("title purity check failed for {name}: {err}"));
         harness::assert_golden(snapshot_path(name, "title"), &title_res.stdout);
@@ -298,4 +311,29 @@ fn harness_renders_and_inspects_headless_test_backend() {
     let full_text = harness::buffer_text(buffer);
     assert!(full_text.contains("Workbench"));
     assert!(full_text.contains("status: IDLE"));
+}
+
+#[test]
+fn harness_rejects_terminal_control_sequences_while_allowing_sgr_and_osc8() {
+    let valid_sgr_and_osc8 = "\x1b[1;38;2;255;128;0m* WORKING\x1b[0m \x1b]8;;https://example.com\x1b\\repo\x1b]8;;\x1b\\\n";
+    assert!(harness::assert_no_terminal_control_sequences(valid_sgr_and_osc8).is_ok());
+
+    let forbidden = [
+        "\x1b[?1049h",
+        "\x1b[?1049l",
+        "\x1b[?1000h",
+        "\x1b[?1006h",
+        "\x1b[?1015h",
+        "\x1b[6n",
+        "\x1b[c",
+        "\x1b[>c",
+        "\x1b]10;?\x07",
+        "\x1b]11;?\x1b\\",
+    ];
+    for seq in forbidden {
+        assert!(
+            harness::assert_no_terminal_control_sequences(seq).is_err(),
+            "expected forbidden sequence {seq:?} to be rejected"
+        );
+    }
 }
