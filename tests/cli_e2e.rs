@@ -1,0 +1,520 @@
+mod harness;
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{Value, json};
+
+static E2E_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn bin_path() -> &'static str {
+    env!("CARGO_BIN_EXE_agy-statusline")
+}
+
+struct E2eSandbox {
+    root: PathBuf,
+}
+
+impl E2eSandbox {
+    fn new(label: &str) -> Self {
+        let seq = E2E_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "agy-statusline-e2e-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create e2e sandbox");
+        Self { root }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    fn base_cmd(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(bin_path());
+        cmd.args(args)
+            .env_remove("AGY_STATUSLINE_CONFIG")
+            .env_remove("AGY_SETTINGS_PATH")
+            .env_remove("AGY_STATUSLINE_CACHE_DIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("APPDATA")
+            .env_remove("LOCALAPPDATA")
+            .env_remove("NO_COLOR")
+            .env_remove("COLUMNS")
+            .env("HOME", &self.root)
+            .env("USERPROFILE", &self.root)
+            .env("COLORTERM", "truecolor")
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    fn run_null_stdin(&self, args: &[&str]) -> Output {
+        self.base_cmd(args)
+            .output()
+            .expect("execute agy-statusline with null stdin")
+    }
+
+    fn run_with_stdin(&self, args: &[&str], input: &[u8]) -> Output {
+        let mut child = self
+            .base_cmd(args)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn agy-statusline with piped stdin");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin pipe")
+            .write_all(input)
+            .expect("write stdin bytes");
+        child.wait_with_output().expect("wait for agy-statusline")
+    }
+}
+
+impl Drop for E2eSandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).expect("read json file")).expect("parse json file")
+}
+
+#[test]
+fn piped_status_line_and_title_with_custom_config_and_degraded_recovery() {
+    let sandbox = E2eSandbox::new("piped_modes");
+    let cfg_path = sandbox.path("cfg/settings.json");
+    let cfg_str = cfg_path.to_str().unwrap();
+    fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+    fs::write(
+        &cfg_path,
+        serde_json::to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "lines": [
+                {
+                    "widgets": [
+                        { "type": "custom_text", "fg": "cyan", "options": { "text": "E2E" } },
+                        { "type": "agent_state" },
+                        { "type": "context_window" }
+                    ]
+                }
+            ],
+            "title": {
+                "widgets": [
+                    { "type": "custom_text", "options": { "text": "E2E_TITLE" } },
+                    { "type": "agent_state" }
+                ],
+                "separator": " :: "
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let payload = harness::read_payload_fixture("working.json");
+
+    let status = sandbox.run_with_stdin(&["--config", cfg_str], &payload);
+    assert_eq!(status.status.code(), Some(0));
+    assert!(status.stderr.is_empty());
+    let status_out = String::from_utf8(status.stdout).unwrap();
+    harness::assert_no_terminal_control_sequences(&status_out).unwrap();
+    harness::assert_lines_fit_width(&status_out, 120).unwrap();
+    let status_plain = harness::strip_ansi(&status_out);
+    assert!(status_plain.contains("E2E"));
+    assert!(status_plain.contains("WORKING"));
+    assert!(!status_plain.contains("[!CFG]"));
+
+    let title = sandbox.run_with_stdin(&["--config", cfg_str, "--title"], &payload);
+    assert_eq!(title.status.code(), Some(0));
+    assert!(title.stderr.is_empty());
+    let title_out = String::from_utf8(title.stdout).unwrap();
+    harness::assert_plain_text_title(&title_out).unwrap();
+    assert_eq!(title_out, "E2E_TITLE :: > WORKING\n");
+
+    // Corrupt config triggers [!CFG] on line 1 of statusLine, omits it from --title, and leaves disk intact.
+    let corrupt_bytes = b"{corrupt json";
+    fs::write(&cfg_path, corrupt_bytes).unwrap();
+
+    let degraded_status = sandbox.run_with_stdin(&["--config", cfg_str], &payload);
+    assert_eq!(degraded_status.status.code(), Some(0));
+    assert!(degraded_status.stderr.is_empty());
+    let degraded_str = String::from_utf8(degraded_status.stdout).unwrap();
+    harness::assert_no_terminal_control_sequences(&degraded_str).unwrap();
+    let line1 = harness::strip_ansi(degraded_str.lines().next().unwrap_or(""));
+    assert!(line1.contains("[!CFG]"), "line 1 missing [!CFG]: {line1:?}");
+
+    let degraded_title = sandbox.run_with_stdin(&["--config", cfg_str, "--title"], &payload);
+    assert_eq!(degraded_title.status.code(), Some(0));
+    assert!(degraded_title.stderr.is_empty());
+    let degraded_title_str = String::from_utf8(degraded_title.stdout).unwrap();
+    harness::assert_plain_text_title(&degraded_title_str).unwrap();
+    assert!(!degraded_title_str.contains("[!CFG]"));
+    assert_eq!(fs::read(&cfg_path).unwrap(), corrupt_bytes);
+}
+
+#[test]
+fn preview_subcommand_e2e_scenarios_payload_stdin_presets_width_plain_and_errors() {
+    let sandbox = E2eSandbox::new("preview");
+    let legacy_cfg = sandbox.path("cfg/legacy.json");
+    let legacy_str = legacy_cfg.to_str().unwrap();
+    let legacy_bytes = br#"{"lines":[[{"type":"agent_state"},{"type":"cwd"}]]}"#;
+    fs::create_dir_all(legacy_cfg.parent().unwrap()).unwrap();
+    fs::write(&legacy_cfg, legacy_bytes).unwrap();
+
+    // 1. Scenario + preset + width + plain leaves disk and cache untouched.
+    let preset_out = sandbox.run_null_stdin(&[
+        "--config",
+        legacy_str,
+        "preview",
+        "--scenario",
+        "high_context",
+        "--preset",
+        "compact",
+        "--width",
+        "80",
+        "--plain",
+    ]);
+    assert_eq!(preset_out.status.code(), Some(0));
+    assert!(preset_out.stderr.is_empty());
+    let preset_str = String::from_utf8(preset_out.stdout).unwrap();
+    assert!(!preset_str.contains('\x1b'));
+    harness::assert_lines_fit_width(&preset_str, 80).unwrap();
+    assert!(preset_str.contains("WORKING"));
+    assert_eq!(fs::read(&legacy_cfg).unwrap(), legacy_bytes);
+    assert!(!sandbox.path(".cache").exists());
+
+    // 2. --payload + --title
+    let working_fixture = harness::payload_fixture_path("working.json");
+    let payload_title = sandbox.run_null_stdin(&[
+        "--config",
+        legacy_str,
+        "preview",
+        "--payload",
+        working_fixture.to_str().unwrap(),
+        "--title",
+    ]);
+    assert_eq!(payload_title.status.code(), Some(0));
+    assert!(payload_title.stderr.is_empty());
+    let payload_title_str = String::from_utf8(payload_title.stdout).unwrap();
+    harness::assert_plain_text_title(&payload_title_str).unwrap();
+    assert!(payload_title_str.contains("WORKING"));
+    assert!(!sandbox.path(".cache").exists());
+
+    // 3. --stdin statusLine
+    let working_bytes = harness::read_payload_fixture("working.json");
+    let stdin_preview = sandbox.run_with_stdin(
+        &["--config", legacy_str, "preview", "--stdin"],
+        &working_bytes,
+    );
+    assert_eq!(stdin_preview.status.code(), Some(0));
+    assert!(stdin_preview.stderr.is_empty());
+    let stdin_preview_str = String::from_utf8(stdin_preview.stdout).unwrap();
+    harness::assert_no_terminal_control_sequences(&stdin_preview_str).unwrap();
+    assert!(harness::strip_ansi(&stdin_preview_str).contains("WORKING"));
+    assert_eq!(fs::read(&legacy_cfg).unwrap(), legacy_bytes);
+    assert!(!sandbox.path(".cache").exists());
+
+    // 4. Error handling: unknown scenario/preset/missing file -> exit 1; conflicting flags -> exit 2.
+    let bad_scenario = sandbox.run_null_stdin(&["preview", "--scenario", "unknown_mode"]);
+    assert_eq!(bad_scenario.status.code(), Some(1));
+    assert!(
+        String::from_utf8(bad_scenario.stderr)
+            .unwrap()
+            .contains("unknown scenario")
+    );
+
+    let bad_preset = sandbox.run_null_stdin(&["preview", "--preset", "does-not-exist"]);
+    assert_eq!(bad_preset.status.code(), Some(1));
+    let bad_preset_err = String::from_utf8(bad_preset.stderr).unwrap();
+    assert!(bad_preset_err.contains("unknown preset"));
+    assert!(bad_preset_err.contains("compact"));
+
+    let missing_payload = sandbox.run_null_stdin(&[
+        "preview",
+        "--payload",
+        sandbox.path("nope.json").to_str().unwrap(),
+    ]);
+    assert_eq!(missing_payload.status.code(), Some(1));
+    assert!(!missing_payload.stderr.is_empty());
+
+    let conflict = sandbox.run_null_stdin(&[
+        "preview",
+        "--scenario",
+        "idle",
+        "--payload",
+        working_fixture.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(conflict.stdout.is_empty());
+    assert!(!conflict.stderr.is_empty());
+}
+
+#[test]
+fn doctor_human_and_json_cover_host_config_environment_and_timing_read_only() {
+    let sandbox = E2eSandbox::new("doctor");
+    let agy_settings = sandbox.path("agy/settings.json");
+    let cfg_path = sandbox.path("cfg/settings.json");
+    let agy_str = agy_settings.to_str().unwrap();
+    let cfg_str = cfg_path.to_str().unwrap();
+    fs::create_dir_all(agy_settings.parent().unwrap()).unwrap();
+    fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+
+    // Case 1: Boolean statusLine + broken command path -> exit 1 with circuit breaker hint, disk untouched.
+    let broken_host = serde_json::to_vec_pretty(&json!({
+        "statusLine": true,
+        "title": {
+            "type": "command",
+            "command": sandbox.path("missing/agy-statusline --title").to_string_lossy(),
+            "enabled": true
+        }
+    }))
+    .unwrap();
+    fs::write(&agy_settings, &broken_host).unwrap();
+    fs::write(&cfg_path, br#"{"schemaVersion":1,"lines":[]}"#).unwrap();
+
+    let broken_out =
+        sandbox.run_null_stdin(&["--config", cfg_str, "doctor", "--agy-settings", agy_str]);
+    assert_eq!(broken_out.status.code(), Some(1));
+    assert!(broken_out.stderr.is_empty());
+    let broken_human = String::from_utf8(broken_out.stdout).unwrap();
+    assert!(broken_human.contains("[Host — Antigravity CLI]"));
+    assert!(broken_human.contains("[Config — agy-statusline]"));
+    assert!(broken_human.contains("[Environment & Tools]"));
+    assert!(broken_human.contains("[Render Timing]"));
+    assert!(broken_human.contains("[ERR]"));
+    assert!(broken_human.contains("boolean `true`"));
+    assert!(broken_human.contains("30 consecutive failures"));
+    assert!(broken_human.contains("was not found on disk"));
+    assert_eq!(fs::read(&agy_settings).unwrap(), broken_host);
+
+    // Case 2: Valid absolute statusLine + disabled title + legacy v0 config -> Warn -> exit 0, disk untouched.
+    let legacy_bytes = br#"{"lines":[[{"type":"agent_state"}]]}"#;
+    fs::write(&cfg_path, legacy_bytes).unwrap();
+    fs::write(
+        &agy_settings,
+        serde_json::to_vec_pretty(&json!({
+            "statusLine": {
+                "type": "command",
+                "command": format!("\"{}\"", bin_path()),
+                "enabled": true
+            },
+            "title": {
+                "type": "command",
+                "command": format!("\"{}\" --title", bin_path()),
+                "enabled": false
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let warn_out = sandbox.run_null_stdin(&[
+        "--config",
+        cfg_str,
+        "doctor",
+        "--json",
+        "--agy-settings",
+        agy_str,
+    ]);
+    assert_eq!(warn_out.status.code(), Some(0));
+    assert!(warn_out.stderr.is_empty());
+    let warn_json: Value = serde_json::from_slice(&warn_out.stdout).unwrap();
+    assert_eq!(warn_json["overall_severity"], json!("warn"));
+    assert!(warn_json["timing_ms"].as_f64().is_some());
+    let section_ids: Vec<&str> = warn_json["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        section_ids,
+        vec!["host", "config", "environment", "render_timing"]
+    );
+    let diags = warn_json["diagnostics"].as_array().unwrap();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d["code"] == json!("hook.disabled") && d["hook"] == json!("title"))
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d["code"] == json!("config.legacy_schema"))
+    );
+    assert_eq!(fs::read(&cfg_path).unwrap(), legacy_bytes);
+    assert!(!sandbox.path(".cache").exists());
+
+    // Case 3: Corrupt config -> exit 1 with Safe Config Recovery guidance, corrupt file untouched.
+    let corrupt_bytes = b"{broken config";
+    fs::write(&cfg_path, corrupt_bytes).unwrap();
+    let corrupt_out = sandbox.run_null_stdin(&[
+        "--config",
+        cfg_str,
+        "doctor",
+        "--json",
+        "--agy-settings",
+        agy_str,
+    ]);
+    assert_eq!(corrupt_out.status.code(), Some(1));
+    let corrupt_json: Value = serde_json::from_slice(&corrupt_out.stdout).unwrap();
+    assert_eq!(corrupt_json["overall_severity"], json!("error"));
+    assert!(
+        corrupt_json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == json!("config.degraded"))
+    );
+    assert_eq!(fs::read(&cfg_path).unwrap(), corrupt_bytes);
+}
+
+#[test]
+fn full_cli_lifecycle_install_doctor_export_import_preview_uninstall() {
+    let sandbox = E2eSandbox::new("lifecycle");
+    let agy_settings = sandbox.path("agy/settings.json");
+    let cfg_path = sandbox.path("cfg/settings.json");
+    let export_path = sandbox.path("exports/portable.json");
+    let agy_str = agy_settings.to_str().unwrap();
+    let cfg_str = cfg_path.to_str().unwrap();
+
+    fs::create_dir_all(agy_settings.parent().unwrap()).unwrap();
+    let external_hook = json!({
+        "type": "command",
+        "command": "node /tmp/other-status.js",
+        "enabled": true
+    });
+    fs::write(
+        &agy_settings,
+        serde_json::to_vec_pretty(&json!({
+            "theme": "gruvbox",
+            "statusLine": external_hook.clone()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 1. Install --all --force with absolute executable path + --forward-config.
+    let install = sandbox.run_null_stdin(&[
+        "--config",
+        cfg_str,
+        "install",
+        "--all",
+        "--force",
+        "--command-strategy",
+        "absolute",
+        "--forward-config",
+        "--agy-settings",
+        agy_str,
+    ]);
+    assert_eq!(install.status.code(), Some(0));
+
+    // 2. Doctor exits 0 with healthy host hooks.
+    let doctor = sandbox.run_null_stdin(&[
+        "--config",
+        cfg_str,
+        "doctor",
+        "--json",
+        "--agy-settings",
+        agy_str,
+    ]);
+    assert_eq!(doctor.status.code(), Some(0));
+    let doctor_json: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_ne!(doctor_json["overall_severity"], json!("error"));
+
+    // 3. Export -> Import --merge -> Preview
+    let export = sandbox.run_null_stdin(&[
+        "--config",
+        cfg_str,
+        "export",
+        "--output",
+        export_path.to_str().unwrap(),
+    ]);
+    assert_eq!(export.status.code(), Some(0));
+    assert!(export_path.exists());
+
+    let import_merge = sandbox.run_with_stdin(
+        &["--config", cfg_str, "import", "-", "--merge"],
+        br#"{"globals":{"minimalist":true}}"#,
+    );
+    assert_eq!(import_merge.status.code(), Some(0));
+    assert_eq!(read_json(&cfg_path)["globals"]["minimalist"], json!(true));
+
+    let preview = sandbox.run_null_stdin(&[
+        "--config",
+        cfg_str,
+        "preview",
+        "--scenario",
+        "working",
+        "--preset",
+        "detailed",
+        "--plain",
+    ]);
+    assert_eq!(preview.status.code(), Some(0));
+    let preview_str = String::from_utf8(preview.stdout).unwrap();
+    assert!(!preview_str.contains('\x1b'));
+    assert!(preview_str.contains("WORKING"));
+
+    // 4. Uninstall --all --restore-previous recovers external statusLine and removes title.
+    let uninstall_title = sandbox.run_null_stdin(&[
+        "--config",
+        cfg_str,
+        "uninstall",
+        "--title",
+        "--agy-settings",
+        agy_str,
+    ]);
+    assert_eq!(uninstall_title.status.code(), Some(0));
+
+    let restore_sl = sandbox.run_null_stdin(&[
+        "--config",
+        cfg_str,
+        "uninstall",
+        "--status-line",
+        "--restore-previous",
+        "--agy-settings",
+        agy_str,
+    ]);
+    assert_eq!(restore_sl.status.code(), Some(0));
+
+    let final_agy = read_json(&agy_settings);
+    assert_eq!(final_agy["statusLine"], external_hook);
+    assert!(final_agy.get("title").is_none());
+    assert_eq!(final_agy["theme"], json!("gruvbox"));
+}
+
+#[test]
+fn subcommand_error_routing_under_null_stdin_vs_piped_invalid_flags() {
+    let sandbox = E2eSandbox::new("routing");
+
+    for args in [
+        &["install", "--unknown-flag"][..],
+        &["uninstall", "--unknown-flag"][..],
+        &["export", "--unknown-flag"][..],
+        &["import"][..],
+        &["preview", "--unknown-flag"][..],
+        &["preview", "--scenario", "idle", "--stdin"][..],
+        &["--config", "/tmp/c.json", "doctor", "--unknown-flag"][..],
+    ] {
+        let out = sandbox.run_null_stdin(args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for {args:?}, stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.stdout.is_empty());
+        assert!(!out.stderr.is_empty());
+    }
+
+    let piped_invalid = sandbox.run_null_stdin(&["--unknown-piped-flag"]);
+    assert_eq!(piped_invalid.status.code(), Some(0));
+    assert!(piped_invalid.stderr.is_empty());
+}
