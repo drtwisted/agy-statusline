@@ -1,0 +1,9 @@
+# Tasks
+
+## 1. Preview, Doctor, E2E Verification, and Cold-Start Benchmark
+
+- [x] 1.1 Wire `Preview(PreviewArgs)` and `Doctor(DoctorArgs)` into `Command` and `args_have_known_subcommand` in `src/cli/mod.rs`, add a shared strictly read-only config inspection helper (`inspect_config_read_only`), and verify routing and subcommand error handling with `cargo test --lib cli::`
+- [x] 1.2 Implement `src/cli/preview.rs` supporting mutually exclusive `--scenario` (default `working`), `--payload <path>`, and `--stdin` alongside `--width`, `--title`, `--preset`, and `--plain` without mutating disk, with unit tests covering all input sources, overrides, unknown scenario/preset errors, and `--plain` purity
+- [x] 1.3 Implement strictly read-only `src/cli/doctor.rs` (`--json`, `--agy-settings`) reporting `Host`, `Config`, `Environment`, and `Render Timing` sections in human `[OK]/[WARN]/[ERR]` and `--json` formats, surfacing Wave 4 host diagnostics verbatim (including boolean `statusLine`, broken command paths, and 30-failure circuit-breaker hints) and exiting `0` on `Ok`/`Warn` or `1` on any `Error`, with unit tests verifying read-only disk preservation across legacy v0, corrupt, warning, and error states
+- [x] 1.4 Add comprehensive end-to-end binary CLI integration tests in `tests/cli_e2e.rs` covering piped modes, `preview`, `doctor` (human + `--json`), `install`/`uninstall`/`export`/`import` lifecycle, and subcommand error routing under `/dev/null` `stdin`, and verify with `cargo test --test cli_e2e`
+- [x] 1.5 Run full verification gates (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `scripts/bench-cold-start.sh` verifying `<20ms` p95 warm latency, `openspec validate wave-7-phase-3-preview-doctor-and-e2e-verification --strict`, and `decisions.py validate --change wave-7-phase-3-preview-doctor-and-e2e-verification --strict`) and confirm all pass cleanly
