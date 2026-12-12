@@ -1,0 +1,16 @@
+---
+id: D-001
+title: Auto-proceed Step 0 planning for wave-6-phase-2-multiline-layout-budget-and-spans
+mode: unattended
+actor: agent
+stage: planning
+status: active
+scope: change:wave-6-phase-2-multiline-layout-budget-and-spans
+created_at: 2026-12-12T11:46:33Z
+---
+
+## Choice
+Proceed directly to phase specs, design, and tasks without interactive explore
+
+## Why
+Parent wave design.md and specs settle all contracts and file scope with 0 open questions and no breaking API or new dependencies
