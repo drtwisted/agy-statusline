@@ -200,7 +200,7 @@ impl Widget for PrBadgeWidget {
 
 #[test]
 fn custom_v2_widget_lifecycle_registry_demand_and_render() {
-    let mut registry = WidgetRegistry::with_builtins();
+    let mut registry = WidgetRegistry::new();
     assert!(registry.is_empty());
 
     registry.register(PrBadgeWidget).unwrap();
@@ -321,6 +321,7 @@ fn custom_v2_widget_lifecycle_registry_demand_and_render() {
         &GlobalConfig::default(),
         RenderEvalOptions {
             merge_target_hidden: true,
+            ..RenderEvalOptions::default()
         },
     );
     assert!(merge_hidden.is_hidden());
