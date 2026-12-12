@@ -31,12 +31,14 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 }
 
 fn default_app() -> WorkbenchApp {
-    WorkbenchApp::new(
+    let mut app = WorkbenchApp::new(
         Config::default(),
         None,
         ConfigStatus::DefaultNewFile,
         RenderOptions::default(),
-    )
+    );
+    app.welcome.open = false;
+    app
 }
 
 fn key(code: KeyCode) -> Event {
@@ -188,6 +190,7 @@ fn settings_local_workbench_prefs_caveat_persistence_and_portable_stripping() {
         ConfigStatus::DefaultNewFile,
         RenderOptions::default(),
     );
+    app.welcome.open = false;
 
     // Open Settings and verify caveat text alongside experimental drag-and-drop checkbox.
     let open_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);

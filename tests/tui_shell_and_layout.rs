@@ -32,12 +32,14 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 }
 
 fn default_app() -> WorkbenchApp {
-    WorkbenchApp::new(
+    let mut app = WorkbenchApp::new(
         Config::default(),
         None,
         ConfigStatus::DefaultNewFile,
         RenderOptions::default(),
-    )
+    );
+    app.welcome.open = false;
+    app
 }
 
 #[test]
