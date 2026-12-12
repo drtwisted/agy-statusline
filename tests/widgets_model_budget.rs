@@ -1,0 +1,637 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+use agy_statusline::config::{
+    Config, GlobalConfig, HideCondition, LineConfig, NumberFormatConfig, NumberFormatMode,
+    WidgetInstance, builtin_presets, widget_ids,
+};
+use agy_statusline::ingest::{
+    ContextWindowPayload, CostPayload, ModelPayload, PayloadDecodeStatus, QuotaBucketPayload,
+    RenderContext, RenderTarget, StdinPayload, decode_stdin_payload,
+};
+use agy_statusline::widgets::{
+    MOCK_NOW_EPOCH_MS, MockScenario, RenderEvalOptions, Severity, SpanRole, WidgetCategory,
+    WidgetOutput, WidgetRegistry,
+};
+use serde_json::json;
+
+const PHASE3_IDS: &[&str] = &[
+    widget_ids::MODEL,
+    widget_ids::CONTEXT_WINDOW,
+    widget_ids::CONTEXT_BAR,
+    widget_ids::TOKENS,
+    widget_ids::QUOTA,
+    widget_ids::COST,
+];
+
+fn assert_escape_free(output: &WidgetOutput, context_label: &str) {
+    if let WidgetOutput::Visible(segment) = output {
+        assert!(
+            !segment.is_empty(),
+            "visible segment must not be empty ({context_label})"
+        );
+        for span in &segment.spans {
+            assert!(
+                !span.text.chars().any(|ch| ch.is_ascii_control()),
+                "span {:?} contains ASCII control character ({context_label})",
+                span.text
+            );
+            assert!(
+                !span.text.contains('\x1b'),
+                "span {:?} contains ESC ({context_label})",
+                span.text
+            );
+        }
+        let plain = segment.plain_text();
+        assert!(
+            !plain.chars().any(|ch| ch.is_ascii_control()),
+            "plain_text {plain:?} contains control chars ({context_label})"
+        );
+    }
+}
+
+fn load_fixture(name: &str) -> RenderContext {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/payloads")
+        .join(name);
+    let bytes = fs::read(&path).expect("read payload fixture");
+    let decoded = decode_stdin_payload(&bytes);
+    assert_eq!(decoded.status, PayloadDecodeStatus::Valid);
+    RenderContext::from_decode_result(decoded, MOCK_NOW_EPOCH_MS)
+}
+
+#[test]
+fn registry_wires_all_23_builtins_including_all_6_phase3_widgets() {
+    let registry = WidgetRegistry::with_builtins();
+    assert_eq!(registry.len(), 23);
+
+    assert_eq!(registry.by_category(WidgetCategory::ModelContext).len(), 3);
+    assert_eq!(registry.by_category(WidgetCategory::UsageBudget).len(), 3);
+
+    for &id in PHASE3_IDS {
+        let desc = registry
+            .descriptor(id)
+            .unwrap_or_else(|| panic!("missing Phase 3 widget {id}"));
+        assert_eq!(desc.id, id);
+        assert!(!desc.display_name.is_empty());
+        assert!(!desc.description.is_empty());
+        assert!(!desc.keywords.is_empty());
+        assert!(
+            desc.options.iter().any(|opt| opt.key == "icon"),
+            "widget {id} should expose 'icon' option"
+        );
+    }
+
+    assert!(
+        registry
+            .search("quota")
+            .iter()
+            .any(|d| d.id == widget_ids::QUOTA)
+    );
+    assert!(
+        registry
+            .search("braille")
+            .iter()
+            .any(|d| d.id == widget_ids::CONTEXT_BAR)
+            || registry
+                .search("progress")
+                .iter()
+                .any(|d| d.id == widget_ids::CONTEXT_BAR)
+    );
+
+    let cfg = Config {
+        lines: vec![LineConfig {
+            widgets: PHASE3_IDS
+                .iter()
+                .copied()
+                .map(WidgetInstance::new)
+                .collect(),
+            ..LineConfig::default()
+        }],
+        ..Config::default()
+    };
+    assert!(
+        registry
+            .demand_for_config(&cfg, RenderTarget::StatusLine)
+            .is_empty()
+    );
+}
+
+#[test]
+fn all_six_phase3_widgets_render_safely_across_mocks_fixtures_presets_and_empty_contexts() {
+    let registry = WidgetRegistry::with_builtins();
+    let globals = GlobalConfig::default();
+    let eval = RenderEvalOptions::default();
+
+    for &scenario in MockScenario::ALL {
+        let ctx = scenario.build_context();
+        for &id in PHASE3_IDS {
+            let out =
+                registry.render_widget(&ctx, &WidgetInstance::new(id), &globals, eval.clone());
+            assert_escape_free(&out, &format!("mock:{scenario}:{id}"));
+        }
+    }
+
+    let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/payloads");
+    let mut fixture_paths: Vec<PathBuf> = fs::read_dir(&fixtures_dir)
+        .expect("read payload fixtures dir")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    fixture_paths.sort();
+    assert_eq!(fixture_paths.len(), 11);
+
+    for path in fixture_paths {
+        let bytes = fs::read(&path).expect("read fixture");
+        let decoded = decode_stdin_payload(&bytes);
+        assert_eq!(decoded.status, PayloadDecodeStatus::Valid);
+        let ctx = RenderContext::from_decode_result(decoded, MOCK_NOW_EPOCH_MS);
+
+        for &id in PHASE3_IDS {
+            let out =
+                registry.render_widget(&ctx, &WidgetInstance::new(id), &globals, eval.clone());
+            assert_escape_free(&out, &format!("fixture:{}:{id}", path.display()));
+        }
+    }
+
+    let empty_ctx = RenderContext::default();
+    for &id in PHASE3_IDS {
+        let out =
+            registry.render_widget(&empty_ctx, &WidgetInstance::new(id), &globals, eval.clone());
+        assert!(out.is_hidden(), "expected {id} to hide on empty context");
+    }
+
+    let working = MockScenario::Working.build_context();
+    for preset in builtin_presets() {
+        for widget in preset
+            .lines
+            .iter()
+            .flat_map(|line| line.widgets.iter())
+            .chain(preset.title.iter().flat_map(|t| t.widgets.iter()))
+        {
+            if PHASE3_IDS.contains(&widget.widget_type.as_str()) {
+                let mut preset_globals = GlobalConfig::default();
+                preset.visual_globals.apply_to(&mut preset_globals);
+                let out = registry.render_widget(&working, widget, &preset_globals, eval.clone());
+                assert_escape_free(
+                    &out,
+                    &format!("preset:{}:{}", preset.id, widget.widget_type),
+                );
+                assert!(out.is_visible());
+            }
+        }
+    }
+}
+
+#[test]
+fn model_widget_covers_display_name_id_effort_raw_and_hide() {
+    let registry = WidgetRegistry::with_builtins();
+    let ctx = load_fixture("quota_buckets_and_cost.json");
+    let globals = GlobalConfig::default();
+
+    let mut inst = WidgetInstance::new(widget_ids::MODEL);
+    inst.options.insert("icon".to_owned(), json!("🤖"));
+
+    let out = registry.render_widget(&ctx, &inst, &globals, RenderEvalOptions::default());
+    assert_eq!(out.plain_text(), "🤖 Claude Opus 4.1 (high)");
+    let seg = out.as_segment().unwrap();
+    assert_eq!(seg.spans[0].role, SpanRole::Icon);
+    assert_eq!(
+        seg.spans
+            .iter()
+            .filter(|s| s.role == SpanRole::Paren)
+            .count(),
+        2
+    );
+
+    inst.options.insert("name_source".to_owned(), json!("id"));
+    inst.options.insert("short_effort".to_owned(), json!(true));
+    let globals_min = GlobalConfig {
+        minimalist: true,
+        ..GlobalConfig::default()
+    };
+    let min_out = registry.render_widget(&ctx, &inst, &globals_min, RenderEvalOptions::default());
+    assert_eq!(min_out.plain_text(), "claude-opus-4-1 (H)");
+
+    inst.options.insert("show_effort".to_owned(), json!(false));
+    inst.raw = Some(false);
+    let no_effort_out =
+        registry.render_widget(&ctx, &inst, &globals_min, RenderEvalOptions::default());
+    assert_eq!(no_effort_out.plain_text(), "🤖 claude-opus-4-1");
+}
+
+#[test]
+fn context_window_and_bar_cover_thresholds_styles_widths_and_number_formats() {
+    let registry = WidgetRegistry::with_builtins();
+    let globals = GlobalConfig::default();
+
+    let nominal_ctx = RenderContext::new(
+        StdinPayload {
+            context_window: Some(ContextWindowPayload {
+                total_input_tokens: Some(63_600),
+                total_output_tokens: Some(10_000),
+                context_window_size: Some(200_000),
+                used_percentage: Some(36.8),
+                remaining_percentage: Some(63.2),
+                ..ContextWindowPayload::default()
+            }),
+            exceeds_200k_tokens: Some(false),
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+
+    let mut win = WidgetInstance::new(widget_ids::CONTEXT_WINDOW);
+    assert_eq!(
+        registry
+            .render_widget(&nominal_ctx, &win, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "ctx 36.8%"
+    );
+    assert_eq!(
+        registry
+            .render_widget(&nominal_ctx, &win, &globals, RenderEvalOptions::default())
+            .as_segment()
+            .unwrap()
+            .severity,
+        Severity::Normal
+    );
+
+    win.options.insert("display".to_owned(), json!("remaining"));
+    assert_eq!(
+        registry
+            .render_widget(&nominal_ctx, &win, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "ctx 63.2% left"
+    );
+
+    win.options.insert("display".to_owned(), json!("tokens"));
+    assert_eq!(
+        registry
+            .render_widget(&nominal_ctx, &win, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "ctx 73.6k/200k"
+    );
+
+    win.options.insert("display".to_owned(), json!("both"));
+    win.number_format = Some(NumberFormatConfig {
+        mode: NumberFormatMode::Whole,
+        decimals: None,
+    });
+    assert_eq!(
+        registry
+            .render_widget(&nominal_ctx, &win, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "ctx 37% (73600/200000)"
+    );
+
+    // exceeds_200k_tokens escalates nominal percentage to Warning
+    let mut escalated_ctx = nominal_ctx.clone();
+    escalated_ctx.payload.exceeds_200k_tokens = Some(true);
+    let escalated = registry.render_widget(
+        &escalated_ctx,
+        &WidgetInstance::new(widget_ids::CONTEXT_WINDOW),
+        &globals,
+        RenderEvalOptions::default(),
+    );
+    assert_eq!(escalated.as_segment().unwrap().severity, Severity::Warning);
+
+    // HighContext (>85%) triggers Critical on both context_window and context_bar
+    let high_ctx = MockScenario::HighContext.build_context();
+    assert_eq!(
+        registry
+            .render_widget(
+                &high_ctx,
+                &WidgetInstance::new(widget_ids::CONTEXT_WINDOW),
+                &globals,
+                RenderEvalOptions::default(),
+            )
+            .as_segment()
+            .unwrap()
+            .severity,
+        Severity::Critical
+    );
+
+    let mut bar = WidgetInstance::new(widget_ids::CONTEXT_BAR);
+    bar.options.insert("width".to_owned(), json!(20));
+    bar.options.insert("style".to_owned(), json!("blocks"));
+    bar.number_format = Some(NumberFormatConfig {
+        mode: NumberFormatMode::Precise,
+        decimals: Some(2),
+    });
+    let bar_out = registry.render_widget(&high_ctx, &bar, &globals, RenderEvalOptions::default());
+    assert_eq!(bar_out.as_segment().unwrap().severity, Severity::Critical);
+    assert_eq!(bar_out.plain_text(), "██████████████████░░ 88.40%");
+
+    // Out-of-bounds clamping (150% -> 100%)
+    let clamped_ctx = RenderContext::new(
+        StdinPayload {
+            context_window: Some(ContextWindowPayload {
+                used_percentage: Some(150.0),
+                ..ContextWindowPayload::default()
+            }),
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+    let mut clamp_bar = WidgetInstance::new(widget_ids::CONTEXT_BAR);
+    clamp_bar.options.insert("width".to_owned(), json!(4));
+    clamp_bar.options.insert("style".to_owned(), json!("ascii"));
+    clamp_bar
+        .options
+        .insert("show_percent".to_owned(), json!(false));
+    assert_eq!(
+        registry
+            .render_widget(
+                &clamped_ctx,
+                &clamp_bar,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "[====]"
+    );
+}
+
+#[test]
+fn tokens_widget_covers_all_modes_scopes_e6_formats_and_zero_hiding() {
+    let registry = WidgetRegistry::with_builtins();
+    let ctx = load_fixture("quota_buckets_and_cost.json");
+    let globals = GlobalConfig::default();
+
+    for (mode, expected) in [
+        ("split", "in:76.4k out:11.8k"),
+        ("total", "tok 88.2k"),
+        ("input", "in 76.4k"),
+        ("output", "out 11.8k"),
+        ("cached", "cached 22k"),
+    ] {
+        let mut inst = WidgetInstance::new(widget_ids::TOKENS);
+        inst.options.insert("mode".to_owned(), json!(mode));
+        assert_eq!(
+            registry
+                .render_widget(&ctx, &inst, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            expected,
+            "mode={mode}"
+        );
+    }
+
+    let mut turn_inst = WidgetInstance::new(widget_ids::TOKENS);
+    turn_inst
+        .options
+        .insert("scope".to_owned(), json!("current_turn"));
+    turn_inst
+        .options
+        .insert("show_cached".to_owned(), json!(true));
+    turn_inst.number_format = Some(NumberFormatConfig {
+        mode: NumberFormatMode::Precise,
+        decimals: None,
+    });
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &turn_inst, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "in:54400 out:5800 (cached:22000)"
+    );
+
+    turn_inst.raw = Some(true);
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &turn_inst, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "54400/5800/22000"
+    );
+
+    // Zero hiding
+    let zero_ctx = RenderContext::new(
+        StdinPayload {
+            context_window: Some(ContextWindowPayload {
+                total_input_tokens: Some(0),
+                total_output_tokens: Some(0),
+                ..ContextWindowPayload::default()
+            }),
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+    let zero_inst =
+        WidgetInstance::new(widget_ids::TOKENS).with_hide_when(vec![HideCondition::Zero]);
+    assert!(
+        registry
+            .render_widget(
+                &zero_ctx,
+                &zero_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .is_hidden()
+    );
+}
+
+#[test]
+fn quota_widget_covers_all_four_selection_modes_on_fixture_and_edge_cases() {
+    let registry = WidgetRegistry::with_builtins();
+    let ctx = load_fixture("quota_buckets_and_cost.json");
+    let globals = GlobalConfig::default();
+
+    // 1. active_model matches "claude-opus-4-1" -> 32% (4h30m), Normal
+    let active_out = registry.render_widget(
+        &ctx,
+        &WidgetInstance::new(widget_ids::QUOTA),
+        &globals,
+        RenderEvalOptions::default(),
+    );
+    assert_eq!(active_out.plain_text(), "32% (4h30m)");
+    assert_eq!(active_out.as_segment().unwrap().severity, Severity::Normal);
+
+    // 2. lowest_remaining skips disabled "gemini-2.5-flash" and chooses "claude-opus-4-1"
+    let mut lowest_inst = WidgetInstance::new(widget_ids::QUOTA);
+    lowest_inst
+        .options
+        .insert("selection".to_owned(), json!("lowest_remaining"));
+    lowest_inst
+        .options
+        .insert("show_bucket_name".to_owned(), json!("always"));
+    lowest_inst
+        .options
+        .insert("unit".to_owned(), json!("amount"));
+    let lowest_out =
+        registry.render_widget(&ctx, &lowest_inst, &globals, RenderEvalOptions::default());
+    assert_eq!(lowest_out.plain_text(), "claude-opus-4-1: 320 (4h30m)");
+
+    // 3. specific (case-insensitive fallback + missing returns Hidden)
+    let mut spec_inst = WidgetInstance::new(widget_ids::QUOTA);
+    spec_inst
+        .options
+        .insert("selection".to_owned(), json!("specific"));
+    spec_inst
+        .options
+        .insert("bucket".to_owned(), json!("GEMINI-2.5-PRO"));
+    spec_inst
+        .options
+        .insert("show_reset".to_owned(), json!(false));
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &spec_inst, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "85%"
+    );
+
+    spec_inst
+        .options
+        .insert("bucket".to_owned(), json!("nonexistent-bucket"));
+    assert!(
+        registry
+            .render_widget(&ctx, &spec_inst, &globals, RenderEvalOptions::default())
+            .is_hidden()
+    );
+
+    // 4. all mode sorted deterministically & bounded by max_buckets; worst severity wins
+    let mut all_inst = WidgetInstance::new(widget_ids::QUOTA);
+    all_inst
+        .options
+        .insert("selection".to_owned(), json!("all"));
+    all_inst.options.insert("max_buckets".to_owned(), json!(3));
+    all_inst
+        .options
+        .insert("show_reset".to_owned(), json!(false));
+    let all_out = registry.render_widget(&ctx, &all_inst, &globals, RenderEvalOptions::default());
+    assert_eq!(
+        all_out.plain_text(),
+        "claude-opus-4-1: 32% | gemini-2.5-flash: 0% (disabled) | gemini-2.5-pro: 85%"
+    );
+    assert_eq!(all_out.as_segment().unwrap().severity, Severity::Critical);
+
+    // Float clamping (NaN -> skipped/--, >1.0 -> 100%, <0.0 -> 0%)
+    let mut odd_quota = BTreeMap::new();
+    odd_quota.insert(
+        "over".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(1.75),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    odd_quota.insert(
+        "nan_bucket".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(f64::NAN),
+            remaining_amount: Some(42.0),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    let odd_ctx = RenderContext::new(
+        StdinPayload {
+            model: Some(ModelPayload {
+                id: Some("over".to_owned()),
+                ..ModelPayload::default()
+            }),
+            quota: odd_quota,
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &odd_ctx,
+                &WidgetInstance::new(widget_ids::QUOTA),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "100%"
+    );
+
+    let mut nan_inst = WidgetInstance::new(widget_ids::QUOTA);
+    nan_inst
+        .options
+        .insert("selection".to_owned(), json!("specific"));
+    nan_inst
+        .options
+        .insert("bucket".to_owned(), json!("nan_bucket"));
+    assert_eq!(
+        registry
+            .render_widget(&odd_ctx, &nan_inst, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "42"
+    );
+}
+
+#[test]
+fn cost_widget_covers_estimated_subagent_e6_modes_and_zero_hiding() {
+    let registry = WidgetRegistry::with_builtins();
+    let ctx = load_fixture("quota_buckets_and_cost.json");
+    let globals = GlobalConfig::default();
+
+    assert_eq!(
+        registry
+            .render_widget(
+                &ctx,
+                &WidgetInstance::new(widget_ids::COST),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "~$4.86"
+    );
+
+    let mut sub_inst = WidgetInstance::new(widget_ids::COST);
+    sub_inst
+        .options
+        .insert("show_subagent".to_owned(), json!(true));
+    sub_inst.number_format = Some(NumberFormatConfig {
+        mode: NumberFormatMode::Precise,
+        decimals: Some(3),
+    });
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &sub_inst, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "~$4.860 (sub: $1.240)"
+    );
+
+    sub_inst
+        .options
+        .insert("show_estimated_tilde".to_owned(), json!(false));
+    sub_inst.number_format = Some(NumberFormatConfig {
+        mode: NumberFormatMode::Whole,
+        decimals: None,
+    });
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &sub_inst, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "$5 (sub: $1)"
+    );
+
+    let zero_ctx = RenderContext::new(
+        StdinPayload {
+            cost: Some(CostPayload {
+                total_usd: Some(0.0),
+                subagent_usd: Some(0.0),
+                estimated: Some(false),
+                ..CostPayload::default()
+            }),
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+    let hide_zero = WidgetInstance::new(widget_ids::COST).with_hide_when(vec![HideCondition::Zero]);
+    assert!(
+        registry
+            .render_widget(
+                &zero_ctx,
+                &hide_zero,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .is_hidden()
+    );
+}

@@ -63,7 +63,7 @@ fn assert_escape_free(output: &WidgetOutput, context_label: &str) {
 #[test]
 fn registry_registers_all_seventeen_phase2_widgets_with_categories_keywords_and_icons() {
     let registry = WidgetRegistry::with_builtins();
-    assert_eq!(registry.len(), PHASE2_IDS.len());
+    assert!(registry.len() >= PHASE2_IDS.len());
 
     assert_eq!(registry.by_category(WidgetCategory::AgentRuntime).len(), 5);
     assert_eq!(registry.by_category(WidgetCategory::ModesControl).len(), 4);
