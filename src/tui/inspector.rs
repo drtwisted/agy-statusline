@@ -200,6 +200,10 @@ pub enum InspectorRow {
     ColorValue { slot: ColorSlot, label: String },
     /// Clear color override back to `None`.
     ColorClear { slot: ColorSlot, label: String },
+    /// Common `WidgetInstance.label` display label override.
+    CommonLabel,
+    /// Reset `WidgetInstance.label` back to `None` and remove legacy `options["label"]`.
+    CommonLabelReset,
     /// Common tri-state boolean (`bold`, `dim`, `dim_parens`, `raw`).
     CommonTriBool {
         field: TriBoolField,
@@ -524,6 +528,10 @@ pub fn build_inspector_rows(app: &WorkbenchApp) -> Vec<InspectorRow> {
     }
 
     rows.push(InspectorRow::SectionHeader("Common Styling".to_owned()));
+    if descriptor.is_some_and(|d| d.capabilities.supports_label) {
+        rows.push(InspectorRow::CommonLabel);
+        rows.push(InspectorRow::CommonLabelReset);
+    }
     rows.push(InspectorRow::ColorMode {
         slot: ColorSlot::Fg,
         label: "fg Mode".to_owned(),
@@ -897,6 +905,26 @@ pub fn apply_inspector_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize)
         InspectorRow::ColorClear { slot, .. } => mutate_inspected_widget(app, |inst| {
             set_color_slot(inst, &slot, None);
         }),
+        InspectorRow::CommonLabel => {
+            if delta != 0 {
+                return false;
+            }
+            let current = resolve_inspected_instance(&app.inspector, &app.config)
+                .map(|inst| effective_editable_label(&app.registry, inst))
+                .unwrap_or_default();
+            app.text_capture = TextCapture::InspectorText { row_index: row_idx };
+            app.text_buffer = current;
+            false
+        }
+        InspectorRow::CommonLabelReset => {
+            if delta != 0 {
+                return false;
+            }
+            mutate_inspected_widget(app, |inst| {
+                inst.label = None;
+                inst.options.remove("label");
+            })
+        }
         InspectorRow::CommonTriBool { field, .. } => {
             let forward = delta >= 0;
             mutate_inspected_widget(app, |inst| {
@@ -1022,14 +1050,32 @@ pub fn commit_text_capture(app: &mut WorkbenchApp) -> bool {
         TextCapture::InspectorText { row_index } => {
             let rows = build_inspector_rows(app);
             match rows.get(row_index) {
-                Some(InspectorRow::OptionText { key, max_len, .. }) => {
+                Some(InspectorRow::CommonLabel) => {
+                    let default_label = resolve_inspected_instance(&app.inspector, &app.config)
+                        .map_or("", |inst| widget_default_label(&app.registry, inst));
+                    mutate_inspected_widget(app, |inst| {
+                        inst.options.remove("label");
+                        inst.label = if buffer == default_label {
+                            None
+                        } else {
+                            Some(buffer)
+                        };
+                    })
+                }
+                Some(InspectorRow::OptionText {
+                    key,
+                    max_len,
+                    default,
+                    ..
+                }) => {
                     let key = *key;
+                    let default = *default;
                     let val: String = match *max_len {
                         Some(limit) => buffer.chars().take(limit).collect(),
                         None => buffer,
                     };
                     mutate_inspected_widget(app, |inst| {
-                        if val.is_empty() {
+                        if val == default {
                             inst.options.remove(key);
                         } else {
                             inst.options.insert(key.to_owned(), Value::String(val));
@@ -1512,6 +1558,53 @@ fn format_inspector_row(
             format!("{prefix}[{label}]"),
             Style::default().fg(Color::DarkGray),
         )),
+        InspectorRow::CommonLabel => {
+            let editing = app.text_capture == TextCapture::InspectorText { row_index: row_idx };
+            let badge = if editing {
+                format!("[{}_]", app.text_buffer)
+            } else {
+                let default = instance.map_or("", |i| widget_default_label(&app.registry, i));
+                let explicit = instance.and_then(|i| {
+                    i.label
+                        .as_deref()
+                        .or_else(|| i.options.get("label").and_then(Value::as_str))
+                });
+                match explicit {
+                    None => {
+                        if default.is_empty() {
+                            "[(none)]".to_owned()
+                        } else {
+                            format!("[{default} (default)]")
+                        }
+                    }
+                    Some("") => {
+                        if default.is_empty() {
+                            "[(none)]".to_owned()
+                        } else {
+                            "[(hidden)]".to_owned()
+                        }
+                    }
+                    Some(val) => format!("[{val}]"),
+                }
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}label: "), key_style),
+                Span::styled(
+                    badge,
+                    if editing {
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        val_style
+                    },
+                ),
+            ])
+        }
+        InspectorRow::CommonLabelReset => Line::from(Span::styled(
+            format!("{prefix}[Reset label]"),
+            Style::default().fg(Color::DarkGray),
+        )),
         InspectorRow::CommonTriBool { field, label } => {
             let val = instance.and_then(|i| match field {
                 TriBoolField::Bold => i.bold,
@@ -1661,6 +1754,22 @@ pub const fn hide_condition_label(cond: HideCondition) -> &'static str {
         HideCondition::Idle => "idle",
         HideCondition::MergeTargetHidden => "merge_target_hidden",
     }
+}
+
+fn widget_default_label(registry: &WidgetRegistry, instance: &WidgetInstance) -> &'static str {
+    registry
+        .get(&instance.widget_type)
+        .map_or("", |w| w.default_label(instance))
+}
+
+fn effective_editable_label(registry: &WidgetRegistry, instance: &WidgetInstance) -> String {
+    if let Some(raw) = instance.label.as_deref() {
+        return raw.to_owned();
+    }
+    if let Some(raw) = instance.options.get("label").and_then(Value::as_str) {
+        return raw.to_owned();
+    }
+    widget_default_label(registry, instance).to_owned()
 }
 
 fn mutate_inspected_widget<F>(app: &mut WorkbenchApp, f: F) -> bool
@@ -2239,5 +2348,406 @@ mod tests {
         assert!(app.config.lines[0].widgets[added_idx].fg.is_some());
         assert!(apply_inspector_row(&mut app, fg_clear_idx, 0));
         assert!(app.config.lines[0].widgets[added_idx].fg.is_none());
+    }
+
+    fn line_text(line: &Line<'_>) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn inspector_common_label_gating_and_no_duplicate_options_label() {
+        let mut app = test_app();
+
+        // Label-capable widgets emit CommonLabel and CommonLabelReset directly under Common Styling.
+        for id in [
+            widget_ids::CONTEXT_WINDOW,
+            widget_ids::MEMORY,
+            widget_ids::MODEL,
+            widget_ids::TOKENS,
+            widget_ids::SESSION_CLOCK,
+        ] {
+            app.inspector.inspect_gallery_widget(id.to_owned());
+            let rows = build_inspector_rows(&app);
+            let common_idx = rows
+                .iter()
+                .position(|r| matches!(r, InspectorRow::SectionHeader(h) if h == "Common Styling"))
+                .expect("Common Styling header");
+            assert_eq!(rows.get(common_idx + 1), Some(&InspectorRow::CommonLabel));
+            assert_eq!(
+                rows.get(common_idx + 2),
+                Some(&InspectorRow::CommonLabelReset)
+            );
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| matches!(r, InspectorRow::OptionText { key: "label", .. })),
+                "{id} must not expose duplicate options.label OptionText row"
+            );
+        }
+
+        // Non-label content/layout widgets omit CommonLabel and CommonLabelReset.
+        for id in [
+            widget_ids::TOOL_CONFIRMATION,
+            widget_ids::LINK,
+            widget_ids::CUSTOM_TEXT,
+            widget_ids::CUSTOM_SYMBOL,
+            widget_ids::SEPARATOR,
+            widget_ids::FLEX_SPACER,
+        ] {
+            app.inspector.inspect_gallery_widget(id.to_owned());
+            let rows = build_inspector_rows(&app);
+            assert!(
+                !rows.iter().any(|r| matches!(
+                    r,
+                    InspectorRow::CommonLabel | InspectorRow::CommonLabelReset
+                )),
+                "{id} must omit CommonLabel and CommonLabelReset"
+            );
+        }
+
+        // TitleSettings omits CommonLabel and CommonLabelReset; StatusLineWidget and TitleWidget include them.
+        app.inspector.inspect_title_settings();
+        let title_settings_rows = build_inspector_rows(&app);
+        assert!(!title_settings_rows.iter().any(|r| matches!(
+            r,
+            InspectorRow::CommonLabel | InspectorRow::CommonLabelReset
+        )));
+
+        app.config.lines[0].widgets = vec![WidgetInstance::new(widget_ids::CONTEXT_WINDOW)];
+        app.inspector.inspect_bar_widget(0, 0);
+        let bar_rows = build_inspector_rows(&app);
+        assert!(bar_rows.contains(&InspectorRow::CommonLabel));
+        assert!(bar_rows.contains(&InspectorRow::CommonLabelReset));
+
+        app.config.title.widgets = vec![WidgetInstance::new(widget_ids::MODEL)];
+        app.inspector.inspect_title_widget(0);
+        let title_rows = build_inspector_rows(&app);
+        assert!(title_rows.contains(&InspectorRow::CommonLabel));
+        assert!(title_rows.contains(&InspectorRow::CommonLabelReset));
+    }
+
+    #[test]
+    fn inspector_common_label_badges_and_dynamic_tokens_default() {
+        let mut app = test_app();
+        let level = app.resolved_color_level();
+
+        // 1. context_window: default "ctx"
+        app.inspector
+            .inspect_gallery_widget(widget_ids::CONTEXT_WINDOW.to_owned());
+        let rows = build_inspector_rows(&app);
+        let label_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabel))
+            .expect("CommonLabel row");
+        let reset_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabelReset))
+            .expect("CommonLabelReset row");
+
+        let rendered_default = format_inspector_row(
+            &rows[label_idx],
+            label_idx,
+            Some(&app.inspector.draft_widget),
+            &app,
+            level,
+            false,
+        );
+        assert_eq!(line_text(&rendered_default), "  label: [ctx (default)]");
+
+        let rendered_reset = format_inspector_row(
+            &rows[reset_idx],
+            reset_idx,
+            Some(&app.inspector.draft_widget),
+            &app,
+            level,
+            false,
+        );
+        assert_eq!(line_text(&rendered_reset), "  [Reset label]");
+        assert_eq!(rendered_reset.spans[0].style.fg, Some(Color::DarkGray));
+
+        // Explicit custom label "C" -> [C]
+        app.inspector.draft_widget.label = Some("C".to_owned());
+        let rendered_custom = format_inspector_row(
+            &rows[label_idx],
+            label_idx,
+            Some(&app.inspector.draft_widget),
+            &app,
+            level,
+            false,
+        );
+        assert_eq!(line_text(&rendered_custom), "  label: [C]");
+
+        // Explicit empty hide "" on non-empty default -> [(hidden)]
+        app.inspector.draft_widget.label = Some(String::new());
+        let rendered_hidden = format_inspector_row(
+            &rows[label_idx],
+            label_idx,
+            Some(&app.inspector.draft_widget),
+            &app,
+            level,
+            false,
+        );
+        assert_eq!(line_text(&rendered_hidden), "  label: [(hidden)]");
+
+        // Active text capture -> [<buffer>_]
+        app.text_capture = TextCapture::InspectorText {
+            row_index: label_idx,
+        };
+        app.text_buffer = "CT".to_owned();
+        let rendered_editing = format_inspector_row(
+            &rows[label_idx],
+            label_idx,
+            Some(&app.inspector.draft_widget),
+            &app,
+            level,
+            true,
+        );
+        assert_eq!(line_text(&rendered_editing), "> label: [CT_]");
+        assert_eq!(rendered_editing.spans[1].style.fg, Some(Color::Yellow));
+        app.text_capture = TextCapture::None;
+        app.text_buffer.clear();
+
+        // 2. model: default "" -> [(none)] for both None and Some("")
+        app.inspector
+            .inspect_gallery_widget(widget_ids::MODEL.to_owned());
+        let model_rows = build_inspector_rows(&app);
+        let model_label_idx = model_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabel))
+            .expect("CommonLabel row");
+        let model_none = format_inspector_row(
+            &model_rows[model_label_idx],
+            model_label_idx,
+            Some(&app.inspector.draft_widget),
+            &app,
+            level,
+            false,
+        );
+        assert_eq!(line_text(&model_none), "  label: [(none)]");
+
+        // 3. tokens: dynamically updates default badge as mode cycles split -> total -> input -> output -> cached
+        app.inspector
+            .inspect_gallery_widget(widget_ids::TOKENS.to_owned());
+        let tok_rows = build_inspector_rows(&app);
+        let mode_idx = tok_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionEnum { key: "mode", .. }))
+            .expect("tokens mode row");
+        let tok_label_idx = tok_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabel))
+            .expect("tokens CommonLabel row");
+
+        let expected = [
+            ("split", "  label: [(none)]"),
+            ("total", "  label: [tok (default)]"),
+            ("input", "  label: [in (default)]"),
+            ("output", "  label: [out (default)]"),
+            ("cached", "  label: [cached (default)]"),
+        ];
+        for (i, (expected_mode, expected_line)) in expected.iter().enumerate() {
+            if i > 0 {
+                assert!(apply_inspector_row(&mut app, mode_idx, 1));
+                assert_eq!(
+                    app.inspector
+                        .draft_widget
+                        .options
+                        .get("mode")
+                        .and_then(Value::as_str),
+                    Some(*expected_mode)
+                );
+            }
+            let rendered = format_inspector_row(
+                &tok_rows[tok_label_idx],
+                tok_label_idx,
+                Some(&app.inspector.draft_widget),
+                &app,
+                level,
+                false,
+            );
+            assert_eq!(line_text(&rendered), *expected_line);
+        }
+    }
+
+    #[test]
+    fn inspector_common_label_edit_hide_normalize_legacy_cleanup_reset_and_undo() {
+        let mut app = test_app();
+        app.config.lines[0].widgets = vec![
+            WidgetInstance::new(widget_ids::CONTEXT_WINDOW),
+            WidgetInstance::new(widget_ids::MODEL),
+            {
+                let mut legacy = WidgetInstance::new(widget_ids::SESSION_CLOCK);
+                legacy.options.insert("label".to_owned(), json!("old"));
+                legacy
+            },
+        ];
+
+        // Inspect context_window (default "ctx") on line 0.
+        app.inspector.inspect_bar_widget(0, 0);
+        let rows = build_inspector_rows(&app);
+        let label_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabel))
+            .expect("CommonLabel row");
+        let reset_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabelReset))
+            .expect("CommonLabelReset row");
+
+        // Horizontal steps (h/l) on CommonLabel and CommonLabelReset are safe no-ops.
+        assert!(!apply_inspector_row(&mut app, label_idx, 1));
+        assert_eq!(app.text_capture, TextCapture::None);
+        assert!(!apply_inspector_row(&mut app, reset_idx, -1));
+        assert_eq!(app.config.lines[0].widgets[0].label, None);
+
+        // Activate CommonLabel -> pre-fills "ctx"; commit "CTX".
+        assert!(!apply_inspector_row(&mut app, label_idx, 0));
+        assert_eq!(
+            app.text_capture,
+            TextCapture::InspectorText {
+                row_index: label_idx
+            }
+        );
+        assert_eq!(app.text_buffer, "ctx");
+        app.text_buffer = "CTX".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CTX"));
+
+        // Re-open -> pre-fills "CTX"; clear to "" -> persists Some("").
+        apply_inspector_row(&mut app, label_idx, 0);
+        assert_eq!(app.text_buffer, "CTX");
+        app.text_buffer.clear();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
+
+        // Reset label -> restores None with undo/redo.
+        assert!(apply_inspector_row(&mut app, reset_idx, 0));
+        assert_eq!(app.config.lines[0].widgets[0].label, None);
+        assert!(app.undo());
+        assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
+        assert!(app.undo());
+        assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CTX"));
+        assert!(app.redo());
+        assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
+        assert!(app.redo());
+        assert_eq!(app.config.lines[0].widgets[0].label, None);
+
+        // Committing exact default "ctx" normalizes to None without pushing a no-op change.
+        let undo_before = app.history.undo_len();
+        apply_inspector_row(&mut app, label_idx, 0);
+        assert_eq!(app.text_buffer, "ctx");
+        assert!(!commit_text_capture(&mut app));
+        assert_eq!(app.config.lines[0].widgets[0].label, None);
+        assert_eq!(app.history.undo_len(), undo_before);
+
+        // Empty-default widget (`model`): "AI" -> Some("AI"), "" -> None.
+        app.inspector.inspect_bar_widget(0, 1);
+        let model_rows = build_inspector_rows(&app);
+        let model_label_idx = model_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabel))
+            .expect("model CommonLabel");
+        apply_inspector_row(&mut app, model_label_idx, 0);
+        assert_eq!(app.text_buffer, "");
+        app.text_buffer = "AI".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(app.config.lines[0].widgets[1].label.as_deref(), Some("AI"));
+        apply_inspector_row(&mut app, model_label_idx, 0);
+        assert_eq!(app.text_buffer, "AI");
+        app.text_buffer.clear();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(app.config.lines[0].widgets[1].label, None);
+
+        // Legacy options["label"] = "old" on session_clock: pre-fills "old", cleans up on edit and reset.
+        app.inspector.inspect_bar_widget(0, 2);
+        let sc_rows = build_inspector_rows(&app);
+        let sc_label_idx = sc_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabel))
+            .expect("session_clock CommonLabel");
+        let sc_reset_idx = sc_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabelReset))
+            .expect("session_clock CommonLabelReset");
+
+        apply_inspector_row(&mut app, sc_label_idx, 0);
+        assert_eq!(app.text_buffer, "old");
+        app.text_buffer = "new".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(app.config.lines[0].widgets[2].label.as_deref(), Some("new"));
+        assert!(!app.config.lines[0].widgets[2].options.contains_key("label"));
+
+        // Undo back to legacy state, then verify [Reset label] clears legacy options["label"].
+        assert!(app.undo());
+        assert_eq!(app.config.lines[0].widgets[2].label, None);
+        assert_eq!(
+            app.config.lines[0].widgets[2].options.get("label"),
+            Some(&json!("old"))
+        );
+        assert!(apply_inspector_row(&mut app, sc_reset_idx, 0));
+        assert_eq!(app.config.lines[0].widgets[2].label, None);
+        assert!(!app.config.lines[0].widgets[2].options.contains_key("label"));
+    }
+
+    #[test]
+    fn inspector_option_text_persists_empty_override_only_for_non_empty_default() {
+        let mut app = test_app();
+
+        // Non-empty default: `cli_version` `prefix` (default "v").
+        app.inspector
+            .inspect_gallery_widget(widget_ids::CLI_VERSION.to_owned());
+        let cv_rows = build_inspector_rows(&app);
+        let prefix_idx = cv_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionText { key: "prefix", .. }))
+            .expect("cli_version prefix OptionText row");
+
+        // Pre-fills default "v"; clearing to "" stores Value::String("").
+        apply_inspector_row(&mut app, prefix_idx, 0);
+        assert_eq!(app.text_buffer, "v");
+        app.text_buffer.clear();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(
+            app.inspector.draft_widget.options.get("prefix"),
+            Some(&json!(""))
+        );
+
+        // Re-opening pre-fills ""; committing "v" removes the option key.
+        apply_inspector_row(&mut app, prefix_idx, 0);
+        assert_eq!(app.text_buffer, "");
+        app.text_buffer = "v".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert!(!app.inspector.draft_widget.options.contains_key("prefix"));
+
+        // Committing non-default value stores it.
+        apply_inspector_row(&mut app, prefix_idx, 0);
+        app.text_buffer = "rel-".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(
+            app.inspector.draft_widget.options.get("prefix"),
+            Some(&json!("rel-"))
+        );
+
+        // Empty default: `custom_text` `text` (default "").
+        app.inspector
+            .inspect_gallery_widget(widget_ids::CUSTOM_TEXT.to_owned());
+        let ct_rows = build_inspector_rows(&app);
+        let text_idx = ct_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionText { key: "text", .. }))
+            .expect("custom_text text OptionText row");
+
+        apply_inspector_row(&mut app, text_idx, 0);
+        app.text_buffer = "HELLO".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(
+            app.inspector.draft_widget.options.get("text"),
+            Some(&json!("HELLO"))
+        );
+
+        apply_inspector_row(&mut app, text_idx, 0);
+        app.text_buffer.clear();
+        assert!(commit_text_capture(&mut app));
+        assert!(!app.inspector.draft_widget.options.contains_key("text"));
     }
 }
