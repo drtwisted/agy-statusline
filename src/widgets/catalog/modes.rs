@@ -2,7 +2,7 @@
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
 use crate::ingest::{RenderContext, SandboxPayload, VimPayload};
-use crate::widgets::catalog::{clean_non_empty, push_icon_prefix};
+use crate::widgets::catalog::{clean_non_empty, push_icon_prefix, push_label_prefix};
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
     WidgetCategory, WidgetDescriptor, WidgetOutput, effective_raw,
@@ -88,6 +88,7 @@ static MODES_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: MODE_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         ..WidgetCapabilities::NONE
     },
 };
@@ -171,6 +172,7 @@ impl Widget for ModesWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(tokens.join(" ")));
 
         let severity = if sandbox.as_deref().is_some_and(is_unrestricted_sandbox) {
@@ -214,6 +216,7 @@ static CYCLE_MODE_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: MODE_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         ..WidgetCapabilities::NONE
     },
 };
@@ -265,6 +268,7 @@ impl Widget for CycleModeWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(display));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(severity))
     }
@@ -301,6 +305,7 @@ static SANDBOX_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: MODE_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         ..WidgetCapabilities::NONE
     },
 };
@@ -353,6 +358,7 @@ impl Widget for SandboxWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(display));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(severity))
     }
@@ -383,6 +389,7 @@ static VIM_MODE_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: MODE_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         ..WidgetCapabilities::NONE
     },
 };
@@ -439,6 +446,7 @@ impl Widget for VimModeWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(display));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(severity))
     }
@@ -826,5 +834,55 @@ mod tests {
             )
             .is_hidden()
         );
+    }
+
+    #[test]
+    fn modes_widgets_support_configurable_labels_and_raw_suppression() {
+        let globals = GlobalConfig::default();
+        let working = MockScenario::Working.build_context();
+
+        for (widget, id, label, expected) in [
+            (
+                &ModesWidget as &dyn Widget,
+                widget_ids::MODES,
+                "mode",
+                "mode auto ws-write vim:NORMAL",
+            ),
+            (
+                &CycleModeWidget as &dyn Widget,
+                widget_ids::CYCLE_MODE,
+                "cyc",
+                "cyc auto",
+            ),
+            (
+                &SandboxWidget as &dyn Widget,
+                widget_ids::SANDBOX,
+                "sb",
+                "sb ws-write",
+            ),
+            (
+                &VimModeWidget as &dyn Widget,
+                widget_ids::VIM_MODE,
+                "vim",
+                "vim NORMAL",
+            ),
+        ] {
+            assert!(widget.descriptor().capabilities.supports_label);
+            let inst = WidgetInstance::new(id).with_label(label);
+            assert_eq!(
+                widget
+                    .render(&working, &inst, &globals, RenderEvalOptions::default())
+                    .plain_text(),
+                expected
+            );
+            let mut raw_inst = inst.clone();
+            raw_inst.raw = Some(true);
+            assert!(
+                !widget
+                    .render(&working, &raw_inst, &globals, RenderEvalOptions::default())
+                    .plain_text()
+                    .starts_with(label)
+            );
+        }
     }
 }

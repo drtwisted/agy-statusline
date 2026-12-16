@@ -526,4 +526,40 @@ mod tests {
             Some("https://github.com/shyguy/agy-statusline")
         );
     }
+
+    #[test]
+    fn layout_widgets_keep_supports_label_false_and_link_preserves_options_label_in_raw_mode() {
+        let ctx = RenderContext::default();
+        let globals = GlobalConfig::default();
+
+        for widget in [
+            &CustomTextWidget as &dyn Widget,
+            &CustomSymbolWidget as &dyn Widget,
+            &SeparatorWidget as &dyn Widget,
+            &FlexSpacerWidget as &dyn Widget,
+            &LinkWidget as &dyn Widget,
+        ] {
+            assert!(!widget.descriptor().capabilities.supports_label);
+        }
+
+        let mut custom_text = WidgetInstance::new(widget_ids::CUSTOM_TEXT).with_label("IGNORED");
+        custom_text
+            .options
+            .insert("text".to_owned(), json!("hello"));
+        assert_eq!(
+            CustomTextWidget
+                .render(&ctx, &custom_text, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "hello"
+        );
+
+        let mut link = WidgetInstance::new(widget_ids::LINK).with_label("IGNORED");
+        link.options
+            .insert("url".to_owned(), json!("https://example.com"));
+        link.options.insert("label".to_owned(), json!("Docs"));
+        link.raw = Some(true);
+        let out = LinkWidget.render(&ctx, &link, &globals, RenderEvalOptions::default());
+        assert_eq!(out.plain_text(), "Docs");
+        assert_eq!(out.as_segment().unwrap().spans[0].role, SpanRole::Value);
+    }
 }

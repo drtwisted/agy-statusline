@@ -11,10 +11,21 @@ pub mod session;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::config::WidgetInstance;
 use crate::widgets::contract::OutputSpan;
 pub use crate::widgets::contract::push_label_prefix;
 use crate::widgets::options::OptionBag;
 use crate::widgets::registry::WidgetRegistry;
+
+/// Returns `true` when `instance` sets an explicit `label` or legacy string `options["label"]`.
+pub(crate) fn has_explicit_label_override(instance: &WidgetInstance) -> bool {
+    instance.label.is_some()
+        || instance
+            .options
+            .get("label")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+}
 
 /// Registers all built-in catalog widgets into `registry`.
 pub(crate) fn register_builtins(registry: &mut WidgetRegistry) {

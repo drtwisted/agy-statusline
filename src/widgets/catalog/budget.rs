@@ -4,7 +4,10 @@ use std::cmp::Ordering;
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
 use crate::ingest::{QuotaBucketPayload, RenderContext};
-use crate::widgets::catalog::{clean_non_empty, push_icon_prefix, sanitize_span_text};
+use crate::widgets::catalog::{
+    clean_non_empty, has_explicit_label_override, push_icon_prefix, push_label_prefix,
+    sanitize_span_text,
+};
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
     WidgetCategory, WidgetDescriptor, WidgetOutput, effective_raw,
@@ -123,6 +126,7 @@ static TOKENS_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: BUDGET_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
@@ -135,6 +139,21 @@ pub struct TokensWidget;
 impl Widget for TokensWidget {
     fn descriptor(&self) -> &'static WidgetDescriptor {
         &TOKENS_DESCRIPTOR
+    }
+
+    fn default_label(&self, instance: &WidgetInstance) -> &'static str {
+        let bag = OptionBag::from_instance(instance);
+        match bag.get_enum(
+            "mode",
+            &["split", "total", "input", "output", "cached"],
+            "split",
+        ) {
+            "total" => "tok",
+            "input" => "in",
+            "output" => "out",
+            "cached" => "cached",
+            _ => "",
+        }
     }
 
     fn render(
@@ -204,30 +223,19 @@ impl Widget for TokensWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         match mode {
             "total" => {
-                if !raw_mode {
-                    spans.push(OutputSpan::label("tok "));
-                }
                 spans.push(OutputSpan::value(format_u64(total_val, nf)));
             }
             "input" => {
-                if !raw_mode {
-                    spans.push(OutputSpan::label("in "));
-                }
                 spans.push(OutputSpan::value(format_u64(in_val, nf)));
             }
             "output" => {
-                if !raw_mode {
-                    spans.push(OutputSpan::label("out "));
-                }
                 spans.push(OutputSpan::value(format_u64(out_val, nf)));
             }
             "cached" => {
-                if !raw_mode {
-                    spans.push(OutputSpan::label("cached "));
-                }
                 spans.push(OutputSpan::value(format_u64(cached_val, nf)));
             }
             _ => {
@@ -413,6 +421,7 @@ static QUOTA_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: BUDGET_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
@@ -496,15 +505,22 @@ impl Widget for QuotaWidget {
             return WidgetOutput::Hidden;
         }
 
-        let include_name = match show_bucket_name {
+        let mut include_name = match show_bucket_name {
             "always" => true,
             "never" => false,
             _ => selection == "all" || fell_back,
         };
+        if has_explicit_label_override(instance)
+            && selected.len() == 1
+            && show_bucket_name == "auto"
+        {
+            include_name = false;
+        }
 
         let mut overall_severity = Severity::Normal;
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         for (idx, bucket) in selected.iter().enumerate() {
             if idx > 0 {
@@ -712,6 +728,7 @@ static COST_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: BUDGET_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
@@ -761,6 +778,7 @@ impl Widget for CostWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         let prefix = if show_estimated_tilde && estimated {
             "~"
@@ -1007,6 +1025,156 @@ mod tests {
                     RenderEvalOptions::default()
                 )
                 .is_hidden()
+        );
+    }
+
+    #[test]
+    fn budget_widgets_configurable_labels_tokens_modes_and_quota_override() {
+        let globals = GlobalConfig::default();
+        let working = MockScenario::Working.build_context();
+
+        assert!(TokensWidget.descriptor().capabilities.supports_label);
+        assert!(QuotaWidget.descriptor().capabilities.supports_label);
+        assert!(CostWidget.descriptor().capabilities.supports_label);
+
+        // tokens mode-aware default_label + outer prefix in split mode + raw suppression.
+        for (mode, expected_default) in [
+            ("split", ""),
+            ("total", "tok"),
+            ("input", "in"),
+            ("output", "out"),
+            ("cached", "cached"),
+        ] {
+            let mut inst = WidgetInstance::new(widget_ids::TOKENS);
+            inst.options.insert("mode".to_owned(), json!(mode));
+            assert_eq!(TokensWidget.default_label(&inst), expected_default);
+        }
+
+        let split_labeled = WidgetInstance::new(widget_ids::TOKENS).with_label("T");
+        assert_eq!(
+            TokensWidget
+                .render(
+                    &working,
+                    &split_labeled,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "T in:64.2k out:9.8k"
+        );
+        let split_hidden = WidgetInstance::new(widget_ids::TOKENS).with_label("");
+        assert_eq!(
+            TokensWidget
+                .render(
+                    &working,
+                    &split_hidden,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "in:64.2k out:9.8k"
+        );
+
+        let mut total_hidden = WidgetInstance::new(widget_ids::TOKENS).with_label("");
+        total_hidden
+            .options
+            .insert("mode".to_owned(), json!("total"));
+        assert_eq!(
+            TokensWidget
+                .render(
+                    &working,
+                    &total_hidden,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "74k"
+        );
+
+        // quota explicit label suppresses single-bucket auto fallback raw bucket key while keeping Wave 5 defaults.
+        let mut fallback_quota = BTreeMap::new();
+        fallback_quota.insert(
+            "gemini-2.5-pro".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.42),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let fallback_ctx = RenderContext::new(
+            StdinPayload {
+                model: Some(ModelPayload {
+                    id: Some("claude-opus-4-1".to_owned()),
+                    ..ModelPayload::default()
+                }),
+                quota: fallback_quota,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        let quota_default = WidgetInstance::new(widget_ids::QUOTA);
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &fallback_ctx,
+                    &quota_default,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "gemini-2.5-pro: 42%"
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &fallback_ctx,
+                    &quota_default.clone().with_label("5h"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h 42%"
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &fallback_ctx,
+                    &quota_default.with_label(""),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "42%"
+        );
+
+        // show_bucket_name = "always" keeps the bucket key even with an explicit label.
+        let mut always_labeled = WidgetInstance::new(widget_ids::QUOTA).with_label("5h");
+        always_labeled
+            .options
+            .insert("show_bucket_name".to_owned(), json!("always"));
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &fallback_ctx,
+                    &always_labeled,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h gemini-2.5-pro: 42%"
+        );
+
+        // cost honors WidgetInstance.label.
+        assert_eq!(
+            CostWidget
+                .render(
+                    &working,
+                    &WidgetInstance::new(widget_ids::COST).with_label("$"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "$ ~$1.42"
         );
     }
 }

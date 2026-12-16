@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
 use crate::ingest::{DataDemand, RenderContext};
-use crate::widgets::catalog::{clean_non_empty, push_icon_prefix};
+use crate::widgets::catalog::{clean_non_empty, push_icon_prefix, push_label_prefix};
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
     WidgetCategory, WidgetDescriptor, WidgetOutput, effective_raw,
@@ -123,6 +123,7 @@ static CWD_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: CWD_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         ..WidgetCapabilities::NONE
     },
 };
@@ -195,6 +196,7 @@ impl Widget for CwdWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(formatted));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(Severity::Normal))
     }
@@ -450,6 +452,7 @@ static TERMINAL_WIDTH_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: TERMINAL_WIDTH_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
     },
@@ -490,6 +493,7 @@ impl Widget for TerminalWidthWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(format_u64(cols as u64, nf)));
         if !raw_mode && show_unit {
             spans.push(OutputSpan::label("c"));
@@ -579,6 +583,7 @@ static MEMORY_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: MEMORY_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
@@ -591,6 +596,10 @@ pub struct MemoryWidget;
 impl Widget for MemoryWidget {
     fn descriptor(&self) -> &'static WidgetDescriptor {
         &MEMORY_DESCRIPTOR
+    }
+
+    fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
+        "RAM"
     }
 
     fn demand(&self, _instance: &WidgetInstance) -> DataDemand {
@@ -648,9 +657,7 @@ impl Widget for MemoryWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
-        if !raw_mode {
-            spans.push(OutputSpan::label("RAM "));
-        }
+        push_label_prefix(self, &mut spans, instance, globals);
 
         match fmt {
             "used" => spans.push(OutputSpan::value(format_bytes_iec(mem.used_bytes, nf))),
@@ -956,6 +963,60 @@ mod tests {
                 RenderEvalOptions::default()
             )
             .is_hidden()
+        );
+    }
+
+    #[test]
+    fn env_widgets_configurable_labels_and_memory_default() {
+        let globals = GlobalConfig::default();
+        let idle = MockScenario::Idle.build_context();
+        let eval = RenderEvalOptions::default().with_home_dir("/Users/shyguy");
+
+        assert!(CwdWidget.descriptor().capabilities.supports_label);
+        assert!(TerminalWidthWidget.descriptor().capabilities.supports_label);
+        assert!(MemoryWidget.descriptor().capabilities.supports_label);
+
+        let mem_inst = WidgetInstance::new(widget_ids::MEMORY);
+        assert_eq!(MemoryWidget.default_label(&mem_inst), "RAM");
+        assert_eq!(
+            MemoryWidget
+                .render(
+                    &idle,
+                    &mem_inst.clone().with_label("mem"),
+                    &globals,
+                    eval.clone()
+                )
+                .plain_text(),
+            "mem 12GiB/32GiB"
+        );
+        assert_eq!(
+            MemoryWidget
+                .render(&idle, &mem_inst.with_label(""), &globals, eval.clone())
+                .plain_text(),
+            "12GiB/32GiB"
+        );
+
+        assert_eq!(
+            CwdWidget
+                .render(
+                    &idle,
+                    &WidgetInstance::new(widget_ids::CWD).with_label("dir"),
+                    &globals,
+                    eval.clone()
+                )
+                .plain_text(),
+            "dir ~/playground/agy-statusline"
+        );
+        assert_eq!(
+            TerminalWidthWidget
+                .render(
+                    &idle,
+                    &WidgetInstance::new(widget_ids::TERMINAL_WIDTH).with_label("w"),
+                    &globals,
+                    eval
+                )
+                .plain_text(),
+            "w 120c"
         );
     }
 }

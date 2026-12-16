@@ -2,7 +2,7 @@
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
 use crate::ingest::RenderContext;
-use crate::widgets::catalog::{clean_non_empty, push_icon_prefix, sanitize_span_text};
+use crate::widgets::catalog::{clean_non_empty, push_icon_prefix, push_label_prefix};
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
     WidgetCategory, WidgetDescriptor, WidgetOutput, effective_raw,
@@ -103,6 +103,7 @@ static MODEL_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: MODEL_CONTEXT_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         ..WidgetCapabilities::NONE
     },
@@ -151,6 +152,7 @@ impl Widget for ModelWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(name));
 
         if show_effort
@@ -317,16 +319,6 @@ static CONTEXT_WINDOW_OPTIONS: &[OptionDescriptor] = &[
         },
         default: OptionDefault::Int(85),
     },
-    OptionDescriptor {
-        key: "label",
-        label: "Label Prefix",
-        description: "Optional text prefix shown before the value when not in raw mode.",
-        kind: OptionKind::Text {
-            placeholder: "ctx",
-            max_len: Some(24),
-        },
-        default: OptionDefault::Text("ctx"),
-    },
 ];
 
 static CONTEXT_WINDOW_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
@@ -339,6 +331,7 @@ static CONTEXT_WINDOW_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: CONTEXT_METRIC_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
@@ -351,6 +344,10 @@ pub struct ContextWindowWidget;
 impl Widget for ContextWindowWidget {
     fn descriptor(&self) -> &'static WidgetDescriptor {
         &CONTEXT_WINDOW_DESCRIPTOR
+    }
+
+    fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
+        "ctx"
     }
 
     fn render(
@@ -405,9 +402,7 @@ impl Widget for ContextWindowWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
-        if !raw_mode && let Some(label) = clean_non_empty(Some(bag.get_str("label", "ctx"))) {
-            spans.push(OutputSpan::label(sanitize_span_text(&format!("{label} "))));
-        }
+        push_label_prefix(self, &mut spans, instance, globals);
 
         match display {
             "remaining" => {
@@ -538,6 +533,7 @@ static CONTEXT_BAR_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: CONTEXT_METRIC_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
     },
@@ -594,6 +590,7 @@ impl Widget for ContextBarWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(bar));
 
         if show_percent {
@@ -790,6 +787,83 @@ mod tests {
                 .render(&bar_ctx, &bar_inst, &globals, RenderEvalOptions::default())
                 .plain_text(),
             "⣿⣿⣿⣿⣀⣀⣀⣀⣀⣀"
+        );
+    }
+
+    #[test]
+    fn model_and_context_widgets_label_precedence_and_retired_option() {
+        let globals = GlobalConfig::default();
+        let working = MockScenario::Working.build_context();
+
+        assert!(ModelWidget.descriptor().capabilities.supports_label);
+        assert!(ContextWindowWidget.descriptor().capabilities.supports_label);
+        assert!(ContextBarWidget.descriptor().capabilities.supports_label);
+        assert!(
+            !ContextWindowWidget
+                .descriptor()
+                .options
+                .iter()
+                .any(|o| o.key == "label")
+        );
+
+        let cw_inst = WidgetInstance::new(widget_ids::CONTEXT_WINDOW);
+        assert_eq!(ContextWindowWidget.default_label(&cw_inst), "ctx");
+        assert_eq!(
+            ContextWindowWidget
+                .render(&working, &cw_inst, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "ctx 37%"
+        );
+
+        // Legacy options.label fallback when WidgetInstance.label is None.
+        let mut legacy_cw = cw_inst.clone();
+        legacy_cw.options.insert("label".to_owned(), json!("C"));
+        assert_eq!(
+            ContextWindowWidget
+                .render(&working, &legacy_cw, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "C 37%"
+        );
+
+        // Explicit WidgetInstance.label = "" hides default and legacy options.label while keeping " left" on remaining.
+        let mut rem_hidden = legacy_cw.with_label("");
+        rem_hidden
+            .options
+            .insert("display".to_owned(), json!("remaining"));
+        assert_eq!(
+            ContextWindowWidget
+                .render(
+                    &working,
+                    &rem_hidden,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "63% left"
+        );
+
+        // model and context_bar honor WidgetInstance.label.
+        assert_eq!(
+            ModelWidget
+                .render(
+                    &working,
+                    &WidgetInstance::new(widget_ids::MODEL).with_label("mdl"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "mdl Claude Opus 4.1 (high)"
+        );
+        assert_eq!(
+            ContextBarWidget
+                .render(
+                    &working,
+                    &WidgetInstance::new(widget_ids::CONTEXT_BAR).with_label("bar"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "bar [====      ] 37%"
         );
     }
 }

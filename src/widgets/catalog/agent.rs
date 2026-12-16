@@ -2,7 +2,7 @@
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
 use crate::ingest::{RenderContext, SubagentPayload};
-use crate::widgets::catalog::{clean_non_empty, push_icon_prefix};
+use crate::widgets::catalog::{clean_non_empty, push_icon_prefix, push_label_prefix};
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
     WidgetCategory, WidgetDescriptor, WidgetOutput, effective_raw,
@@ -78,6 +78,7 @@ static AGENT_STATE_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: AGENT_STATE_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         ..WidgetCapabilities::NONE
     },
@@ -150,6 +151,7 @@ impl Widget for AgentStateWidget {
         let mut spans = Vec::new();
         let has_icon = clean_non_empty(bag.get_non_empty_str("icon")).is_some();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         if !raw_mode && show_indicator && (!has_icon || bag.contains_key("show_indicator")) {
             spans.push(OutputSpan::label(indicator));
@@ -349,6 +351,7 @@ static ACTIVITY_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: ACTIVITY_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
     },
@@ -482,6 +485,7 @@ impl Widget for ActivityWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         if summary_parts.is_empty() {
             let fallback = if signals.is_idle { "idle" } else { "0" };
@@ -562,6 +566,7 @@ static SUBAGENTS_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: SUBAGENTS_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
     },
@@ -573,6 +578,10 @@ pub struct SubagentsWidget;
 impl Widget for SubagentsWidget {
     fn descriptor(&self) -> &'static WidgetDescriptor {
         &SUBAGENTS_DESCRIPTOR
+    }
+
+    fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
+        "sub"
     }
 
     fn render(
@@ -637,9 +646,7 @@ impl Widget for SubagentsWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
-        if !raw_mode {
-            spans.push(OutputSpan::label("sub "));
-        }
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(value_text));
 
         let severity = if active > 0 {
@@ -691,6 +698,7 @@ static TASKS_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: TASKS_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
     },
@@ -777,6 +785,7 @@ impl Widget for TasksWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(parts.join(" ")));
 
         let severity = if pending_count > 0 {
@@ -1174,6 +1183,97 @@ mod tests {
             )
             .plain_text(),
             "reviewer"
+        );
+    }
+
+    #[test]
+    fn agent_widgets_configurable_labels_and_tool_confirmation_boundary() {
+        let globals = GlobalConfig::default();
+        let working = MockScenario::Working.build_context();
+        let confirm = MockScenario::ToolConfirm.build_context();
+
+        // Data widgets report supports_label = true; tool_confirmation stays false.
+        assert!(AgentStateWidget.descriptor().capabilities.supports_label);
+        assert!(ActivityWidget.descriptor().capabilities.supports_label);
+        assert!(SubagentsWidget.descriptor().capabilities.supports_label);
+        assert!(TasksWidget.descriptor().capabilities.supports_label);
+        assert!(
+            !ToolConfirmationWidget
+                .descriptor()
+                .capabilities
+                .supports_label
+        );
+
+        // subagents default_label = "sub", custom override, explicit empty hide, raw suppression
+        let sub_default = WidgetInstance::new(widget_ids::SUBAGENTS);
+        assert_eq!(SubagentsWidget.default_label(&sub_default), "sub");
+        assert_eq!(
+            SubagentsWidget
+                .render(
+                    &working,
+                    &sub_default.clone().with_label("agents"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "agents 1/2"
+        );
+        assert_eq!(
+            SubagentsWidget
+                .render(
+                    &working,
+                    &sub_default.clone().with_label(""),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "1/2"
+        );
+
+        // agent_state, activity, tasks honor WidgetInstance.label
+        assert_eq!(
+            AgentStateWidget
+                .render(
+                    &working,
+                    &WidgetInstance::new(widget_ids::AGENT_STATE).with_label("AG"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "AG > WORKING"
+        );
+        assert_eq!(
+            ActivityWidget
+                .render(
+                    &working,
+                    &WidgetInstance::new(widget_ids::ACTIVITY).with_label("ACT"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "ACT coder:edit_file 1/2 sub 5 tasks"
+        );
+        assert_eq!(
+            TasksWidget
+                .render(
+                    &working,
+                    &WidgetInstance::new(widget_ids::TASKS).with_label("T"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "T tasks:5"
+        );
+
+        // tool_confirmation ignores WidgetInstance.label and keeps options.label under raw = true
+        let mut tc_inst = WidgetInstance::new(widget_ids::TOOL_CONFIRMATION).with_label("IGNORED");
+        tc_inst.options.insert("label".to_owned(), json!("APPROVE"));
+        tc_inst.raw = Some(true);
+        assert_eq!(
+            ToolConfirmationWidget
+                .render(&confirm, &tc_inst, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "APPROVE (run_command)"
         );
     }
 }

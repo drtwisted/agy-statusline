@@ -2,7 +2,9 @@
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
 use crate::ingest::{DataDemand, GitCoreInfo, GitRemoteEndpoint, RenderContext};
-use crate::widgets::catalog::{clean_non_empty, push_icon_prefix, take_graphemes};
+use crate::widgets::catalog::{
+    clean_non_empty, push_icon_prefix, push_label_prefix, take_graphemes,
+};
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
     WidgetCategory, WidgetDescriptor, WidgetOutput, effective_raw,
@@ -239,6 +241,7 @@ static GIT_STATUS_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: GIT_CORE_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         supports_hyperlink: true,
         ..WidgetCapabilities::NONE
@@ -306,6 +309,7 @@ impl Widget for GitStatusWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         let mut branch_span = OutputSpan::value(format_branch_label(core));
         if hyperlink && let Some(url) = git_remote_web_url(ctx) {
@@ -375,6 +379,7 @@ static GIT_BRANCH_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: GIT_BRANCH_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_hyperlink: true,
         ..WidgetCapabilities::NONE
     },
@@ -427,6 +432,7 @@ impl Widget for GitBranchWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         let mut branch_span = OutputSpan::value(format_branch_label(core));
         if hyperlink && let Some(url) = git_remote_web_url(ctx) {
@@ -486,6 +492,7 @@ static GIT_CHANGES_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: GIT_CHANGES_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         ..WidgetCapabilities::NONE
     },
@@ -550,6 +557,7 @@ impl Widget for GitChangesWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         if signals.is_zero {
             spans.push(OutputSpan::muted("clean"));
@@ -617,6 +625,7 @@ static GIT_WORKTREE_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: GIT_WORKTREE_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         ..WidgetCapabilities::NONE
     },
@@ -628,6 +637,10 @@ pub struct GitWorktreeWidget;
 impl Widget for GitWorktreeWidget {
     fn descriptor(&self) -> &'static WidgetDescriptor {
         &GIT_WORKTREE_DESCRIPTOR
+    }
+
+    fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
+        "wt"
     }
 
     fn demand(&self, _instance: &WidgetInstance) -> DataDemand {
@@ -685,9 +698,7 @@ impl Widget for GitWorktreeWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
-        if !raw_mode {
-            spans.push(OutputSpan::label("wt "));
-        }
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(name));
 
         if show_count && wt.worktree_count > 0 {
@@ -769,6 +780,7 @@ static GIT_REMOTE_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: GIT_REMOTE_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         supports_hyperlink: true,
         ..WidgetCapabilities::NONE
@@ -834,6 +846,7 @@ impl Widget for GitRemoteWidget {
         let slug = format_endpoint_label(ep, show_host);
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         let mut slug_span = OutputSpan::value(slug);
         if hyperlink
@@ -1095,6 +1108,76 @@ mod tests {
                 .spans
                 .iter()
                 .all(|s| s.hyperlink.is_none())
+        );
+    }
+
+    #[test]
+    fn git_widgets_configurable_labels_and_worktree_default() {
+        let globals = GlobalConfig::default();
+        let working = MockScenario::Working.build_context();
+
+        for (widget, id, label, expected) in [
+            (
+                &GitStatusWidget as &dyn Widget,
+                widget_ids::GIT_STATUS,
+                "git",
+                "git feat/wave-5-widgets* +2 ~3 ?1 ↑2 ↓1 (+148 -29)",
+            ),
+            (
+                &GitBranchWidget as &dyn Widget,
+                widget_ids::GIT_BRANCH,
+                "br",
+                "br feat/wave-5-widgets* ↑2 ↓1",
+            ),
+            (
+                &GitChangesWidget as &dyn Widget,
+                widget_ids::GIT_CHANGES,
+                "chg",
+                "chg +2 ~3 ?1 (+148 -29)",
+            ),
+            (
+                &GitWorktreeWidget as &dyn Widget,
+                widget_ids::GIT_WORKTREE,
+                "tree",
+                "tree wt-wave5 (2)",
+            ),
+            (
+                &GitRemoteWidget as &dyn Widget,
+                widget_ids::GIT_REMOTE,
+                "rem",
+                "rem shyguy/agy-statusline (fork: drtwisted/agy-statusline)",
+            ),
+        ] {
+            assert!(widget.descriptor().capabilities.supports_label);
+            let inst = WidgetInstance::new(id).with_label(label);
+            assert_eq!(
+                widget
+                    .render(&working, &inst, &globals, RenderEvalOptions::default())
+                    .plain_text(),
+                expected
+            );
+            let mut raw_inst = inst.clone();
+            raw_inst.raw = Some(true);
+            assert!(
+                !widget
+                    .render(&working, &raw_inst, &globals, RenderEvalOptions::default())
+                    .plain_text()
+                    .starts_with(label)
+            );
+        }
+
+        let wt_inst = WidgetInstance::new(widget_ids::GIT_WORKTREE);
+        assert_eq!(GitWorktreeWidget.default_label(&wt_inst), "wt");
+        assert_eq!(
+            GitWorktreeWidget
+                .render(
+                    &working,
+                    &wt_inst.with_label(""),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "wt-wave5 (2)"
         );
     }
 }

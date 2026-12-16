@@ -3,7 +3,8 @@
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
 use crate::ingest::{DataDemand, RenderContext, TranscriptStart};
 use crate::widgets::catalog::{
-    clean_non_empty, push_icon_prefix, take_graphemes, truncate_graphemes_ellipsis,
+    clean_non_empty, has_explicit_label_override, push_icon_prefix, push_label_prefix,
+    take_graphemes, truncate_graphemes_ellipsis,
 };
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
@@ -70,6 +71,7 @@ static CONVERSATION_TITLE_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: SESSION_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         ..WidgetCapabilities::NONE
     },
 };
@@ -109,6 +111,7 @@ impl Widget for ConversationTitleWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(truncated));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(Severity::Normal))
     }
@@ -164,6 +167,7 @@ static ACCOUNT_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: SESSION_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         supports_dim_parens: true,
         ..WidgetCapabilities::NONE
     },
@@ -214,6 +218,7 @@ impl Widget for AccountWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         match display {
             "email" => {
@@ -281,6 +286,7 @@ static CLI_VERSION_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: SESSION_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         ..WidgetCapabilities::NONE
     },
 };
@@ -318,12 +324,15 @@ impl Widget for CliVersionWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
 
         if !raw_mode
+            && !has_explicit_label_override(instance)
             && bag.get_bool("show_product", false)
             && let Some(prod) = product
         {
-            spans.push(OutputSpan::label(format!("{prod} ")));
+            spans.push(OutputSpan::label(prod));
+            spans.push(OutputSpan::normal(" "));
         }
 
         let value = if raw_mode {
@@ -418,6 +427,7 @@ static SESSION_INFO_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: SESSION_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         ..WidgetCapabilities::NONE
     },
 };
@@ -497,6 +507,7 @@ impl Widget for SessionInfoWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(value));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(Severity::Normal))
     }
@@ -506,19 +517,7 @@ impl Widget for SessionInfoWidget {
 // session_clock
 // ---------------------------------------------------------------------------
 
-static SESSION_CLOCK_OPTIONS: &[OptionDescriptor] = &[
-    ICON_OPTION,
-    OptionDescriptor {
-        key: "label",
-        label: "Label",
-        description: "Optional prefix label rendered before the elapsed duration.",
-        kind: OptionKind::Text {
-            placeholder: "",
-            max_len: Some(16),
-        },
-        default: OptionDefault::Text(""),
-    },
-];
+static SESSION_CLOCK_OPTIONS: &[OptionDescriptor] = &[ICON_OPTION];
 
 static SESSION_CLOCK_HIDE_CONDITIONS: &[HideCondition] = &[
     HideCondition::Zero,
@@ -545,6 +544,7 @@ static SESSION_CLOCK_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: SESSION_CLOCK_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: true,
         ..WidgetCapabilities::NONE
     },
 };
@@ -597,10 +597,7 @@ impl Widget for SessionClockWidget {
 
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
-        if !raw_mode && let Some(label) = clean_non_empty(Some(bag.get_str("label", ""))) {
-            spans.push(OutputSpan::label(label));
-            spans.push(OutputSpan::normal(" "));
-        }
+        push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(format_duration_secs(elapsed_secs)));
 
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(Severity::Normal))
@@ -808,6 +805,125 @@ mod tests {
             info.render(&working, &info_inst, &globals, RenderEvalOptions::default())
                 .plain_text(),
             "mock-sess | Implement Wave 5 widget contract | max"
+        );
+    }
+
+    #[test]
+    fn session_widgets_label_precedence_and_retired_clock_option() {
+        let globals = GlobalConfig::default();
+        let working = MockScenario::Working.build_context();
+
+        // session_clock retires options.label descriptor while honoring legacy options.label and WidgetInstance.label.
+        assert!(
+            !SessionClockWidget
+                .descriptor()
+                .options
+                .iter()
+                .any(|o| o.key == "label")
+        );
+        let mut clock_inst = WidgetInstance::new(widget_ids::SESSION_CLOCK);
+        clock_inst.options.insert("label".to_owned(), json!("up"));
+        assert_eq!(
+            SessionClockWidget
+                .render(
+                    &working,
+                    &clock_inst,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "up 24m"
+        );
+        assert_eq!(
+            SessionClockWidget
+                .render(
+                    &working,
+                    &clock_inst.clone().with_label("clk"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "clk 24m"
+        );
+        assert_eq!(
+            SessionClockWidget
+                .render(
+                    &working,
+                    &clock_inst.with_label(""),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "24m"
+        );
+
+        // cli_version default "", show_product when no explicit label, explicit label/"" override show_product.
+        let mut cli_inst = WidgetInstance::new(widget_ids::CLI_VERSION);
+        cli_inst
+            .options
+            .insert("show_product".to_owned(), json!(true));
+        assert_eq!(
+            CliVersionWidget
+                .render(&working, &cli_inst, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "antigravity-cli v2.4.0"
+        );
+        assert_eq!(
+            CliVersionWidget
+                .render(
+                    &working,
+                    &cli_inst.clone().with_label("agy"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "agy v2.4.0"
+        );
+        assert_eq!(
+            CliVersionWidget
+                .render(
+                    &working,
+                    &cli_inst.with_label(""),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "v2.4.0"
+        );
+
+        // conversation_title, account, session_info support WidgetInstance.label.
+        assert_eq!(
+            ConversationTitleWidget
+                .render(
+                    &working,
+                    &WidgetInstance::new(widget_ids::CONVERSATION_TITLE).with_label("chat"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "chat Implement Wave 5 widget contract"
+        );
+        assert_eq!(
+            AccountWidget
+                .render(
+                    &working,
+                    &WidgetInstance::new(widget_ids::ACCOUNT).with_label("acct"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "acct dev@example.com (max)"
+        );
+        assert_eq!(
+            SessionInfoWidget
+                .render(
+                    &working,
+                    &WidgetInstance::new(widget_ids::SESSION_INFO).with_label("sid"),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "sid mock-sess-wo"
         );
     }
 }
