@@ -739,3 +739,266 @@ fn d1_d2_d3_layout_and_link_primitives_sanitise_controls_and_degrade_plain_text(
             .is_hidden()
     );
 }
+
+#[test]
+fn phase4_git_and_layout_widgets_label_classification_and_raw_semantics() {
+    let registry = WidgetRegistry::with_builtins();
+    let working = MockScenario::Working.build_context();
+    let globals = GlobalConfig::default();
+
+    for &id in &[
+        widget_ids::GIT_STATUS,
+        widget_ids::GIT_BRANCH,
+        widget_ids::GIT_CHANGES,
+        widget_ids::GIT_WORKTREE,
+        widget_ids::GIT_REMOTE,
+    ] {
+        assert!(
+            registry.descriptor(id).unwrap().capabilities.supports_label,
+            "{id} must support configurable labels"
+        );
+    }
+
+    for &id in &[
+        widget_ids::CUSTOM_TEXT,
+        widget_ids::CUSTOM_SYMBOL,
+        widget_ids::SEPARATOR,
+        widget_ids::FLEX_SPACER,
+        widget_ids::LINK,
+    ] {
+        assert!(
+            !registry.descriptor(id).unwrap().capabilities.supports_label,
+            "{id} must keep supports_label = false"
+        );
+    }
+
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &WidgetInstance::new(widget_ids::GIT_WORKTREE),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "wt wt-wave5 (2)"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &WidgetInstance::new(widget_ids::GIT_WORKTREE).with_label("tree"),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "tree wt-wave5 (2)"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &WidgetInstance::new(widget_ids::GIT_WORKTREE).with_label(""),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "wt-wave5 (2)"
+    );
+
+    let mut link = WidgetInstance::new(widget_ids::LINK).with_label("IGNORED");
+    link.options
+        .insert("url".to_owned(), json!("https://example.com"));
+    link.options.insert("label".to_owned(), json!("Docs"));
+    link.raw = Some(true);
+    let link_out = registry.render_widget(&working, &link, &globals, RenderEvalOptions::default());
+    assert_eq!(link_out.plain_text(), "Docs");
+    assert_eq!(
+        link_out.as_segment().unwrap().spans[0].role,
+        SpanRole::Value
+    );
+}
+
+#[test]
+fn audit_all_33_builtin_widgets_label_classification_defaults_and_precedence() {
+    let registry = WidgetRegistry::with_builtins();
+    let working = MockScenario::Working.build_context();
+    let confirm = MockScenario::ToolConfirm.build_context();
+    let globals = GlobalConfig::default();
+    let eval = RenderEvalOptions::default().with_home_dir("/Users/shyguy");
+
+    let non_label_ids: BTreeSet<&str> = [
+        widget_ids::TOOL_CONFIRMATION,
+        widget_ids::CUSTOM_TEXT,
+        widget_ids::CUSTOM_SYMBOL,
+        widget_ids::SEPARATOR,
+        widget_ids::FLEX_SPACER,
+        widget_ids::LINK,
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(non_label_ids.len(), 6);
+
+    let mut label_capable_count = 0usize;
+    let mut non_label_count = 0usize;
+
+    for &id in widget_ids::ALL {
+        let widget = registry
+            .get(id)
+            .unwrap_or_else(|| panic!("missing widget {id}"));
+        let desc = widget.descriptor();
+        let expected_supports_label = !non_label_ids.contains(id);
+        assert_eq!(
+            desc.capabilities.supports_label, expected_supports_label,
+            "supports_label mismatch for {id}"
+        );
+        if desc.capabilities.supports_label {
+            label_capable_count += 1;
+        } else {
+            non_label_count += 1;
+        }
+
+        // Retired options.label on context_window and session_clock; retained on tool_confirmation and link.
+        let has_label_option = desc.options.iter().any(|opt| opt.key == "label");
+        let expected_label_option = matches!(id, widget_ids::TOOL_CONFIRMATION | widget_ids::LINK);
+        assert_eq!(
+            has_label_option, expected_label_option,
+            "options.label descriptor mismatch for {id}"
+        );
+
+        // Exact default_label values across all 33 widgets.
+        let base = WidgetInstance::new(id);
+        let expected_default = match id {
+            widget_ids::SUBAGENTS => "sub",
+            widget_ids::MEMORY => "RAM",
+            widget_ids::CONTEXT_WINDOW => "ctx",
+            widget_ids::GIT_WORKTREE => "wt",
+            _ => "",
+        };
+        assert_eq!(
+            widget.default_label(&base),
+            expected_default,
+            "default_label mismatch for {id}"
+        );
+    }
+
+    assert_eq!(label_capable_count, 27);
+    assert_eq!(non_label_count, 6);
+
+    // All 5 tokens mode-aware default labels.
+    let tokens_widget = registry.get(widget_ids::TOKENS).unwrap();
+    for (mode, expected_default) in [
+        ("split", ""),
+        ("total", "tok"),
+        ("input", "in"),
+        ("output", "out"),
+        ("cached", "cached"),
+    ] {
+        let mut inst = WidgetInstance::new(widget_ids::TOKENS);
+        inst.options.insert("mode".to_owned(), json!(mode));
+        assert_eq!(
+            tokens_widget.default_label(&inst),
+            expected_default,
+            "tokens default_label mismatch for mode={mode}"
+        );
+    }
+
+    // Uniform runtime behavior across all 33 widgets:
+    // custom label, control-char sanitization, explicit Some(""), legacy options.label fallback, raw = true.
+    for &id in widget_ids::ALL {
+        let mut base = WidgetInstance::new(id);
+        if id == widget_ids::CUSTOM_TEXT {
+            base.options.insert("text".to_owned(), json!("note"));
+        } else if id == widget_ids::LINK {
+            base.options
+                .insert("url".to_owned(), json!("https://example.com"));
+            base.options.insert("label".to_owned(), json!("Visible"));
+        } else if id == widget_ids::TOOL_CONFIRMATION {
+            base.options.insert("label".to_owned(), json!("Alert"));
+        }
+
+        let ctx = if id == widget_ids::TOOL_CONFIRMATION {
+            &confirm
+        } else {
+            &working
+        };
+
+        if non_label_ids.contains(id) {
+            let ignored = base.clone().with_label("IGNORED\x1b[31m");
+            let out = registry.render_widget(ctx, &ignored, &globals, eval.clone());
+            assert_escape_free(&out, &format!("non_label:{id}"));
+            assert!(
+                !out.plain_text().contains("IGNORED"),
+                "{id} must ignore WidgetInstance.label"
+            );
+
+            if matches!(id, widget_ids::TOOL_CONFIRMATION | widget_ids::LINK) {
+                let mut raw_inst = ignored;
+                raw_inst.raw = Some(true);
+                let raw_out = registry.render_widget(ctx, &raw_inst, &globals, eval.clone());
+                let expected_content = if id == widget_ids::LINK {
+                    "Visible"
+                } else {
+                    "Alert"
+                };
+                assert!(
+                    raw_out.plain_text().contains(expected_content),
+                    "{id} must keep options.label content under raw=true, got {:?}",
+                    raw_out.plain_text()
+                );
+                assert_eq!(raw_out.as_segment().unwrap().spans[0].role, SpanRole::Value);
+            }
+            continue;
+        }
+
+        // Data widget: custom label + ASCII control sanitization.
+        let custom = base.clone().with_label("  TAG\x1b[31m\x07  ");
+        let custom_out = registry.render_widget(ctx, &custom, &globals, eval.clone());
+        assert_escape_free(&custom_out, &format!("custom:{id}"));
+        let custom_seg = custom_out
+            .as_segment()
+            .unwrap_or_else(|| panic!("{id} must be visible in working context"));
+        assert_eq!(custom_seg.spans[0].role, SpanRole::Label, "{id} span[0]");
+        assert_eq!(custom_seg.spans[0].text, "TAG[31m", "{id} sanitized label");
+        assert_eq!(custom_seg.spans[1].role, SpanRole::Normal, "{id} span[1]");
+        assert_eq!(custom_seg.spans[1].text, " ", "{id} spacer");
+
+        // Data widget: legacy options.label fallback when WidgetInstance.label is None.
+        let mut legacy = base.clone();
+        legacy.options.insert("label".to_owned(), json!("LEG"));
+        let legacy_out = registry.render_widget(ctx, &legacy, &globals, eval.clone());
+        assert_escape_free(&legacy_out, &format!("legacy:{id}"));
+        let legacy_seg = legacy_out.as_segment().unwrap();
+        assert_eq!(legacy_seg.spans[0].role, SpanRole::Label, "{id} legacy");
+        assert_eq!(legacy_seg.spans[0].text, "LEG", "{id} legacy text");
+        assert_eq!(legacy_seg.spans[1].text, " ", "{id} legacy spacer");
+
+        // Data widget: explicit Some("") hides default and legacy options.label without enabling raw mode.
+        let hidden_label = legacy.clone().with_label("");
+        let hidden_out = registry.render_widget(ctx, &hidden_label, &globals, eval.clone());
+        assert_escape_free(&hidden_out, &format!("hidden_label:{id}"));
+        assert!(
+            !hidden_out.plain_text().starts_with("LEG "),
+            "{id} explicit Some(\"\") must override legacy options.label"
+        );
+        assert!(
+            !hidden_out.plain_text().starts_with("sub ")
+                && !hidden_out.plain_text().starts_with("RAM ")
+                && !hidden_out.plain_text().starts_with("ctx ")
+                && !hidden_out.plain_text().starts_with("wt "),
+            "{id} explicit Some(\"\") must hide default prefix, got {:?}",
+            hidden_out.plain_text()
+        );
+
+        // Data widget: raw = true suppresses custom/default prefix labels.
+        let mut raw_inst = custom;
+        raw_inst.raw = Some(true);
+        let raw_out = registry.render_widget(ctx, &raw_inst, &globals, eval.clone());
+        assert_escape_free(&raw_out, &format!("raw:{id}"));
+        assert!(
+            !raw_out.plain_text().contains("TAG[31m"),
+            "{id} raw=true must suppress prefix label, got {:?}",
+            raw_out.plain_text()
+        );
+    }
+}

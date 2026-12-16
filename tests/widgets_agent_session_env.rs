@@ -297,3 +297,132 @@ fn raw_minimalist_hide_rules_and_builtin_presets_work_for_phase2_widgets() {
         }
     }
 }
+
+#[test]
+fn phase2_data_widgets_honor_configurable_labels_and_tool_confirmation_boundary() {
+    let registry = WidgetRegistry::with_builtins();
+    let working = MockScenario::Working.build_context();
+    let confirm = MockScenario::ToolConfirm.build_context();
+    let globals = GlobalConfig::default();
+    let eval = RenderEvalOptions::default().with_home_dir("/Users/shyguy");
+
+    // 16 data widgets support labels; tool_confirmation does not.
+    for &id in PHASE2_IDS {
+        let desc = registry.descriptor(id).unwrap();
+        let expected_supports_label = id != widget_ids::TOOL_CONFIRMATION;
+        assert_eq!(
+            desc.capabilities.supports_label, expected_supports_label,
+            "unexpected supports_label for {id}"
+        );
+    }
+
+    // session_clock retired options.label descriptor but still honors legacy options.label and WidgetInstance.label.
+    let clock_desc = registry.descriptor(widget_ids::SESSION_CLOCK).unwrap();
+    assert!(!clock_desc.options.iter().any(|o| o.key == "label"));
+
+    // subagents & memory defaults, custom overrides, explicit "" hiding, and raw suppression.
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &WidgetInstance::new(widget_ids::SUBAGENTS),
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "sub 1/2"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &WidgetInstance::new(widget_ids::SUBAGENTS).with_label("workers"),
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "workers 1/2"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &WidgetInstance::new(widget_ids::SUBAGENTS).with_label(""),
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "1/2"
+    );
+
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &WidgetInstance::new(widget_ids::MEMORY),
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "RAM 18GiB/32GiB"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &WidgetInstance::new(widget_ids::MEMORY).with_label("mem"),
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "mem 18GiB/32GiB"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &WidgetInstance::new(widget_ids::MEMORY).with_label(""),
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "18GiB/32GiB"
+    );
+
+    // cli_version default "", show_product when no explicit label, explicit label/"" overrides show_product.
+    let mut cli_inst = WidgetInstance::new(widget_ids::CLI_VERSION);
+    cli_inst
+        .options
+        .insert("show_product".to_owned(), json!(true));
+    assert_eq!(
+        registry
+            .render_widget(&working, &cli_inst, &globals, eval.clone())
+            .plain_text(),
+        "antigravity-cli v2.4.0"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &working,
+                &cli_inst.clone().with_label("agy"),
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "agy v2.4.0"
+    );
+    assert_eq!(
+        registry
+            .render_widget(&working, &cli_inst.with_label(""), &globals, eval.clone())
+            .plain_text(),
+        "v2.4.0"
+    );
+
+    // tool_confirmation keeps options.label as primary OutputSpan::value under raw = true and ignores WidgetInstance.label.
+    let mut tc_inst = WidgetInstance::new(widget_ids::TOOL_CONFIRMATION).with_label("IGNORED");
+    tc_inst.options.insert("label".to_owned(), json!("APPROVE"));
+    tc_inst.raw = Some(true);
+    let tc_out = registry.render_widget(&confirm, &tc_inst, &globals, eval);
+    assert_eq!(tc_out.plain_text(), "APPROVE (run_command)");
+    assert_eq!(tc_out.as_segment().unwrap().spans[0].role, SpanRole::Value);
+}

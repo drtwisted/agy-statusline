@@ -635,3 +635,142 @@ fn cost_widget_covers_estimated_subagent_e6_modes_and_zero_hiding() {
             .is_hidden()
     );
 }
+
+#[test]
+fn phase3_model_and_budget_widgets_support_configurable_labels() {
+    let registry = WidgetRegistry::with_builtins();
+    let ctx = load_fixture("quota_buckets_and_cost.json");
+    let globals = GlobalConfig::default();
+
+    for &id in PHASE3_IDS {
+        assert!(
+            registry.descriptor(id).unwrap().capabilities.supports_label,
+            "{id} must support configurable labels"
+        );
+    }
+
+    // context_window retired options.label descriptor while honoring legacy options.label and WidgetInstance.label.
+    let cw_desc = registry.descriptor(widget_ids::CONTEXT_WINDOW).unwrap();
+    assert!(!cw_desc.options.iter().any(|o| o.key == "label"));
+
+    let mut legacy_cw = WidgetInstance::new(widget_ids::CONTEXT_WINDOW);
+    legacy_cw.options.insert("label".to_owned(), json!("C"));
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &legacy_cw, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "C 44.1%"
+    );
+
+    let mut rem_hidden = legacy_cw.with_label("");
+    rem_hidden
+        .options
+        .insert("display".to_owned(), json!("remaining"));
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &rem_hidden, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "55.9% left"
+    );
+
+    // tokens honors custom label across all 5 modes (including outer prefix in split mode).
+    for (mode, expected) in [
+        ("split", "T in:76.4k out:11.8k"),
+        ("total", "T 88.2k"),
+        ("input", "T 76.4k"),
+        ("output", "T 11.8k"),
+        ("cached", "T 22k"),
+    ] {
+        let mut inst = WidgetInstance::new(widget_ids::TOKENS).with_label("T");
+        inst.options.insert("mode".to_owned(), json!(mode));
+        assert_eq!(
+            registry
+                .render_widget(&ctx, &inst, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            expected,
+            "mode={mode}"
+        );
+    }
+
+    // quota supports explicit label on single-bucket fallback and preserves multi-bucket "all" mode.
+    let mut fallback_quota = BTreeMap::new();
+    fallback_quota.insert(
+        "gemini-2.5-pro".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(0.42),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    let fallback_ctx = RenderContext::new(
+        StdinPayload {
+            model: Some(ModelPayload {
+                id: Some("claude-opus-4-1".to_owned()),
+                ..ModelPayload::default()
+            }),
+            quota: fallback_quota,
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &fallback_ctx,
+                &WidgetInstance::new(widget_ids::QUOTA).with_label("5h"),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "5h 42%"
+    );
+
+    let mut all_labeled = WidgetInstance::new(widget_ids::QUOTA).with_label("Q");
+    all_labeled
+        .options
+        .insert("selection".to_owned(), json!("all"));
+    all_labeled
+        .options
+        .insert("show_reset".to_owned(), json!(false));
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &all_labeled, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "Q claude-opus-4-1: 32% | gemini-2.5-flash: 0% (disabled) | gemini-2.5-pro: 85%"
+    );
+
+    // model, context_bar, cost accept WidgetInstance.label.
+    assert_eq!(
+        registry
+            .render_widget(
+                &ctx,
+                &WidgetInstance::new(widget_ids::MODEL).with_label("M"),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "M Claude Opus 4.1 (high)"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &ctx,
+                &WidgetInstance::new(widget_ids::CONTEXT_BAR).with_label("B"),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "B [====      ] 44.1%"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &ctx,
+                &WidgetInstance::new(widget_ids::COST).with_label("$"),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "$ ~$4.86"
+    );
+}
