@@ -1605,3 +1605,207 @@ fn demo<'a>(_x: &'static str) {
     }
     assert!(checked_non_tui_files > 0);
 }
+
+#[test]
+fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
+    use agy_statusline::config::WidgetInstance;
+
+    let tmp = TempDirGuard::new("journey-inspector-labels");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+
+    let mut initial_cfg = Config::default();
+    initial_cfg.lines[0].widgets = vec![
+        WidgetInstance::new(widget_ids::CONTEXT_WINDOW),
+        WidgetInstance::new(widget_ids::MEMORY),
+        WidgetInstance::new(widget_ids::CLI_VERSION),
+    ];
+    WorkbenchPrefs {
+        welcome_dismissed: true,
+        ..WorkbenchPrefs::default()
+    }
+    .write_to_config(&mut initial_cfg);
+    save_config(&cfg_path, &initial_cfg, SaveOptions::default()).expect("seed config");
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(!app.welcome.open);
+
+    // 1. Inspect `context_window` (#0): default `[ctx (default)]`, edit to `"CTX"`.
+    app.inspector.inspect_bar_widget(0, 0);
+    let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    let init_text = harness::buffer_text(&init_buf);
+    assert!(init_text.contains("label: [ctx (default)]"));
+    assert!(init_text.contains("ctx "));
+
+    let cw_rows = build_inspector_rows(&app);
+    let cw_label_row = cw_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabel))
+        .expect("CommonLabel row");
+    app.inspector.selected_row = cw_label_row;
+    let cw_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Char('C')),
+            key(KeyCode::Char('T')),
+            key(KeyCode::Char('X')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CTX"));
+    let cw_text = harness::buffer_text(&cw_buf);
+    assert!(cw_text.contains("label: [CTX]"));
+    assert!(cw_text.contains("CTX "));
+    assert!(app.last_rendered_status.lines[0].plain.contains("CTX "));
+    assert!(!app.last_rendered_status.lines[0].plain.contains("ctx "));
+
+    // 2. Inspect `memory` (#1): default `[RAM (default)]`, clear to `""` to hide label.
+    app.inspector.inspect_bar_widget(0, 1);
+    let mem_rows = build_inspector_rows(&app);
+    let mem_label_row = mem_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabel))
+        .expect("CommonLabel row");
+    let mem_init_buf = run_headless_events(&mut app, 160, 45, &[]);
+    assert!(harness::buffer_text(&mem_init_buf).contains("label: [RAM (default)]"));
+    assert!(app.last_rendered_status.lines[0].plain.contains("RAM "));
+
+    app.inspector.selected_row = mem_label_row;
+    let mem_hidden_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[1].label.as_deref(), Some(""));
+    let mem_hidden_text = harness::buffer_text(&mem_hidden_buf);
+    assert!(mem_hidden_text.contains("label: [(hidden)]"));
+    assert!(!app.last_rendered_status.lines[0].plain.contains("RAM"));
+
+    // 3. Inspect `cli_version` (#2): clear `prefix` ("v") to `""`, live preview switches v2.4.0 -> 2.4.0.
+    app.inspector.inspect_bar_widget(0, 2);
+    let cv_rows = build_inspector_rows(&app);
+    let prefix_row = cv_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionText { key: "prefix", .. }))
+        .expect("cli_version prefix OptionText row");
+    assert!(app.last_rendered_status.lines[0].plain.contains("v2.4.0"));
+
+    app.inspector.selected_row = prefix_row;
+    let cv_cleared_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(
+        app.config.lines[0].widgets[2].options.get("prefix"),
+        Some(&json!(""))
+    );
+    let cv_cleared_text = harness::buffer_text(&cv_cleared_buf);
+    assert!(cv_cleared_text.contains("[<v>]"));
+    assert!(app.last_rendered_status.lines[0].plain.contains("2.4.0"));
+    assert!(!app.last_rendered_status.lines[0].plain.contains("v2.4.0"));
+
+    // 4. Save via Ctrl+S, inspect serialized JSON, and relaunch from disk.
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('s')]);
+    assert!(!app.is_dirty());
+    let raw_json: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read saved json"))
+            .expect("parse saved json");
+    assert_eq!(raw_json["lines"][0]["widgets"][0]["label"], json!("CTX"));
+    assert_eq!(raw_json["lines"][0]["widgets"][1]["label"], json!(""));
+    assert_eq!(
+        raw_json["lines"][0]["widgets"][2]["options"]["prefix"],
+        json!("")
+    );
+
+    let mut relaunched = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(!relaunched.welcome.open);
+    assert_eq!(relaunched.config, app.config);
+    let _ = run_headless_events(&mut relaunched, 160, 45, &[]);
+    assert!(
+        relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("CTX ")
+    );
+    assert!(
+        !relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("RAM")
+    );
+    assert!(
+        relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("2.4.0")
+    );
+    assert!(
+        !relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("v2.4.0")
+    );
+
+    // 5. Activate [Reset label] on `context_window` and `memory`, save, and verify clean reload.
+    relaunched.inspector.inspect_bar_widget(0, 0);
+    let r_cw_rows = build_inspector_rows(&relaunched);
+    let r_cw_reset = r_cw_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabelReset))
+        .expect("CommonLabelReset");
+    relaunched.inspector.selected_row = r_cw_reset;
+    let reset_cw_buf = run_headless_events(
+        &mut relaunched,
+        160,
+        45,
+        &[key(KeyCode::Char('3')), key(KeyCode::Enter)],
+    );
+    assert_eq!(relaunched.config.lines[0].widgets[0].label, None);
+    assert!(harness::buffer_text(&reset_cw_buf).contains("label: [ctx (default)]"));
+    assert!(
+        relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("ctx ")
+    );
+
+    relaunched.inspector.inspect_bar_widget(0, 1);
+    let r_mem_rows = build_inspector_rows(&relaunched);
+    let r_mem_reset = r_mem_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabelReset))
+        .expect("CommonLabelReset");
+    relaunched.inspector.selected_row = r_mem_reset;
+    let reset_mem_buf = run_headless_events(&mut relaunched, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(relaunched.config.lines[0].widgets[1].label, None);
+    assert!(harness::buffer_text(&reset_mem_buf).contains("label: [RAM (default)]"));
+    assert!(
+        relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("RAM ")
+    );
+
+    let _ = run_headless_events(&mut relaunched, 160, 45, &[ctrl_key('s')]);
+    let reloaded = load_config(&cfg_path);
+    assert_eq!(reloaded.status, ConfigStatus::Healthy);
+    assert_eq!(reloaded.config, relaunched.config);
+    let reset_json: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read reset json"))
+            .expect("parse reset json");
+    assert!(reset_json["lines"][0]["widgets"][0].get("label").is_none());
+    assert!(reset_json["lines"][0]["widgets"][1].get("label").is_none());
+}

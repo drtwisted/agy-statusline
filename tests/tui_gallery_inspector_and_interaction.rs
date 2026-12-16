@@ -1,6 +1,8 @@
 mod harness;
 
-use agy_statusline::config::{ColorSpec, Config, ConfigStatus, HideCondition, widget_ids};
+use agy_statusline::config::{
+    ColorSpec, Config, ConfigStatus, HideCondition, WidgetInstance, widget_ids,
+};
 use agy_statusline::render::RenderOptions;
 use agy_statusline::tui::inspector::{
     ColorPickerMode, ColorSlot, InspectorRow, TriBoolField, build_inspector_rows,
@@ -13,6 +15,7 @@ use agy_statusline::widgets::MockScenario;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use serde_json::json;
 
 fn default_app() -> WorkbenchApp {
     let mut app = WorkbenchApp::new(
@@ -828,4 +831,291 @@ fn shift_arrow_reordering_and_hover_feedback_preference_suppression() {
     assert!(place_text.contains("[ACTIVE]"));
     assert!(!place_text.contains("[PLACE]"));
     assert!(!place_text.contains("[SWAP]"));
+}
+
+#[test]
+fn inspector_label_gating_dynamic_tokens_badge_and_editing_with_undo() {
+    let mut app = default_app();
+
+    // Verify supports_label gating and zero duplicate options.label rows.
+    for id in [
+        widget_ids::CONTEXT_WINDOW,
+        widget_ids::MEMORY,
+        widget_ids::MODEL,
+        widget_ids::TOKENS,
+        widget_ids::SESSION_CLOCK,
+    ] {
+        app.inspector.inspect_gallery_widget(id.to_owned());
+        let rows = build_inspector_rows(&app);
+        assert!(
+            rows.contains(&InspectorRow::CommonLabel),
+            "{id} CommonLabel"
+        );
+        assert!(
+            rows.contains(&InspectorRow::CommonLabelReset),
+            "{id} CommonLabelReset"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r, InspectorRow::OptionText { key: "label", .. })),
+            "{id} should not expose duplicate options.label"
+        );
+    }
+
+    for id in [
+        widget_ids::TOOL_CONFIRMATION,
+        widget_ids::LINK,
+        widget_ids::CUSTOM_TEXT,
+        widget_ids::CUSTOM_SYMBOL,
+        widget_ids::SEPARATOR,
+        widget_ids::FLEX_SPACER,
+    ] {
+        app.inspector.inspect_gallery_widget(id.to_owned());
+        let rows = build_inspector_rows(&app);
+        assert!(
+            !rows.contains(&InspectorRow::CommonLabel),
+            "{id} must omit CommonLabel"
+        );
+        assert!(
+            !rows.contains(&InspectorRow::CommonLabelReset),
+            "{id} must omit CommonLabelReset"
+        );
+    }
+
+    // Dynamic `tokens` default label badge updates live as mode cycles.
+    app.inspector
+        .inspect_gallery_widget(widget_ids::TOKENS.to_owned());
+    let tok_rows = build_inspector_rows(&app);
+    let mode_row = tok_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionEnum { key: "mode", .. }))
+        .expect("tokens mode row");
+
+    let split_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    assert!(harness::buffer_text(&split_buf).contains("label: [(none)]"));
+
+    app.inspector.selected_row = mode_row;
+    for expected_badge in [
+        "label: [tok (default)]",
+        "label: [in (default)]",
+        "label: [out (default)]",
+        "label: [cached (default)]",
+    ] {
+        let buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+        assert!(
+            harness::buffer_text(&buf).contains(expected_badge),
+            "expected {expected_badge} in:\n{}",
+            harness::buffer_text(&buf)
+        );
+    }
+
+    // Edit, hide (""), and reset a non-empty-default bar widget (`context_window`) with undo/redo.
+    app.config.lines[0].widgets = vec![WidgetInstance::new(widget_ids::CONTEXT_WINDOW)];
+    app.inspector.inspect_bar_widget(0, 0);
+    let cw_rows = build_inspector_rows(&app);
+    let label_row = cw_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabel))
+        .expect("CommonLabel row");
+    let reset_row = cw_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabelReset))
+        .expect("CommonLabelReset row");
+
+    let init_buf = run_headless_events(&mut app, 160, 45, &[]);
+    assert!(harness::buffer_text(&init_buf).contains("label: [ctx (default)]"));
+
+    // Open label editor (pre-filled "ctx"), verify [ctx_] active capture, replace with "CTX".
+    app.inspector.selected_row = label_row;
+    let capturing_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert!(harness::buffer_text(&capturing_buf).contains("label: [ctx_]"));
+
+    let custom_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Char('C')),
+            key(KeyCode::Char('T')),
+            key(KeyCode::Char('X')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CTX"));
+    assert!(harness::buffer_text(&custom_buf).contains("label: [CTX]"));
+
+    // Clear label to "" -> persists Some(""), displays [(hidden)], raw stays None.
+    app.inspector.selected_row = label_row;
+    let hidden_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
+    assert_eq!(app.config.lines[0].widgets[0].raw, None);
+    assert!(harness::buffer_text(&hidden_buf).contains("label: [(hidden)]"));
+
+    // Pressing 'l' on [Reset label] is a no-op; Enter resets label to None.
+    app.inspector.selected_row = reset_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
+    let reset_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(app.config.lines[0].widgets[0].label, None);
+    assert!(harness::buffer_text(&reset_buf).contains("label: [ctx (default)]"));
+
+    // Undo / redo steps cleanly across reset -> hidden -> custom.
+    let undo1 = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
+    assert!(harness::buffer_text(&undo1).contains("label: [(hidden)]"));
+
+    let undo2 = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CTX"));
+    assert!(harness::buffer_text(&undo2).contains("label: [CTX]"));
+
+    let redo1 = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
+    assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
+    assert!(harness::buffer_text(&redo1).contains("label: [(hidden)]"));
+}
+
+#[test]
+fn inspector_legacy_options_label_cleanup_and_cli_version_prefix_empty_override() {
+    let mut app = default_app();
+
+    let mut legacy_cw = WidgetInstance::new(widget_ids::CONTEXT_WINDOW);
+    legacy_cw.options.insert("label".to_owned(), json!("old"));
+    let mut legacy_clock = WidgetInstance::new(widget_ids::SESSION_CLOCK);
+    legacy_clock
+        .options
+        .insert("label".to_owned(), json!("clk"));
+    let model_inst = WidgetInstance::new(widget_ids::MODEL);
+    let cli_ver_inst = WidgetInstance::new(widget_ids::CLI_VERSION);
+
+    app.config.lines[0].widgets = vec![legacy_cw, legacy_clock, model_inst, cli_ver_inst];
+
+    // 1. Legacy context_window: pre-fills "old", cleans up options["label"] on edit.
+    app.inspector.inspect_bar_widget(0, 0);
+    let cw_rows = build_inspector_rows(&app);
+    let cw_label_row = cw_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabel))
+        .expect("CommonLabel");
+    let cw_init = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    assert!(harness::buffer_text(&cw_init).contains("label: [old]"));
+
+    app.inspector.selected_row = cw_label_row;
+    let cw_edited = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Char('C')),
+            key(KeyCode::Char('W')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CW"));
+    assert!(!app.config.lines[0].widgets[0].options.contains_key("label"));
+    assert!(harness::buffer_text(&cw_edited).contains("label: [CW]"));
+
+    // 2. Legacy session_clock: [Reset label] removes options["label"] and leaves label = None.
+    app.inspector.inspect_bar_widget(0, 1);
+    let sc_rows = build_inspector_rows(&app);
+    let sc_reset_row = sc_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabelReset))
+        .expect("CommonLabelReset");
+    app.inspector.selected_row = sc_reset_row;
+    let sc_reset = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(app.config.lines[0].widgets[1].label, None);
+    assert!(!app.config.lines[0].widgets[1].options.contains_key("label"));
+    assert!(harness::buffer_text(&sc_reset).contains("label: [(none)]"));
+
+    // 3. Empty-default widget (`model`): "AI" -> Some("AI"), clearing to "" -> None.
+    app.inspector.inspect_bar_widget(0, 2);
+    let m_rows = build_inspector_rows(&app);
+    let m_label_row = m_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabel))
+        .expect("CommonLabel");
+    app.inspector.selected_row = m_label_row;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Char('A')),
+            key(KeyCode::Char('I')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[2].label.as_deref(), Some("AI"));
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[2].label, None);
+
+    // 4. `cli_version.prefix` (default "v"): clearing stores Some(""), restoring "v" removes key.
+    app.inspector.inspect_bar_widget(0, 3);
+    let cv_rows = build_inspector_rows(&app);
+    let prefix_row = cv_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionText { key: "prefix", .. }))
+        .expect("prefix OptionText row");
+    app.inspector.selected_row = prefix_row;
+    let cleared_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(
+        app.config.lines[0].widgets[3].options.get("prefix"),
+        Some(&json!(""))
+    );
+    assert!(harness::buffer_text(&cleared_buf).contains("[<v>]"));
+
+    let restored_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Char('v')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(
+        !app.config.lines[0].widgets[3]
+            .options
+            .contains_key("prefix")
+    );
+    assert!(harness::buffer_text(&restored_buf).contains("[v]"));
 }
