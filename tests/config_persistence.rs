@@ -376,3 +376,73 @@ fn load_and_save_handle_dangling_symlink_without_replacing_link() {
     assert_eq!(loaded.status, ConfigStatus::Healthy);
     assert!(loaded.config.globals.inherit_colors);
 }
+
+#[test]
+fn save_and_load_preserves_widget_labels_empty_override_and_legacy_options() {
+    let temp = TempDirGuard::new("widget_label_roundtrip");
+    let config_path = temp.path().join("settings.json");
+
+    let mut labeled_with_extra = WidgetInstance::new(widget_ids::QUOTA).with_label("5h");
+    labeled_with_extra
+        .extra
+        .insert("future_field".to_owned(), json!("keep"));
+
+    let cfg = Config {
+        lines: vec![LineConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::MODEL),
+                WidgetInstance::new(widget_ids::CONTEXT_WINDOW).with_label(""),
+                labeled_with_extra.clone(),
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    save_config(&config_path, &cfg, SaveOptions::default()).expect("save labeled config");
+    let raw_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+    let widgets_json = raw_json["lines"][0]["widgets"].as_array().unwrap();
+    assert!(widgets_json[0].get("label").is_none());
+    assert_eq!(widgets_json[1].get("label"), Some(&json!("")));
+    assert_eq!(widgets_json[2].get("label"), Some(&json!("5h")));
+    assert_eq!(widgets_json[2].get("future_field"), Some(&json!("keep")));
+
+    let loaded = load_config(&config_path);
+    assert_eq!(loaded.status, ConfigStatus::Healthy);
+    assert_eq!(loaded.config, cfg);
+    assert_eq!(loaded.config.lines[0].widgets[0].label, None);
+    assert_eq!(loaded.config.lines[0].widgets[1].label.as_deref(), Some(""));
+    assert_eq!(
+        loaded.config.lines[0].widgets[2].label.as_deref(),
+        Some("5h")
+    );
+
+    let legacy_path = temp.path().join("legacy_settings.json");
+    let legacy_payload = json!({
+        "schemaVersion": 1,
+        "lines": [
+            {
+                "widgets": [
+                    {
+                        "type": "session_clock",
+                        "options": {
+                            "label": "elapsed"
+                        }
+                    }
+                ]
+            }
+        ]
+    });
+    fs::write(
+        &legacy_path,
+        serde_json::to_string_pretty(&legacy_payload).unwrap(),
+    )
+    .unwrap();
+
+    let legacy_loaded = load_config(&legacy_path);
+    assert_eq!(legacy_loaded.status, ConfigStatus::Healthy);
+    let legacy_widget = &legacy_loaded.config.lines[0].widgets[0];
+    assert_eq!(legacy_widget.label, None);
+    assert_eq!(legacy_widget.options.get("label"), Some(&json!("elapsed")));
+}

@@ -11,7 +11,7 @@ use agy_statusline::widgets::{
     RenderedSegment, Severity, SpanRole, Widget, WidgetCapabilities, WidgetCategory,
     WidgetDescriptor, WidgetOutput, WidgetRegistry, effective_number_format, effective_raw,
     format_bytes_iec, format_currency_usd, format_duration_secs, format_f64, format_percent,
-    format_u64, sanitize_hyperlink_url, should_hide,
+    format_u64, push_label_prefix, resolve_widget_label, sanitize_hyperlink_url, should_hide,
 };
 use serde_json::json;
 
@@ -115,6 +115,7 @@ static PR_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     supported_hide_conditions: PR_HIDE_CONDITIONS,
     capabilities: WidgetCapabilities {
         supports_raw: true,
+        supports_label: false,
         supports_dim_parens: true,
         supports_number_format: true,
         supports_hyperlink: true,
@@ -419,4 +420,140 @@ fn mock_scenarios_are_complete_distinct_and_deterministic() {
     }
 
     assert_eq!(seen_states.len(), 5);
+}
+
+struct DynamicDefaultLabelWidget;
+
+static DYNAMIC_LABEL_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
+    id: "custom_dynamic_metric",
+    display_name: "Custom Dynamic Metric",
+    description: "v2 widget with option-driven default_label and supports_label = true.",
+    category: WidgetCategory::WorkspaceHost,
+    keywords: &["metric", "label", "v2"],
+    options: &[],
+    supported_hide_conditions: &[],
+    capabilities: WidgetCapabilities {
+        supports_raw: true,
+        supports_label: true,
+        ..WidgetCapabilities::NONE
+    },
+};
+
+impl Widget for DynamicDefaultLabelWidget {
+    fn descriptor(&self) -> &'static WidgetDescriptor {
+        &DYNAMIC_LABEL_DESCRIPTOR
+    }
+
+    fn default_label(&self, instance: &WidgetInstance) -> &'static str {
+        match OptionBag::from_instance(instance).get_enum("metric", &["cpu", "gpu"], "cpu") {
+            "gpu" => "gpu",
+            _ => "cpu",
+        }
+    }
+
+    fn render(
+        &self,
+        _ctx: &RenderContext,
+        instance: &WidgetInstance,
+        globals: &GlobalConfig,
+        _eval: RenderEvalOptions,
+    ) -> WidgetOutput {
+        let mut spans = Vec::new();
+        push_label_prefix(self, &mut spans, instance, globals);
+        spans.push(OutputSpan::value("42%"));
+        WidgetOutput::Visible(RenderedSegment::new(spans))
+    }
+}
+
+#[test]
+fn custom_v2_widget_dynamic_default_label_override_and_raw_suppression() {
+    let mut registry = WidgetRegistry::new();
+    registry.register(DynamicDefaultLabelWidget).unwrap();
+
+    let widget = registry.get("custom_dynamic_metric").unwrap();
+    assert!(widget.descriptor().capabilities.supports_label);
+
+    let ctx = MockScenario::Working.build_context();
+    let globals = GlobalConfig::default();
+
+    let cpu_instance = WidgetInstance::new("custom_dynamic_metric");
+    assert_eq!(widget.default_label(&cpu_instance), "cpu");
+    assert_eq!(
+        resolve_widget_label(widget, &cpu_instance, &globals).as_deref(),
+        Some("cpu")
+    );
+    let cpu_out =
+        registry.render_widget(&ctx, &cpu_instance, &globals, RenderEvalOptions::default());
+    assert_eq!(cpu_out.plain_text(), "cpu 42%");
+    let cpu_seg = cpu_out.as_segment().unwrap();
+    assert_eq!(cpu_seg.spans[0], OutputSpan::label("cpu"));
+    assert_eq!(cpu_seg.spans[1], OutputSpan::normal(" "));
+    assert_eq!(cpu_seg.spans[2], OutputSpan::value("42%"));
+
+    let mut gpu_instance = WidgetInstance::new("custom_dynamic_metric");
+    gpu_instance
+        .options
+        .insert("metric".to_owned(), json!("gpu"));
+    assert_eq!(widget.default_label(&gpu_instance), "gpu");
+    assert_eq!(
+        resolve_widget_label(widget, &gpu_instance, &globals).as_deref(),
+        Some("gpu")
+    );
+    let gpu_out =
+        registry.render_widget(&ctx, &gpu_instance, &globals, RenderEvalOptions::default());
+    assert_eq!(gpu_out.plain_text(), "gpu 42%");
+
+    // Top-level label overrides dynamic default_label.
+    let overridden = gpu_instance.clone().with_label("VRAM");
+    assert_eq!(
+        resolve_widget_label(widget, &overridden, &globals).as_deref(),
+        Some("VRAM")
+    );
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &overridden, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "VRAM 42%"
+    );
+
+    // Explicit empty string hides label without enabling raw mode.
+    let hidden_label = gpu_instance.clone().with_label("");
+    assert_eq!(resolve_widget_label(widget, &hidden_label, &globals), None);
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &hidden_label, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "42%"
+    );
+
+    // Raw mode suppresses resolved label (both instance.raw and globals.minimalist).
+    let mut raw_instance = overridden.clone();
+    raw_instance.raw = Some(true);
+    assert_eq!(resolve_widget_label(widget, &raw_instance, &globals), None);
+    assert_eq!(
+        registry
+            .render_widget(&ctx, &raw_instance, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "42%"
+    );
+
+    let minimalist_globals = GlobalConfig {
+        minimalist: true,
+        ..GlobalConfig::default()
+    };
+    assert_eq!(
+        resolve_widget_label(widget, &overridden, &minimalist_globals),
+        None
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &ctx,
+                &overridden,
+                &minimalist_globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "42%"
+    );
 }
