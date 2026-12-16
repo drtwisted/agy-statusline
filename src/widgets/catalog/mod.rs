@@ -12,6 +12,7 @@ pub mod session;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::widgets::contract::OutputSpan;
+pub use crate::widgets::contract::push_label_prefix;
 use crate::widgets::options::OptionBag;
 use crate::widgets::registry::WidgetRegistry;
 

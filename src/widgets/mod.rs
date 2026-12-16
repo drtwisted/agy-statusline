@@ -10,7 +10,8 @@ pub mod registry;
 
 pub use contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, SpanRole, Widget, WidgetCapabilities,
-    WidgetCategory, WidgetDescriptor, WidgetOutput, effective_raw,
+    WidgetCategory, WidgetDescriptor, WidgetOutput, effective_raw, push_label_prefix,
+    resolve_widget_label,
 };
 pub use format::{
     MAX_FORMAT_DECIMALS, effective_number_format, format_bytes_iec, format_currency_usd,

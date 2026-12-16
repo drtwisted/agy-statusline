@@ -367,6 +367,8 @@ impl RenderEvalOptions {
 pub struct WidgetCapabilities {
     /// Honors `raw` / `globals.minimalist` by omitting decorative labels and icons.
     pub supports_raw: bool,
+    /// Honors top-level `label` and default prefix label resolution.
+    pub supports_label: bool,
     /// Emits [`SpanRole::Paren`] spans that respect `dim_parens`.
     pub supports_dim_parens: bool,
     /// Honors `number_format` (`precise`, `compact`, `whole`, `decimals`).
@@ -381,6 +383,7 @@ impl WidgetCapabilities {
     /// Empty capability set with all flags set to `false`.
     pub const NONE: Self = Self {
         supports_raw: false,
+        supports_label: false,
         supports_dim_parens: false,
         supports_number_format: false,
         supports_hyperlink: false,
@@ -414,6 +417,11 @@ pub trait Widget: Send + Sync {
     /// Returns the static descriptor metadata for this widget type.
     fn descriptor(&self) -> &'static WidgetDescriptor;
 
+    /// Returns the widget's default prefix label for `instance`, or `""` when unlabeled.
+    fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
+        ""
+    }
+
     /// Returns additional collector demands required for `instance` beyond static config rules.
     fn demand(&self, _instance: &WidgetInstance) -> DataDemand {
         DataDemand::default()
@@ -435,6 +443,61 @@ pub const fn effective_raw(instance: &WidgetInstance, globals: &GlobalConfig) ->
     match instance.raw {
         Some(raw) => raw,
         None => globals.minimalist,
+    }
+}
+
+/// Strips ASCII control characters and trims whitespace, returning `None` when empty.
+fn clean_label_text(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|ch| !ch.is_ascii_control()).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+/// Resolves the effective display label for `instance` on `widget`.
+///
+/// Enforces `capabilities.supports_label`, suppresses labels under `effective_raw`,
+/// checks `instance.label` -> `instance.options["label"]` -> `widget.default_label(instance)`,
+/// honors explicit empty/blank overrides without falling back, and strips ASCII control bytes.
+#[must_use]
+pub fn resolve_widget_label(
+    widget: &dyn Widget,
+    instance: &WidgetInstance,
+    globals: &GlobalConfig,
+) -> Option<String> {
+    if !widget.descriptor().capabilities.supports_label {
+        return None;
+    }
+    if effective_raw(instance, globals) {
+        return None;
+    }
+    if let Some(raw) = instance.label.as_deref() {
+        return clean_label_text(raw);
+    }
+    if let Some(raw) = instance
+        .options
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+    {
+        return clean_label_text(raw);
+    }
+    clean_label_text(widget.default_label(instance))
+}
+
+/// Appends [`OutputSpan::label`] and a single `" "` [`OutputSpan::normal`] spacer to `spans`
+/// when [`resolve_widget_label`] returns `Some(label)`.
+pub fn push_label_prefix(
+    widget: &dyn Widget,
+    spans: &mut Vec<OutputSpan>,
+    instance: &WidgetInstance,
+    globals: &GlobalConfig,
+) {
+    if let Some(label) = resolve_widget_label(widget, instance, globals) {
+        spans.push(OutputSpan::label(label));
+        spans.push(OutputSpan::normal(" "));
     }
 }
 
@@ -507,5 +570,219 @@ mod tests {
             assert!(!cat.display_name().is_empty());
             assert_eq!(cat.to_string(), cat.display_name());
         }
+    }
+
+    struct LabelCapableWidget;
+
+    static LABEL_CAPABLE_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
+        id: "label_capable_test",
+        display_name: "Label Capable",
+        description: "Test widget supporting labels.",
+        category: WidgetCategory::ModelContext,
+        keywords: &[],
+        options: &[],
+        supported_hide_conditions: &[],
+        capabilities: WidgetCapabilities {
+            supports_raw: true,
+            supports_label: true,
+            ..WidgetCapabilities::NONE
+        },
+    };
+
+    impl Widget for LabelCapableWidget {
+        fn descriptor(&self) -> &'static WidgetDescriptor {
+            &LABEL_CAPABLE_DESCRIPTOR
+        }
+
+        fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
+            "ctx"
+        }
+
+        fn render(
+            &self,
+            _ctx: &RenderContext,
+            _instance: &WidgetInstance,
+            _globals: &GlobalConfig,
+            _eval: RenderEvalOptions,
+        ) -> WidgetOutput {
+            WidgetOutput::Hidden
+        }
+    }
+
+    struct LabelUnsupportedWidget;
+
+    static LABEL_UNSUPPORTED_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
+        id: "label_unsupported_test",
+        display_name: "Label Unsupported",
+        description: "Test widget not supporting labels.",
+        category: WidgetCategory::LayoutComposition,
+        keywords: &[],
+        options: &[],
+        supported_hide_conditions: &[],
+        capabilities: WidgetCapabilities::NONE,
+    };
+
+    impl Widget for LabelUnsupportedWidget {
+        fn descriptor(&self) -> &'static WidgetDescriptor {
+            &LABEL_UNSUPPORTED_DESCRIPTOR
+        }
+
+        fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
+            "ignored"
+        }
+
+        fn render(
+            &self,
+            _ctx: &RenderContext,
+            _instance: &WidgetInstance,
+            _globals: &GlobalConfig,
+            _eval: RenderEvalOptions,
+        ) -> WidgetOutput {
+            WidgetOutput::Hidden
+        }
+    }
+
+    #[test]
+    fn resolve_widget_label_precedence_empty_hiding_and_prefix_spans() {
+        let widget = LabelCapableWidget;
+        let globals = GlobalConfig::default();
+
+        // Both unset -> default_label.
+        let base = WidgetInstance::new("label_capable_test");
+        assert_eq!(
+            resolve_widget_label(&widget, &base, &globals).as_deref(),
+            Some("ctx")
+        );
+
+        let mut spans = Vec::new();
+        push_label_prefix(&widget, &mut spans, &base, &globals);
+        assert_eq!(
+            spans,
+            vec![OutputSpan::label("ctx"), OutputSpan::normal(" ")]
+        );
+
+        // Non-string options["label"] falls back to default_label.
+        let mut non_string_opt = base.clone();
+        non_string_opt
+            .options
+            .insert("label".to_owned(), serde_json::json!(42));
+        assert_eq!(
+            resolve_widget_label(&widget, &non_string_opt, &globals).as_deref(),
+            Some("ctx")
+        );
+
+        // instance.label == None + options["label"] == "old" -> "old".
+        let mut legacy_opt = base.clone();
+        legacy_opt
+            .options
+            .insert("label".to_owned(), serde_json::json!("old"));
+        assert_eq!(
+            resolve_widget_label(&widget, &legacy_opt, &globals).as_deref(),
+            Some("old")
+        );
+
+        // instance.label == None + options["label"] == "" -> None (explicit hide).
+        let mut legacy_empty = base.clone();
+        legacy_empty
+            .options
+            .insert("label".to_owned(), serde_json::json!(""));
+        assert_eq!(resolve_widget_label(&widget, &legacy_empty, &globals), None);
+
+        // instance.label == Some("C") overrides options["label"].
+        let override_top = legacy_opt.clone().with_label("C");
+        assert_eq!(
+            resolve_widget_label(&widget, &override_top, &globals).as_deref(),
+            Some("C")
+        );
+
+        // instance.label == Some("") suppresses options["label"] and default_label.
+        let explicit_hide = legacy_opt.with_label("");
+        assert_eq!(
+            resolve_widget_label(&widget, &explicit_hide, &globals),
+            None
+        );
+        let mut no_spans = Vec::new();
+        push_label_prefix(&widget, &mut no_spans, &explicit_hide, &globals);
+        assert!(no_spans.is_empty());
+    }
+
+    #[test]
+    fn resolve_widget_label_respects_raw_mode_and_supports_label_capability() {
+        let capable = LabelCapableWidget;
+        let unsupported = LabelUnsupportedWidget;
+        let instance = WidgetInstance::new("label_capable_test").with_label("C");
+
+        let mut raw_instance = instance.clone();
+        raw_instance.raw = Some(true);
+        assert_eq!(
+            resolve_widget_label(&capable, &raw_instance, &GlobalConfig::default()),
+            None
+        );
+
+        let minimalist_globals = GlobalConfig {
+            minimalist: true,
+            ..GlobalConfig::default()
+        };
+        assert_eq!(
+            resolve_widget_label(&capable, &instance, &minimalist_globals),
+            None
+        );
+
+        let mut raw_false_instance = instance.clone();
+        raw_false_instance.raw = Some(false);
+        assert_eq!(
+            resolve_widget_label(&capable, &raw_false_instance, &minimalist_globals).as_deref(),
+            Some("C")
+        );
+
+        let mut unsupported_instance =
+            WidgetInstance::new("label_unsupported_test").with_label("Forced");
+        unsupported_instance
+            .options
+            .insert("label".to_owned(), serde_json::json!("AlsoIgnored"));
+        assert_eq!(
+            resolve_widget_label(
+                &unsupported,
+                &unsupported_instance,
+                &GlobalConfig::default()
+            ),
+            None
+        );
+        let mut spans = Vec::new();
+        push_label_prefix(
+            &unsupported,
+            &mut spans,
+            &unsupported_instance,
+            &GlobalConfig::default(),
+        );
+        assert!(spans.is_empty());
+    }
+
+    #[test]
+    fn resolve_widget_label_sanitizes_control_bytes_and_blank_inputs() {
+        let widget = LabelCapableWidget;
+        let globals = GlobalConfig::default();
+
+        let ansi_instance =
+            WidgetInstance::new("label_capable_test").with_label("\x1b[31mGPU\x07\n");
+        assert_eq!(
+            resolve_widget_label(&widget, &ansi_instance, &globals).as_deref(),
+            Some("[31mGPU")
+        );
+
+        let padded_instance = WidgetInstance::new("label_capable_test").with_label("  mem  ");
+        assert_eq!(
+            resolve_widget_label(&widget, &padded_instance, &globals).as_deref(),
+            Some("mem")
+        );
+
+        let mut blank_instance = WidgetInstance::new("label_capable_test").with_label(" \x1b\t\n ");
+        blank_instance
+            .options
+            .insert("label".to_owned(), serde_json::json!("old"));
+        assert_eq!(
+            resolve_widget_label(&widget, &blank_instance, &globals),
+            None
+        );
     }
 }
