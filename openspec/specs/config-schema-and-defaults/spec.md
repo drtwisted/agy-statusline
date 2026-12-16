@@ -55,3 +55,10 @@ Every extensible configuration object (root config, line config, title config, g
 #### Scenario: Deserializing legacy schemaVersion 1 configs without top-level label
 - **WHEN** a `schemaVersion: 1` JSON configuration omits top-level `"label"` while setting `"options": { "label": "elapsed" }`
 - **THEN** deserialization succeeds with `WidgetInstance.label == None` and `options["label"] == "elapsed"` preserved verbatim
+
+### Requirement: Optional universal label field on WidgetInstance
+`WidgetInstance` SHALL include an optional `label` string field (`Option<String>`) serialized under `"label"` whenever `Some`—including explicit empty strings (`Some("")`)—and omitted when `None`, while preserving `schemaVersion: 1` compatibility and lossless `extra` field round-tripping.
+
+#### Scenario: Round-tripping omitted, empty, and non-empty WidgetInstance labels
+- **WHEN** `WidgetInstance` values with `label: None`, `label: Some("")`, and `label: Some("5h")` are serialized to JSON and deserialized back
+- **THEN** `None` omits `"label"`, `Some("")` serializes `"label": ""` and deserializes back to `Some("")`, and `Some("5h")` round-trips identically without affecting `schemaVersion: 1` or `extra`
