@@ -692,6 +692,9 @@ pub struct WidgetInstance {
     /// Render the widget's raw value without decorative prefixes/labels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<bool>,
+    /// Optional custom display label override (`Some("")` hides the widget's default label).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Visual merge behavior with the adjacent widget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<MergeMode>,
@@ -725,6 +728,7 @@ impl WidgetInstance {
             dim: None,
             dim_parens: None,
             raw: None,
+            label: None,
             merge: None,
             number_format: None,
             hide_when: Vec::new(),
@@ -738,6 +742,13 @@ impl WidgetInstance {
     #[must_use]
     pub fn with_hide_when(mut self, hide_when: Vec<HideCondition>) -> Self {
         self.hide_when = hide_when;
+        self
+    }
+
+    /// Attaches a custom display label override to this widget instance.
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
         self
     }
 }
@@ -972,6 +983,7 @@ mod tests {
                             dim: Some(false),
                             dim_parens: Some(true),
                             raw: Some(false),
+                            label: None,
                             merge: Some(MergeMode::Merge),
                             number_format: Some(NumberFormatConfig {
                                 mode: NumberFormatMode::Precise,
@@ -1199,5 +1211,55 @@ mod tests {
         let json_str = serde_json::to_string_pretty(&cfg).unwrap();
         let decoded: Config = serde_json::from_str(&json_str).unwrap();
         assert_eq!(decoded, cfg);
+    }
+
+    #[test]
+    fn widget_instance_label_serialization_builder_and_v1_compatibility() {
+        let none_widget = WidgetInstance::new(widget_ids::MODEL);
+        let none_json = serde_json::to_value(&none_widget).unwrap();
+        assert!(none_json.get("label").is_none());
+        let none_round_trip: WidgetInstance = serde_json::from_value(none_json).unwrap();
+        assert_eq!(none_round_trip.label, None);
+
+        let empty_widget = WidgetInstance::new(widget_ids::MODEL).with_label("");
+        let empty_json = serde_json::to_value(&empty_widget).unwrap();
+        assert_eq!(empty_json.get("label"), Some(&json!("")));
+        let empty_round_trip: WidgetInstance = serde_json::from_value(empty_json).unwrap();
+        assert_eq!(empty_round_trip.label.as_deref(), Some(""));
+
+        let mut custom_widget = WidgetInstance::new(widget_ids::QUOTA).with_label("5h");
+        custom_widget
+            .extra
+            .insert("future_flag".to_owned(), json!(true));
+        let custom_json = serde_json::to_value(&custom_widget).unwrap();
+        assert_eq!(custom_json.get("label"), Some(&json!("5h")));
+        assert_eq!(custom_json.get("future_flag"), Some(&json!(true)));
+        let custom_round_trip: WidgetInstance = serde_json::from_value(custom_json).unwrap();
+        assert_eq!(custom_round_trip, custom_widget);
+
+        let legacy_v1_json = json!({
+            "schemaVersion": 1,
+            "lines": [
+                {
+                    "widgets": [
+                        {
+                            "type": "session_clock",
+                            "options": {
+                                "label": "elapsed"
+                            },
+                            "future_widget_field": { "nested": 1 }
+                        }
+                    ]
+                }
+            ]
+        });
+        let legacy_cfg: Config = serde_json::from_value(legacy_v1_json).unwrap();
+        let legacy_widget = &legacy_cfg.lines[0].widgets[0];
+        assert_eq!(legacy_widget.label, None);
+        assert_eq!(legacy_widget.options.get("label"), Some(&json!("elapsed")));
+        assert_eq!(
+            legacy_widget.extra.get("future_widget_field"),
+            Some(&json!({ "nested": 1 }))
+        );
     }
 }
