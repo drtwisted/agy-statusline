@@ -1,10 +1,10 @@
 [plain]
  > WORKING  |  /Users/shyguy/playground/agy-statusline/src 
- Claude Opus 4.1 (high)  |  [====      ] 37%  |  in:64.2k out:9.8k  |  68% (4h30m)  |  ~$1.42 
+ Claude Opus 4.1 (high)  |  [====      ] 37%  |  in:64.2k out:9.8k  |  5h 68% (4h30m)  |  ~$1.42 
 
 [ansi]
  > WORKING  |  /Users/shyguy/playground/agy-statusline/src 
- Claude Opus 4.1 (<ESC>[2mhigh<ESC>[0m)  |  [====      ] 37%  |  in:64.2k out:9.8k  |  68% (<ESC>[2m4h30m<ESC>[0m)  |  ~$1.42 
+ Claude Opus 4.1 (<ESC>[2mhigh<ESC>[0m)  |  [====      ] 37%  |  in:64.2k out:9.8k  |  5h 68% (<ESC>[2m4h30m<ESC>[0m)  |  ~$1.42 
 
 [title]
 > WORKING | /Users/shyguy/playground/agy-statusline/src | feat/wave-5-widgets* +2 ~3 ?1 ↑2 ↓1 (+1...

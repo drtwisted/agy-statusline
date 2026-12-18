@@ -872,6 +872,7 @@ fn audit_all_33_builtin_widgets_label_classification_defaults_and_precedence() {
             widget_ids::SUBAGENTS => "sub",
             widget_ids::MEMORY => "RAM",
             widget_ids::CONTEXT_WINDOW => "ctx",
+            widget_ids::QUOTA => "5h",
             widget_ids::GIT_WORKTREE => "wt",
             _ => "",
         };

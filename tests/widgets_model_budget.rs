@@ -439,14 +439,14 @@ fn quota_widget_covers_all_four_selection_modes_on_fixture_and_edge_cases() {
     let ctx = load_fixture("quota_buckets_and_cost.json");
     let globals = GlobalConfig::default();
 
-    // 1. active_model matches "claude-opus-4-1" -> 32% (4h30m), Normal
+    // 1. active_model matches "claude-opus-4-1" -> "5h 32% (4h30m)", Normal (legacy windowless fixture preserved)
     let active_out = registry.render_widget(
         &ctx,
         &WidgetInstance::new(widget_ids::QUOTA),
         &globals,
         RenderEvalOptions::default(),
     );
-    assert_eq!(active_out.plain_text(), "32% (4h30m)");
+    assert_eq!(active_out.plain_text(), "5h 32% (4h30m)");
     assert_eq!(active_out.as_segment().unwrap().severity, Severity::Normal);
 
     // 2. lowest_remaining skips disabled "gemini-2.5-flash" and chooses "claude-opus-4-1"
@@ -462,9 +462,9 @@ fn quota_widget_covers_all_four_selection_modes_on_fixture_and_edge_cases() {
         .insert("unit".to_owned(), json!("amount"));
     let lowest_out =
         registry.render_widget(&ctx, &lowest_inst, &globals, RenderEvalOptions::default());
-    assert_eq!(lowest_out.plain_text(), "claude-opus-4-1: 320 (4h30m)");
+    assert_eq!(lowest_out.plain_text(), "5h claude-opus-4-1: 320 (4h30m)");
 
-    // 3. specific (case-insensitive fallback + missing returns Hidden)
+    // 3. specific (case-insensitive fallback + missing returns Hidden); suffixless key -> "quota" label
     let mut spec_inst = WidgetInstance::new(widget_ids::QUOTA);
     spec_inst
         .options
@@ -479,7 +479,7 @@ fn quota_widget_covers_all_four_selection_modes_on_fixture_and_edge_cases() {
         registry
             .render_widget(&ctx, &spec_inst, &globals, RenderEvalOptions::default())
             .plain_text(),
-        "85%"
+        "quota 85%"
     );
 
     spec_inst
@@ -503,7 +503,7 @@ fn quota_widget_covers_all_four_selection_modes_on_fixture_and_edge_cases() {
     let all_out = registry.render_widget(&ctx, &all_inst, &globals, RenderEvalOptions::default());
     assert_eq!(
         all_out.plain_text(),
-        "claude-opus-4-1: 32% | gemini-2.5-flash: 0% (disabled) | gemini-2.5-pro: 85%"
+        "5h claude-opus-4-1: 32% | gemini-2.5-flash: 0% (disabled) | gemini-2.5-pro: 85%"
     );
     assert_eq!(all_out.as_segment().unwrap().severity, Severity::Critical);
 
@@ -545,7 +545,7 @@ fn quota_widget_covers_all_four_selection_modes_on_fixture_and_edge_cases() {
                 RenderEvalOptions::default()
             )
             .plain_text(),
-        "100%"
+        "5h 100%"
     );
 
     let mut nan_inst = WidgetInstance::new(widget_ids::QUOTA);
@@ -559,7 +559,355 @@ fn quota_widget_covers_all_four_selection_modes_on_fixture_and_edge_cases() {
         registry
             .render_widget(&odd_ctx, &nan_inst, &globals, RenderEvalOptions::default())
             .plain_text(),
-        "42"
+        "quota 42"
+    );
+}
+
+#[test]
+fn quota_widget_covers_live_antigravity_windows_families_and_human_labels() {
+    let registry = WidgetRegistry::with_builtins();
+    let globals = GlobalConfig::default();
+
+    let mut live_quota = BTreeMap::new();
+    live_quota.insert(
+        "3p-5h".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(1.0),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    live_quota.insert(
+        "3p-weekly".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(1.0),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    live_quota.insert(
+        "gemini-5h".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(0.794),
+            reset_in_seconds: Some(0),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    live_quota.insert(
+        "gemini-weekly".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(0.757),
+            reset_in_seconds: Some(44_580),
+            ..QuotaBucketPayload::default()
+        },
+    );
+
+    let make_ctx = |model: Option<ModelPayload>, quota: BTreeMap<String, QuotaBucketPayload>| {
+        RenderContext::new(
+            StdinPayload {
+                model,
+                quota,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            MOCK_NOW_EPOCH_MS,
+        )
+    };
+
+    // 1. active_model Gemini family across window: 5h, weekly, any
+    let gemini_ctx = make_ctx(
+        Some(ModelPayload {
+            id: Some("Gemini 4 Hydrogen (Low)".to_owned()),
+            ..ModelPayload::default()
+        }),
+        live_quota.clone(),
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &gemini_ctx,
+                &WidgetInstance::new(widget_ids::QUOTA),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "5h 79.4% (0s)"
+    );
+
+    let mut weekly_inst = WidgetInstance::new(widget_ids::QUOTA);
+    weekly_inst
+        .options
+        .insert("window".to_owned(), json!("weekly"));
+    assert_eq!(
+        registry
+            .render_widget(
+                &gemini_ctx,
+                &weekly_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "7d 75.7% (12h23m)"
+    );
+
+    let mut any_inst = WidgetInstance::new(widget_ids::QUOTA);
+    any_inst.options.insert("window".to_owned(), json!("any"));
+    assert_eq!(
+        registry
+            .render_widget(
+                &gemini_ctx,
+                &any_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "quota 75.7% (12h23m)"
+    );
+
+    // 2. active_model display_name fallback (model.id absent) and 3P family matching
+    let display_gemini_ctx = make_ctx(
+        Some(ModelPayload {
+            display_name: Some("Gemini 2.5 Flash".to_owned()),
+            ..ModelPayload::default()
+        }),
+        live_quota.clone(),
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &display_gemini_ctx,
+                &WidgetInstance::new(widget_ids::QUOTA),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "5h 79.4% (0s)"
+    );
+
+    let claude_ctx = make_ctx(
+        Some(ModelPayload {
+            id: Some("claude-opus-4-1".to_owned()),
+            ..ModelPayload::default()
+        }),
+        live_quota.clone(),
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &claude_ctx,
+                &WidgetInstance::new(widget_ids::QUOTA),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "5h 100%"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &claude_ctx,
+                &weekly_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "7d 100%"
+    );
+
+    // 3. Absent model metadata falls back deterministically without leaking raw keys
+    let no_model_ctx = make_ctx(None, live_quota.clone());
+    assert_eq!(
+        registry
+            .render_widget(
+                &no_model_ctx,
+                &WidgetInstance::new(widget_ids::QUOTA),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "5h 79.4% (0s)"
+    );
+
+    // 4. Missing requested window on windowed payload hides as no_data; specific bypasses filter
+    let mut weekly_only = BTreeMap::new();
+    weekly_only.insert(
+        "gemini-weekly".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(0.757),
+            reset_in_seconds: Some(44_580),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    let weekly_only_ctx = make_ctx(
+        Some(ModelPayload {
+            id: Some("Gemini 4".to_owned()),
+            ..ModelPayload::default()
+        }),
+        weekly_only,
+    );
+    assert!(
+        registry
+            .render_widget(
+                &weekly_only_ctx,
+                &WidgetInstance::new(widget_ids::QUOTA),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .is_hidden()
+    );
+    let mut specific_weekly = WidgetInstance::new(widget_ids::QUOTA);
+    specific_weekly
+        .options
+        .insert("selection".to_owned(), json!("specific"));
+    specific_weekly
+        .options
+        .insert("bucket".to_owned(), json!("gemini-weekly"));
+    assert_eq!(
+        registry
+            .render_widget(
+                &weekly_only_ctx,
+                &specific_weekly,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "7d 75.7% (12h23m)"
+    );
+
+    // 5. Single-mention "all" formatting and show_bucket_name modes
+    let mut all_5h = WidgetInstance::new(widget_ids::QUOTA);
+    all_5h.options.insert("selection".to_owned(), json!("all"));
+    assert_eq!(
+        registry
+            .render_widget(&gemini_ctx, &all_5h, &globals, RenderEvalOptions::default())
+            .plain_text(),
+        "5h 3P 100% | Gemini 79.4% (0s)"
+    );
+
+    let mut all_weekly = all_5h.clone();
+    all_weekly
+        .options
+        .insert("window".to_owned(), json!("weekly"));
+    assert_eq!(
+        registry
+            .render_widget(
+                &gemini_ctx,
+                &all_weekly,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "7d 3P 100% | Gemini 75.7% (12h23m)"
+    );
+
+    let mut all_any = all_5h.clone();
+    all_any.options.insert("window".to_owned(), json!("any"));
+    assert_eq!(
+        registry
+            .render_widget(
+                &gemini_ctx,
+                &all_any,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "3P 5h 100% | 3P 7d 100% | Gemini 5h 79.4% (0s)"
+    );
+
+    // show_bucket_name: human, raw, legacy always, never
+    for (mode, expected_single, expected_all) in [
+        ("auto", "5h 79.4% (0s)", "5h 3P 100% | Gemini 79.4% (0s)"),
+        (
+            "human",
+            "5h Gemini 5h 79.4% (0s)",
+            "5h 3P 5h 100% | Gemini 5h 79.4% (0s)",
+        ),
+        (
+            "raw",
+            "5h gemini-5h: 79.4% (0s)",
+            "5h 3p-5h: 100% | gemini-5h: 79.4% (0s)",
+        ),
+        (
+            "always",
+            "5h gemini-5h: 79.4% (0s)",
+            "5h 3p-5h: 100% | gemini-5h: 79.4% (0s)",
+        ),
+        ("never", "5h 79.4% (0s)", "5h 100% | 79.4% (0s)"),
+    ] {
+        let mut single = WidgetInstance::new(widget_ids::QUOTA);
+        single
+            .options
+            .insert("show_bucket_name".to_owned(), json!(mode));
+        assert_eq!(
+            registry
+                .render_widget(&gemini_ctx, &single, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            expected_single,
+            "single mode={mode}"
+        );
+
+        let mut all = all_5h.clone();
+        all.options
+            .insert("show_bucket_name".to_owned(), json!(mode));
+        assert_eq!(
+            registry
+                .render_widget(&gemini_ctx, &all, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            expected_all,
+            "all mode={mode}"
+        );
+    }
+
+    // 6. Explicit label: "", custom label override, and raw/minimalist suppression
+    assert_eq!(
+        registry
+            .render_widget(
+                &gemini_ctx,
+                &all_5h.clone().with_label(""),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "3P 100% | Gemini 79.4% (0s)"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &gemini_ctx,
+                &WidgetInstance::new(widget_ids::QUOTA).with_label("lim"),
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "lim 79.4% (0s)"
+    );
+
+    let mut raw_inst = WidgetInstance::new(widget_ids::QUOTA);
+    raw_inst.raw = Some(true);
+    assert_eq!(
+        registry
+            .render_widget(
+                &gemini_ctx,
+                &raw_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "79.4% (0s)"
+    );
+
+    let min_globals = GlobalConfig {
+        minimalist: true,
+        ..GlobalConfig::default()
+    };
+    assert_eq!(
+        registry
+            .render_widget(
+                &gemini_ctx,
+                &all_5h,
+                &min_globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "3P 100% | Gemini 79.4% (0s)"
     );
 }
 
