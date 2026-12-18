@@ -3,10 +3,9 @@
 use std::cmp::Ordering;
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
-use crate::ingest::{QuotaBucketPayload, RenderContext};
+use crate::ingest::{ModelPayload, QuotaBucketPayload, RenderContext};
 use crate::widgets::catalog::{
-    clean_non_empty, has_explicit_label_override, push_icon_prefix, push_label_prefix,
-    sanitize_span_text,
+    clean_non_empty, push_icon_prefix, push_label_prefix, sanitize_span_text,
 };
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
@@ -280,7 +279,7 @@ static QUOTA_SELECTIONS: &[EnumVariant] = &[
     EnumVariant {
         value: "active_model",
         label: "Active Model",
-        description: "Match payload.model.id (case-insensitive fallback), else lowest remaining.",
+        description: "Match payload.model.id, then Gemini/3P family in window, else lowest remaining.",
     },
     EnumVariant {
         value: "lowest_remaining",
@@ -296,6 +295,24 @@ static QUOTA_SELECTIONS: &[EnumVariant] = &[
         value: "all",
         label: "All Buckets",
         description: "Render a compact sorted summary across up to max_buckets entries.",
+    },
+];
+
+static QUOTA_WINDOWS: &[EnumVariant] = &[
+    EnumVariant {
+        value: "5h",
+        label: "5-Hour Window",
+        description: "Filter to *-5h buckets and hide if absent on windowed payloads.",
+    },
+    EnumVariant {
+        value: "weekly",
+        label: "Weekly Window",
+        description: "Filter to *-weekly / *-7d buckets and hide if absent on windowed payloads.",
+    },
+    EnumVariant {
+        value: "any",
+        label: "Any Window",
+        description: "Keep all windows and pick lowest remaining in the active family.",
     },
 ];
 
@@ -316,17 +333,22 @@ static QUOTA_BUCKET_NAME_MODES: &[EnumVariant] = &[
     EnumVariant {
         value: "auto",
         label: "Auto",
-        description: "Show bucket label in 'all' mode or when 'active_model' fell back.",
+        description: "Omit tags on single buckets; show humanized tags in 'all' mode.",
     },
     EnumVariant {
-        value: "always",
-        label: "Always",
-        description: "Always include the bucket key label.",
+        value: "human",
+        label: "Humanized",
+        description: "Always show humanized <Family> <Window> tags (raw key for unknown keys).",
+    },
+    EnumVariant {
+        value: "raw",
+        label: "Raw Key",
+        description: "Always show sanitized raw payload bucket keys (legacy alias: 'always').",
     },
     EnumVariant {
         value: "never",
         label: "Never",
-        description: "Never include the bucket key label.",
+        description: "Never show per-bucket name tags.",
     },
 ];
 
@@ -340,6 +362,15 @@ static QUOTA_OPTIONS: &[OptionDescriptor] = &[
             variants: QUOTA_SELECTIONS,
         },
         default: OptionDefault::Text("active_model"),
+    },
+    OptionDescriptor {
+        key: "window",
+        label: "Quota Window",
+        description: "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family.",
+        kind: OptionKind::Enum {
+            variants: QUOTA_WINDOWS,
+        },
+        default: OptionDefault::Text("5h"),
     },
     OptionDescriptor {
         key: "bucket",
@@ -381,7 +412,7 @@ static QUOTA_OPTIONS: &[OptionDescriptor] = &[
     OptionDescriptor {
         key: "show_bucket_name",
         label: "Show Bucket Name",
-        description: "Control whether the quota bucket key label is displayed.",
+        description: "Control per-bucket tags: 'auto', 'human', 'raw' (or legacy 'always'), or 'never'.",
         kind: OptionKind::Enum {
             variants: QUOTA_BUCKET_NAME_MODES,
         },
@@ -436,6 +467,37 @@ impl Widget for QuotaWidget {
         &QUOTA_DESCRIPTOR
     }
 
+    fn default_label(&self, instance: &WidgetInstance) -> &'static str {
+        let bag = OptionBag::from_instance(instance);
+        let selection = bag.get_enum(
+            "selection",
+            &["active_model", "lowest_remaining", "specific", "all"],
+            "active_model",
+        );
+        let window = bag.get_enum("window", &["5h", "weekly", "any"], "5h");
+
+        match selection {
+            "specific" => {
+                let target = clean_non_empty(bag.get_non_empty_str("bucket"));
+                match target.as_deref().and_then(classify_bucket_window) {
+                    Some(QuotaWindow::FiveHour) => "5h",
+                    Some(QuotaWindow::Weekly) => "7d",
+                    None => "quota",
+                }
+            }
+            "all" => match window {
+                "5h" => "5h",
+                "weekly" => "7d",
+                _ => "",
+            },
+            _ => match window {
+                "5h" => "5h",
+                "weekly" => "7d",
+                _ => "quota",
+            },
+        }
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -451,10 +513,18 @@ impl Widget for QuotaWidget {
             &["active_model", "lowest_remaining", "specific", "all"],
             "active_model",
         );
+        let window = bag.get_enum("window", &["5h", "weekly", "any"], "5h");
         let unit = bag.get_enum("unit", &["percent", "amount"], "percent");
         let show_reset = bag.get_bool("show_reset", true);
-        let show_bucket_name =
-            bag.get_enum("show_bucket_name", &["auto", "always", "never"], "auto");
+        let show_bucket_name = match bag.get_enum(
+            "show_bucket_name",
+            &["auto", "human", "raw", "always", "never"],
+            "auto",
+        ) {
+            // Transparent backward-compatible alias for legacy schemaVersion: 1 configs.
+            "always" => "raw",
+            other => other,
+        };
         let max_buckets = usize::try_from(bag.get_int("max_buckets", 1, 8, 3)).unwrap_or(3);
         let warn_pct = bag.get_int("warn_percent", 1, 100, 30) as f64;
         let crit_pct = bag.get_int("critical_percent", 1, 100, 10) as f64;
@@ -465,32 +535,22 @@ impl Widget for QuotaWidget {
             .iter()
             .map(|(k, v)| NormalizedBucket::from_payload(k.as_str(), v))
             .collect();
+        let candidates = filter_buckets_by_window(&buckets, selection, window);
 
-        let (selected, fell_back) = match selection {
+        let selected: Vec<NormalizedBucket<'_>> = match selection {
             "specific" => {
                 let target = clean_non_empty(bag.get_non_empty_str("bucket"));
-                match target.as_deref().and_then(|t| find_bucket(&buckets, t)) {
-                    Some(b) => (vec![b], false),
-                    None => (Vec::new(), false),
-                }
+                target
+                    .as_deref()
+                    .and_then(|t| find_bucket(&candidates, t))
+                    .into_iter()
+                    .collect()
             }
-            "lowest_remaining" => match pick_lowest_remaining(&buckets) {
-                Some(b) => (vec![b], false),
-                None => (Vec::new(), false),
-            },
-            "all" => (buckets.iter().take(max_buckets).copied().collect(), false),
-            _ => {
-                let model_id =
-                    clean_non_empty(ctx.payload.model.as_ref().and_then(|m| m.id.as_deref()));
-                if let Some(matched) = model_id.as_deref().and_then(|id| find_bucket(&buckets, id))
-                {
-                    (vec![matched], false)
-                } else if let Some(lowest) = pick_lowest_remaining(&buckets) {
-                    (vec![lowest], true)
-                } else {
-                    (Vec::new(), false)
-                }
-            }
+            "lowest_remaining" => pick_lowest_remaining(&candidates).into_iter().collect(),
+            "all" => candidates.iter().take(max_buckets).copied().collect(),
+            _ => select_active_model_bucket(ctx.payload.model.as_ref(), &candidates)
+                .into_iter()
+                .collect(),
         };
 
         let no_data = selected.is_empty();
@@ -505,18 +565,6 @@ impl Widget for QuotaWidget {
             return WidgetOutput::Hidden;
         }
 
-        let mut include_name = match show_bucket_name {
-            "always" => true,
-            "never" => false,
-            _ => selection == "all" || fell_back,
-        };
-        if has_explicit_label_override(instance)
-            && selected.len() == 1
-            && show_bucket_name == "auto"
-        {
-            include_name = false;
-        }
-
         let mut overall_severity = Severity::Normal;
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
@@ -529,10 +577,7 @@ impl Widget for QuotaWidget {
             let sev = bucket.severity(warn_pct, crit_pct);
             overall_severity = max_severity(overall_severity, sev);
 
-            if include_name {
-                let clean_key = sanitize_span_text(bucket.key);
-                spans.push(OutputSpan::label(format!("{clean_key}: ")));
-            }
+            push_bucket_tag(&mut spans, bucket.key, selection, window, show_bucket_name);
 
             let value_text = match unit {
                 "amount" => {
@@ -637,6 +682,167 @@ impl<'a> NormalizedBucket<'a> {
             return Severity::Critical;
         }
         Severity::Normal
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuotaWindow {
+    FiveHour,
+    Weekly,
+}
+
+impl QuotaWindow {
+    const fn short_label(self) -> &'static str {
+        match self {
+            Self::FiveHour => "5h",
+            Self::Weekly => "7d",
+        }
+    }
+}
+
+fn strip_suffix_ascii_ignore_case<'a>(haystack: &'a str, suffix: &str) -> Option<&'a str> {
+    let split = haystack.len().checked_sub(suffix.len())?;
+    let (head, tail) = haystack.split_at_checked(split)?;
+    tail.eq_ignore_ascii_case(suffix).then_some(head)
+}
+
+fn starts_with_ascii_ignore_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let needle_bytes = needle.as_bytes();
+    haystack
+        .as_bytes()
+        .windows(needle_bytes.len())
+        .any(|win| win.eq_ignore_ascii_case(needle_bytes))
+}
+
+fn split_bucket_window_suffix(key: &str) -> Option<(&str, QuotaWindow)> {
+    let trimmed = key.trim();
+    if let Some(prefix) = strip_suffix_ascii_ignore_case(trimmed, "-5h") {
+        Some((prefix, QuotaWindow::FiveHour))
+    } else if let Some(prefix) = strip_suffix_ascii_ignore_case(trimmed, "-weekly")
+        .or_else(|| strip_suffix_ascii_ignore_case(trimmed, "-7d"))
+    {
+        Some((prefix, QuotaWindow::Weekly))
+    } else {
+        None
+    }
+}
+
+fn classify_bucket_window(key: &str) -> Option<QuotaWindow> {
+    split_bucket_window_suffix(key).map(|(_, window)| window)
+}
+
+fn parse_known_bucket_key(key: &str) -> Option<(&'static str, QuotaWindow)> {
+    let (family_raw, window) = split_bucket_window_suffix(key)?;
+    if family_raw.eq_ignore_ascii_case("gemini") {
+        Some(("Gemini", window))
+    } else if family_raw.eq_ignore_ascii_case("3p") {
+        Some(("3P", window))
+    } else {
+        None
+    }
+}
+
+fn filter_buckets_by_window<'a>(
+    buckets: &[NormalizedBucket<'a>],
+    selection: &str,
+    window: &str,
+) -> Vec<NormalizedBucket<'a>> {
+    if selection == "specific" || window == "any" {
+        return buckets.to_vec();
+    }
+    let has_windowed = buckets
+        .iter()
+        .any(|b| classify_bucket_window(b.key).is_some());
+    if !has_windowed {
+        return buckets.to_vec();
+    }
+    let target = match window {
+        "weekly" => QuotaWindow::Weekly,
+        _ => QuotaWindow::FiveHour,
+    };
+    buckets
+        .iter()
+        .copied()
+        .filter(|b| classify_bucket_window(b.key) == Some(target))
+        .collect()
+}
+
+fn classify_model_family(model: Option<&ModelPayload>) -> Option<&'static str> {
+    let model = model?;
+    let model_name = clean_non_empty(model.id.as_deref())
+        .or_else(|| clean_non_empty(model.display_name.as_deref()))?;
+    if contains_ascii_ignore_case(&model_name, "gemini") {
+        Some("gemini")
+    } else {
+        Some("3p")
+    }
+}
+
+fn select_active_model_bucket<'a>(
+    model: Option<&ModelPayload>,
+    candidates: &[NormalizedBucket<'a>],
+) -> Option<NormalizedBucket<'a>> {
+    let model_id = clean_non_empty(model.and_then(|m| m.id.as_deref()));
+    if let Some(matched) = model_id
+        .as_deref()
+        .and_then(|id| find_bucket(candidates, id))
+    {
+        return Some(matched);
+    }
+    if let Some(family) = classify_model_family(model) {
+        let family_prefix = if family == "gemini" { "gemini-" } else { "3p-" };
+        let family_buckets: Vec<NormalizedBucket<'_>> = candidates
+            .iter()
+            .copied()
+            .filter(|b| starts_with_ascii_ignore_case(b.key.trim(), family_prefix))
+            .collect();
+        if let Some(matched) = pick_lowest_remaining(&family_buckets) {
+            return Some(matched);
+        }
+    }
+    pick_lowest_remaining(candidates)
+}
+
+fn push_raw_bucket_tag(spans: &mut Vec<OutputSpan>, bucket_key: &str) {
+    let clean_key = sanitize_span_text(bucket_key);
+    spans.push(OutputSpan::label(format!("{clean_key}: ")));
+}
+
+fn push_humanized_bucket_tag(spans: &mut Vec<OutputSpan>, bucket_key: &str, include_window: bool) {
+    if let Some((family, win)) = parse_known_bucket_key(bucket_key) {
+        if include_window {
+            spans.push(OutputSpan::label(format!("{family} {}", win.short_label())));
+        } else {
+            spans.push(OutputSpan::label(family));
+        }
+        spans.push(OutputSpan::normal(" "));
+    } else {
+        push_raw_bucket_tag(spans, bucket_key);
+    }
+}
+
+fn push_bucket_tag(
+    spans: &mut Vec<OutputSpan>,
+    bucket_key: &str,
+    selection: &str,
+    window: &str,
+    show_bucket_name: &str,
+) {
+    match show_bucket_name {
+        "never" => {}
+        "raw" => push_raw_bucket_tag(spans, bucket_key),
+        "human" => push_humanized_bucket_tag(spans, bucket_key, true),
+        _ if selection == "all" => push_humanized_bucket_tag(spans, bucket_key, window == "any"),
+        _ => {}
     }
 }
 
@@ -937,17 +1143,18 @@ mod tests {
             0,
         );
 
-        // active_model misses "missing-active" -> falls back to lowest non-disabled with tie-break "alpha-model" < "beta-model"
+        // active_model misses "missing-active" -> falls back to lowest non-disabled with tie-break "alpha-model" < "beta-model";
+        // auto omits raw bucket key on single-bucket fallback and emits default "5h" outer label.
         let active_out = QuotaWidget.render(
             &ctx,
             &WidgetInstance::new(widget_ids::QUOTA),
             &globals,
             RenderEvalOptions::default(),
         );
-        assert_eq!(active_out.plain_text(), "alpha-model: 40% (2h)");
+        assert_eq!(active_out.plain_text(), "5h 40% (2h)");
         assert_eq!(active_out.as_segment().unwrap().severity, Severity::Normal);
 
-        // specific case-insensitive match on disabled bucket -> Critical
+        // specific case-insensitive match on disabled bucket -> Critical with suffixless "quota" default label
         let mut spec_inst = WidgetInstance::new(widget_ids::QUOTA);
         spec_inst
             .options
@@ -956,10 +1163,10 @@ mod tests {
             .options
             .insert("bucket".to_owned(), json!("EXHAUSTED-MODEL"));
         let spec_out = QuotaWidget.render(&ctx, &spec_inst, &globals, RenderEvalOptions::default());
-        assert_eq!(spec_out.plain_text(), "0% (disabled, 10m)");
+        assert_eq!(spec_out.plain_text(), "quota 0% (disabled, 10m)");
         assert_eq!(spec_out.as_segment().unwrap().severity, Severity::Critical);
 
-        // all mode capped by max_buckets=2
+        // all mode capped by max_buckets=2 under default window "5h"
         let mut all_inst = WidgetInstance::new(widget_ids::QUOTA);
         all_inst
             .options
@@ -969,7 +1176,10 @@ mod tests {
             .options
             .insert("show_reset".to_owned(), json!(false));
         let all_out = QuotaWidget.render(&ctx, &all_inst, &globals, RenderEvalOptions::default());
-        assert_eq!(all_out.plain_text(), "alpha-model: 40% | beta-model: 40%");
+        assert_eq!(
+            all_out.plain_text(),
+            "5h alpha-model: 40% | beta-model: 40%"
+        );
     }
 
     #[test]
@@ -1091,7 +1301,7 @@ mod tests {
             "74k"
         );
 
-        // quota explicit label suppresses single-bucket auto fallback raw bucket key while keeping Wave 5 defaults.
+        // quota omits raw bucket key on single-bucket auto fallback, emits default "5h" label, and honors overrides.
         let mut fallback_quota = BTreeMap::new();
         fallback_quota.insert(
             "gemini-2.5-pro".to_owned(),
@@ -1122,18 +1332,18 @@ mod tests {
                     RenderEvalOptions::default()
                 )
                 .plain_text(),
-            "gemini-2.5-pro: 42%"
+            "5h 42%"
         );
         assert_eq!(
             QuotaWidget
                 .render(
                     &fallback_ctx,
-                    &quota_default.clone().with_label("5h"),
+                    &quota_default.clone().with_label("lim"),
                     &globals,
                     RenderEvalOptions::default()
                 )
                 .plain_text(),
-            "5h 42%"
+            "lim 42%"
         );
         assert_eq!(
             QuotaWidget
@@ -1147,7 +1357,7 @@ mod tests {
             "42%"
         );
 
-        // show_bucket_name = "always" keeps the bucket key even with an explicit label.
+        // show_bucket_name = "always" (legacy alias for "raw") keeps the bucket key even with an explicit label.
         let mut always_labeled = WidgetInstance::new(widget_ids::QUOTA).with_label("5h");
         always_labeled
             .options
@@ -1176,5 +1386,424 @@ mod tests {
                 .plain_text(),
             "$ ~$1.42"
         );
+    }
+
+    fn live_antigravity_quota_map() -> BTreeMap<String, QuotaBucketPayload> {
+        let mut quota = BTreeMap::new();
+        quota.insert(
+            "3p-5h".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(1.0),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        quota.insert(
+            "3p-weekly".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(1.0),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        quota.insert(
+            "gemini-5h".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.794),
+                reset_in_seconds: Some(0),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        quota.insert(
+            "gemini-weekly".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.757),
+                reset_in_seconds: Some(44_580),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        quota
+    }
+
+    #[test]
+    fn quota_window_classification_filtering_and_family_matching() {
+        assert_eq!(
+            classify_bucket_window("gemini-5h"),
+            Some(QuotaWindow::FiveHour)
+        );
+        assert_eq!(
+            classify_bucket_window("GEMINI-5H"),
+            Some(QuotaWindow::FiveHour)
+        );
+        assert_eq!(
+            classify_bucket_window("3p-weekly"),
+            Some(QuotaWindow::Weekly)
+        );
+        assert_eq!(classify_bucket_window("3P-7D"), Some(QuotaWindow::Weekly));
+        assert_eq!(classify_bucket_window("claude-opus-4-1"), None);
+
+        assert_eq!(
+            parse_known_bucket_key("3p-5h"),
+            Some(("3P", QuotaWindow::FiveHour))
+        );
+        assert_eq!(
+            parse_known_bucket_key("GEMINI-7D"),
+            Some(("Gemini", QuotaWindow::Weekly))
+        );
+        assert_eq!(parse_known_bucket_key("enterprise-5h"), None);
+
+        let globals = GlobalConfig::default();
+
+        // Gemini active model selects gemini-5h by default, gemini-weekly under window=weekly,
+        // and tightest gemini bucket (gemini-weekly at 75.7%) under window=any.
+        let gemini_ctx = RenderContext::new(
+            StdinPayload {
+                model: Some(ModelPayload {
+                    id: Some("Gemini 4 Hydrogen (Low)".to_owned()),
+                    ..ModelPayload::default()
+                }),
+                quota: live_antigravity_quota_map(),
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &gemini_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h 79.4% (0s)"
+        );
+
+        let mut weekly_inst = WidgetInstance::new(widget_ids::QUOTA);
+        weekly_inst
+            .options
+            .insert("window".to_owned(), json!("weekly"));
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &gemini_ctx,
+                    &weekly_inst,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "7d 75.7% (12h23m)"
+        );
+
+        let mut any_inst = WidgetInstance::new(widget_ids::QUOTA);
+        any_inst.options.insert("window".to_owned(), json!("any"));
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &gemini_ctx,
+                    &any_inst,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "quota 75.7% (12h23m)"
+        );
+
+        // display_name fallback classifies Gemini when model.id is omitted/blank.
+        let display_only_ctx = RenderContext::new(
+            StdinPayload {
+                model: Some(ModelPayload {
+                    id: Some("   ".to_owned()),
+                    display_name: Some("Gemini 2.5 Pro".to_owned()),
+                    ..ModelPayload::default()
+                }),
+                quota: live_antigravity_quota_map(),
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &display_only_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h 79.4% (0s)"
+        );
+
+        // Non-Gemini model maps to 3p-* family.
+        let claude_ctx = RenderContext::new(
+            StdinPayload {
+                model: Some(ModelPayload {
+                    id: Some("claude-opus-4-1".to_owned()),
+                    ..ModelPayload::default()
+                }),
+                quota: live_antigravity_quota_map(),
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &claude_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h 100%"
+        );
+
+        // Absent model metadata falls back to lowest remaining in window ("gemini-5h" at 79.4%),
+        // with no raw bucket key leaked under default show_bucket_name: "auto".
+        let no_model_ctx = RenderContext::new(
+            StdinPayload {
+                quota: live_antigravity_quota_map(),
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &no_model_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h 79.4% (0s)"
+        );
+
+        // Windowed payload missing requested window returns Hidden (no_data) instead of mislabeling.
+        let mut weekly_only = BTreeMap::new();
+        weekly_only.insert(
+            "gemini-weekly".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.757),
+                reset_in_seconds: Some(44_580),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let weekly_only_ctx = RenderContext::new(
+            StdinPayload {
+                model: Some(ModelPayload {
+                    id: Some("Gemini 4".to_owned()),
+                    ..ModelPayload::default()
+                }),
+                quota: weekly_only,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert!(
+            QuotaWidget
+                .render(
+                    &weekly_only_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .is_hidden()
+        );
+
+        // selection: "specific" bypasses window filtering.
+        let mut specific_weekly = WidgetInstance::new(widget_ids::QUOTA);
+        specific_weekly
+            .options
+            .insert("selection".to_owned(), json!("specific"));
+        specific_weekly
+            .options
+            .insert("bucket".to_owned(), json!("GEMINI-WEEKLY"));
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &weekly_only_ctx,
+                    &specific_weekly,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "7d 75.7% (12h23m)"
+        );
+    }
+
+    #[test]
+    fn quota_default_label_matrix_and_show_bucket_name_modes() {
+        // default_label matrix
+        for (selection, window, bucket, expected) in [
+            ("active_model", "5h", None, "5h"),
+            ("active_model", "weekly", None, "7d"),
+            ("active_model", "any", None, "quota"),
+            ("lowest_remaining", "5h", None, "5h"),
+            ("lowest_remaining", "weekly", None, "7d"),
+            ("lowest_remaining", "any", None, "quota"),
+            ("all", "5h", None, "5h"),
+            ("all", "weekly", None, "7d"),
+            ("all", "any", None, ""),
+            ("specific", "5h", Some("gemini-5h"), "5h"),
+            ("specific", "5h", Some("3P-WEEKLY"), "7d"),
+            ("specific", "weekly", Some("3p-7d"), "7d"),
+            ("specific", "5h", Some("claude-opus-4-1"), "quota"),
+            ("specific", "5h", None, "quota"),
+        ] {
+            let mut inst = WidgetInstance::new(widget_ids::QUOTA);
+            inst.options
+                .insert("selection".to_owned(), json!(selection));
+            inst.options.insert("window".to_owned(), json!(window));
+            if let Some(b) = bucket {
+                inst.options.insert("bucket".to_owned(), json!(b));
+            }
+            assert_eq!(
+                QuotaWidget.default_label(&inst),
+                expected,
+                "selection={selection} window={window} bucket={bucket:?}"
+            );
+        }
+
+        let globals = GlobalConfig::default();
+        let ctx = RenderContext::new(
+            StdinPayload {
+                model: Some(ModelPayload {
+                    id: Some("Gemini 4 Hydrogen (Low)".to_owned()),
+                    ..ModelPayload::default()
+                }),
+                quota: live_antigravity_quota_map(),
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+
+        // Single-mention "all" mode across windows under default show_bucket_name: "auto"
+        let mut all_5h = WidgetInstance::new(widget_ids::QUOTA);
+        all_5h.options.insert("selection".to_owned(), json!("all"));
+        assert_eq!(
+            QuotaWidget
+                .render(&ctx, &all_5h, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "5h 3P 100% | Gemini 79.4% (0s)"
+        );
+
+        let mut all_weekly = all_5h.clone();
+        all_weekly
+            .options
+            .insert("window".to_owned(), json!("weekly"));
+        assert_eq!(
+            QuotaWidget
+                .render(&ctx, &all_weekly, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "7d 3P 100% | Gemini 75.7% (12h23m)"
+        );
+
+        let mut all_any = all_5h.clone();
+        all_any.options.insert("window".to_owned(), json!("any"));
+        assert_eq!(
+            QuotaWidget
+                .render(&ctx, &all_any, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "3P 5h 100% | 3P 7d 100% | Gemini 5h 79.4% (0s)"
+        );
+
+        // show_bucket_name modes on single-bucket active_model
+        let mut human_single = WidgetInstance::new(widget_ids::QUOTA);
+        human_single
+            .options
+            .insert("show_bucket_name".to_owned(), json!("human"));
+        assert_eq!(
+            QuotaWidget
+                .render(&ctx, &human_single, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "5h Gemini 5h 79.4% (0s)"
+        );
+
+        let mut raw_single = WidgetInstance::new(widget_ids::QUOTA);
+        raw_single
+            .options
+            .insert("show_bucket_name".to_owned(), json!("raw"));
+        assert_eq!(
+            QuotaWidget
+                .render(&ctx, &raw_single, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "5h gemini-5h: 79.4% (0s)"
+        );
+
+        let mut always_single = WidgetInstance::new(widget_ids::QUOTA);
+        always_single
+            .options
+            .insert("show_bucket_name".to_owned(), json!("always"));
+        assert_eq!(
+            QuotaWidget
+                .render(&ctx, &always_single, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "5h gemini-5h: 79.4% (0s)"
+        );
+
+        // show_bucket_name: "never" suppresses tags in "all" mode too
+        let mut all_never = all_5h.clone();
+        all_never
+            .options
+            .insert("show_bucket_name".to_owned(), json!("never"));
+        assert_eq!(
+            QuotaWidget
+                .render(&ctx, &all_never, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            "5h 100% | 79.4% (0s)"
+        );
+
+        // Unrecognized windowed key (e.g. "enterprise-5h") degrades cleanly to sanitized raw key tag
+        let mut unknown_quota = live_antigravity_quota_map();
+        unknown_quota.insert(
+            "enterprise-5h".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.5),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let unknown_ctx = RenderContext::new(
+            StdinPayload {
+                quota: unknown_quota,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        let mut all_unknown = all_5h.clone();
+        all_unknown
+            .options
+            .insert("max_buckets".to_owned(), json!(4));
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &unknown_ctx,
+                    &all_unknown,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h 3P 100% | enterprise-5h: 50% | Gemini 79.4% (0s)"
+        );
+
+        // Descriptor exposes window option and 4 show_bucket_name variants
+        let desc = QuotaWidget.descriptor();
+        assert!(desc.options.iter().any(|o| o.key == "window"));
+        let bucket_name_opt = desc
+            .options
+            .iter()
+            .find(|o| o.key == "show_bucket_name")
+            .unwrap();
+        if let OptionKind::Enum { variants } = bucket_name_opt.kind {
+            let values: Vec<&str> = variants.iter().map(|v| v.value).collect();
+            assert_eq!(values, vec!["auto", "human", "raw", "never"]);
+        } else {
+            panic!("expected show_bucket_name to be Enum");
+        }
     }
 }
