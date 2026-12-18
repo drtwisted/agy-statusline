@@ -7,7 +7,7 @@
 ## 2. Wave Investigations and Phase Decomposition
 
 - [x] 2.1 Investigate `epic-1-quota-labels-wave-1-widget-labels` (universal `WidgetInstance.label` schema & resolution contract, TUI Inspector Common Styling & empty-string override fix, and 33-widget catalog label audit), scaffold atomic Tier 3 phase handoffs (`epic-1-quota-labels-wave-1-phase-<P>-<phase-slug>`), and verify `openspec validate epic-1-quota-labels-wave-1-widget-labels --strict` and `decisions.py validate --change epic-1-quota-labels-wave-1-widget-labels --strict` pass.
-- [ ] 2.2 Investigate `epic-1-quota-labels-wave-2-quota-modes` (real-payload `quota` `window` (`5h`/`weekly`/`any`) and Gemini/3P active-model family matching, human default labels on Wave 1's label contract, real-shape mocks/fixtures, presets, and TUI/E2E verification), scaffold atomic Tier 3 phase handoffs (`epic-1-quota-labels-wave-2-phase-<P>-<phase-slug>`), and verify `openspec validate epic-1-quota-labels-wave-2-quota-modes --strict` and `decisions.py validate --change epic-1-quota-labels-wave-2-quota-modes --strict` pass.
+- [x] 2.2 Investigate `epic-1-quota-labels-wave-2-quota-modes` (real-payload `quota` `window` (`5h`/`weekly`/`any`) and Gemini/3P active-model family matching, human default labels on Wave 1's label contract, real-shape mocks/fixtures, presets, and TUI/E2E verification), scaffold atomic Tier 3 phase handoffs (`epic-1-quota-labels-wave-2-phase-<P>-<phase-slug>`), and verify `openspec validate epic-1-quota-labels-wave-2-quota-modes --strict` and `decisions.py validate --change epic-1-quota-labels-wave-2-quota-modes --strict` pass.
 
 ## Workflow follow-up
 
