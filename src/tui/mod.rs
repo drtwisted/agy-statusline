@@ -209,18 +209,21 @@ pub fn run_workbench(config_override: Option<&Path>, env: &CliEnv) -> io::Result
 /// Computes layout, refreshes live previews for the active mock scenario, and renders one frame.
 pub fn render_workbench_frame(frame: &mut Frame<'_>, app: &mut WorkbenchApp) {
     let area = frame.area();
-    let prelim = WorkbenchLayout::compute(
+    let show_title_preview = area.height >= 16 || app.active_tab == WorkbenchTab::WindowTitle;
+    let prelim = WorkbenchLayout::compute_with_title(
         area,
         app.config_status.is_degraded(),
         app.inspector_overlay_open,
         app.effective_preview_config().lines.len().max(1),
+        show_title_preview,
     );
     app.refresh_previews(prelim.preview_inner.width.max(1));
-    let layout = WorkbenchLayout::compute(
+    let layout = WorkbenchLayout::compute_with_title(
         area,
         app.config_status.is_degraded(),
         app.inspector_overlay_open,
         app.last_rendered_status.lines.len().max(1),
+        show_title_preview,
     );
     app.last_layout = Some(layout.clone());
     chrome::render_chrome(frame, app, &layout);

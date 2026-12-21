@@ -17,12 +17,14 @@ use crate::tui::gallery::render_gallery;
 use crate::tui::host_tab::{render_host_details, render_host_pane};
 use crate::tui::inspector::render_inspector;
 use crate::tui::interaction::{CellFeedback, TitleHitSpan};
-use crate::tui::layout::{LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout};
+use crate::tui::layout::{
+    LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout, line_action_label,
+};
 use crate::tui::render_bridge::rendered_status_line_to_ratatui_lines;
 use crate::tui::settings::render_settings_window;
 use crate::tui::themes::{render_themes_details, render_themes_pane};
 use crate::tui::welcome::render_welcome_window;
-use crate::widgets::{MockScenario, WidgetOutput};
+use crate::widgets::WidgetOutput;
 
 /// Renders the entire workbench frame for `app` using pre-computed `layout`.
 pub fn render_chrome(frame: &mut Frame<'_>, app: &mut WorkbenchApp, layout: &WorkbenchLayout) {
@@ -31,7 +33,6 @@ pub fn render_chrome(frame: &mut Frame<'_>, app: &mut WorkbenchApp, layout: &Wor
         return;
     }
 
-    render_title_bar(frame, app, layout.title_bar);
     render_top_strip(frame, app, layout);
     if let Some(banner_rect) = layout.degraded_banner {
         render_degraded_banner(frame, app, banner_rect);
@@ -233,7 +234,7 @@ fn take_cols(s: &str, max_cols: usize) -> String {
     out
 }
 
-/// Renders the 2-row Top Mode & Mock State strip (`[1]`, tabs, `[Settings]`, `Mock:` scenarios, `*`).
+/// Renders the single-row `[1]` top navigation bar (`[1]`, tabs, dirty `*`, and `[Settings]`).
 pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &WorkbenchLayout) {
     let top_focused = app.focused_section == WorkbenchSection::TopStrip;
     let badge_style = if top_focused {
@@ -247,11 +248,25 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
             .add_modifier(Modifier::BOLD)
     };
 
-    // Row 1: [1] [Status Line] [Window Title] [Themes] [Host: agy]   [Settings]
-    let mut row1_spans = vec![Span::styled("[1] ", badge_style)];
-    for (idx, &(tab, _)) in layout.tab_rects.iter().enumerate() {
-        if idx > 0 {
-            row1_spans.push(Span::raw(" "));
+    let prefix_w = layout.top_strip.width.min(4);
+    if prefix_w > 0 {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                take_cols("[1] ", usize::from(prefix_w)),
+                badge_style,
+            )),
+            Rect {
+                x: layout.top_strip.x,
+                y: layout.top_strip.y,
+                width: prefix_w,
+                height: 1,
+            },
+        );
+    }
+
+    for &(tab, rect) in &layout.tab_rects {
+        if rect.width == 0 {
+            continue;
         }
         let active = tab == app.active_tab;
         let style = if active {
@@ -262,82 +277,102 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
         } else {
             Style::default().fg(Color::Gray)
         };
-        row1_spans.push(Span::styled(format!("[{}]", tab.label()), style));
+        let label = take_cols(&format!("[{}]", tab.label()), usize::from(rect.width));
+        frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
     }
 
     let tabs_end_x = layout
         .tab_rects
-        .last()
-        .map_or(layout.top_strip_row1.x.saturating_add(4), |(_, r)| {
-            r.right()
-        });
-    let gap = layout.settings_button_rect.x.saturating_sub(tabs_end_x);
-    if gap > 0 {
-        row1_spans.push(Span::raw(" ".repeat(usize::from(gap))));
-    }
-    let settings_style = if app.settings.open {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Yellow)
-            .add_modifier(Modifier::BOLD)
+        .iter()
+        .filter(|(_, r)| r.width > 0)
+        .map(|(_, r)| r.right())
+        .max()
+        .unwrap_or_else(|| layout.top_strip.x.saturating_add(prefix_w));
+    let right_limit = if layout.settings_button_rect.width > 0 {
+        layout.settings_button_rect.x
     } else {
-        Style::default().fg(Color::Yellow)
+        layout.top_strip.right()
     };
-    row1_spans.push(Span::styled("[Settings]", settings_style));
 
-    frame.render_widget(
-        Paragraph::new(Line::from(row1_spans)),
-        layout.top_strip_row1,
-    );
-
-    // Row 2: Mock: [Idle] [Working] [Tool Confirm] [High Context] [Error]  [*]
-    let mut row2_spans = vec![Span::styled(
-        "Mock: ",
-        Style::default()
-            .fg(Color::DarkGray)
-            .add_modifier(Modifier::BOLD),
-    )];
-    for (idx, &scenario) in MockScenario::ALL.iter().enumerate() {
-        if idx > 0 {
-            row2_spans.push(Span::raw(" "));
+    let mut cursor_x = tabs_end_x;
+    if app.is_dirty() {
+        let avail = right_limit.saturating_sub(cursor_x);
+        if avail >= 2 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    " *",
+                    Style::default()
+                        .fg(Color::LightRed)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Rect {
+                    x: cursor_x,
+                    y: layout.top_strip.y,
+                    width: 2,
+                    height: 1,
+                },
+            );
+            cursor_x = cursor_x.saturating_add(2);
+        } else if avail == 1 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "*",
+                    Style::default()
+                        .fg(Color::LightRed)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Rect {
+                    x: cursor_x,
+                    y: layout.top_strip.y,
+                    width: 1,
+                    height: 1,
+                },
+            );
+            cursor_x = cursor_x.saturating_add(1);
         }
-        let active = scenario == app.mock_scenario;
-        let style = if active {
+    }
+
+    // Fallback: if bottom_header lacks room for the active preview/interaction badge, render it
+    // cleanly before [Settings] whenever top_strip has spare columns.
+    if let Some((badge_text, style)) = active_header_badge(app)
+        && !bottom_header_fits_badge(layout, &badge_text)
+    {
+        let trimmed = badge_text.trim();
+        let gap = right_limit.saturating_sub(cursor_x);
+        if gap >= 4 {
+            let start_x = cursor_x.saturating_add(1);
+            let max_w = right_limit.saturating_sub(start_x);
+            let text = take_cols(trimmed, usize::from(max_w));
+            let w = u16::try_from(display_width_plain(&text)).unwrap_or(0);
+            if w > 0 {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(text, style)),
+                    Rect {
+                        x: start_x,
+                        y: layout.top_strip.y,
+                        width: w,
+                        height: 1,
+                    },
+                );
+            }
+        }
+    }
+
+    if layout.settings_button_rect.width > 0 {
+        let settings_style = if app.settings.open {
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Yellow)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::Gray)
+            Style::default().fg(Color::Yellow)
         };
-        row2_spans.push(Span::styled(
-            format!("[{}]", scenario.display_name()),
-            style,
-        ));
+        let label = take_cols("[Settings]", usize::from(layout.settings_button_rect.width));
+        frame.render_widget(
+            Paragraph::new(Span::styled(label, settings_style)),
+            layout.settings_button_rect,
+        );
     }
-    if app.is_dirty() {
-        row2_spans.push(Span::styled(
-            " *",
-            Style::default()
-                .fg(Color::LightRed)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    if let Some(badge) = app.preview_badge() {
-        row2_spans.push(Span::raw(" "));
-        row2_spans.push(Span::styled(
-            badge,
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-
-    frame.render_widget(
-        Paragraph::new(Line::from(row2_spans)),
-        layout.top_strip_row2,
-    );
 }
 
 /// Renders the persistent `F8` degraded-config warning banner when `ConfigStatus::Degraded`.
@@ -370,7 +405,7 @@ pub fn render_middle_workspace(
 
     let main_focused = app.focused_section == WorkbenchSection::MainPane;
     let main_border = section_border_style(main_focused);
-    let main_title = format!(" [2] {} ({}) ", app.active_tab.label(), layout.mode.label());
+    let main_title = format!(" [2] {} ", app.active_tab.label());
     let main_block = Block::default()
         .borders(Borders::ALL)
         .border_style(main_border)
@@ -561,8 +596,13 @@ fn render_window_title_strip(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-/// Renders the Bottom Live Status Line preview (`[4]`) and `[+Line] [-Line] [Clone] [Clear]` actions.
-pub fn render_bottom_preview(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &WorkbenchLayout) {
+/// Renders `[4] Live Preview` including mock cycle controls, line actions, adaptive `Title:` row,
+/// and live status bar lines.
+pub fn render_bottom_preview(
+    frame: &mut Frame<'_>,
+    app: &mut WorkbenchApp,
+    layout: &WorkbenchLayout,
+) {
     let bottom_focused = app.focused_section == WorkbenchSection::BottomBar;
     let border_style = section_border_style(bottom_focused);
     let block = Block::default()
@@ -571,6 +611,11 @@ pub fn render_bottom_preview(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: 
     frame.render_widget(block, layout.bottom_bar);
 
     render_bottom_header(frame, app, layout, border_style);
+
+    app.title_bar_spans.clear();
+    if let Some(title_rect) = layout.title_preview_rect {
+        render_title_bar(frame, app, title_rect);
+    }
 
     let level = app.resolved_color_level();
     let hover_feedback = app.prefs().hover_feedback;
@@ -665,68 +710,120 @@ fn render_bottom_header(
         .first()
         .map_or(header.right().saturating_sub(1), |(_, r)| r.x);
 
-    let full_title = format!(
-        "─[4] Live Preview ({}/{}) ",
-        app.selected_line
-            .saturating_add(1)
-            .min(app.config.lines.len().max(1)),
-        app.config.lines.len()
-    );
-    let short_title = "─[4] ";
-    let title_budget = usize::from(first_btn_x.saturating_sub(header.x.saturating_add(1)));
-    let title_text = if full_title.chars().count() <= title_budget {
-        full_title
-    } else {
-        short_title.chars().take(title_budget).collect()
-    };
-
-    let mut header_end_x = header.x.saturating_add(1);
-    if !title_text.is_empty() {
-        let title_w = u16::try_from(title_text.chars().count())
-            .unwrap_or(0)
-            .min(first_btn_x.saturating_sub(header.x.saturating_add(1)));
-        let title_rect = Rect {
-            x: header.x.saturating_add(1),
-            y: header.y,
-            width: title_w,
-            height: 1,
+    let title_rect = layout.bottom_header_title_rect();
+    if title_rect.width > 0 {
+        let raw_title = if title_rect.width >= 24 {
+            format!(
+                "─[4] Live Preview ({}/{}) ",
+                app.selected_line
+                    .saturating_add(1)
+                    .min(app.config.lines.len().max(1)),
+                app.config.lines.len()
+            )
+        } else if title_rect.width >= 18 {
+            String::from("─[4] Live Preview ")
+        } else {
+            String::from("─[4] ")
         };
-        header_end_x = title_rect.right();
+        let title_text = take_cols(&raw_title, usize::from(title_rect.width));
         frame.render_widget(
             Paragraph::new(Span::styled(title_text, border_style)),
             title_rect,
         );
     }
 
-    // Surface [ACTIVE] / [SWAP] / [PLACE] or [PREVIEW: <name>] indicator in bottom_header.
-    let badge = interaction_header_badge(app).or_else(|| {
-        app.preview_badge().map(|b| {
-            (
-                format!(" {b} "),
+    // Mock cycle selector: "Mock: <  Working   >" (or compact "<  Working   >").
+    if let Some(prefix_rect) = layout.bottom_header_mock_prefix_rect() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "Mock: ",
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Yellow)
+                    .fg(Color::DarkGray)
                     .add_modifier(Modifier::BOLD),
-            )
-        })
-    });
-    if let Some((badge_text, badge_style)) = badge {
-        let avail = first_btn_x.saturating_sub(header_end_x);
-        let badge_w = u16::try_from(badge_text.chars().count()).unwrap_or(0);
+            )),
+            prefix_rect,
+        );
+    }
+    let arrow_style = Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD);
+    let scenario_style = Style::default()
+        .fg(Color::Black)
+        .bg(Color::Yellow)
+        .add_modifier(Modifier::BOLD);
+    if layout.mock_prev_rect.width > 0 {
+        let prev_text = if layout.mock_prev_rect.width >= 2 {
+            "< "
+        } else {
+            "<"
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(prev_text, arrow_style)),
+            layout.mock_prev_rect,
+        );
+    }
+    if layout.mock_badge_rect.width > 0 {
+        let w = usize::from(layout.mock_badge_rect.width);
+        let name = app.mock_scenario.display_name();
+        let formatted = if display_width_plain(name) > w {
+            take_cols(name, w)
+        } else {
+            format!("{name:^w$}")
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(formatted, scenario_style)),
+            layout.mock_badge_rect,
+        );
+    }
+    if layout.mock_next_rect.width > 0 {
+        let next_text = if layout.mock_next_rect.width >= 2 {
+            " >"
+        } else {
+            ">"
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(next_text, arrow_style)),
+            layout.mock_next_rect,
+        );
+    }
+
+    // Surface [ACTIVE] / [SWAP] / [PLACE] or [PREVIEW: <name>] indicator in any remaining gap.
+    if let Some((badge_text, badge_style)) = active_header_badge(app) {
+        let badge_start_x = if layout.mock_next_rect.width > 0 {
+            layout.mock_next_rect.right()
+        } else {
+            title_rect.right()
+        };
+        let avail = first_btn_x.saturating_sub(badge_start_x);
+        let badge_w = u16::try_from(display_width_plain(&badge_text)).unwrap_or(0);
         if avail >= badge_w && badge_w > 0 {
-            let badge_rect = Rect {
-                x: header_end_x,
-                y: header.y,
-                width: badge_w,
-                height: 1,
-            };
             frame.render_widget(
                 Paragraph::new(Span::styled(badge_text, badge_style)),
-                badge_rect,
+                Rect {
+                    x: badge_start_x,
+                    y: header.y,
+                    width: badge_w,
+                    height: 1,
+                },
             );
+        } else if avail >= 4 && !top_strip_fits_badge(layout, app, &badge_text) {
+            let trimmed = take_cols(badge_text.trim(), usize::from(avail));
+            let w = u16::try_from(display_width_plain(&trimmed)).unwrap_or(0);
+            if w > 0 {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(trimmed, badge_style)),
+                    Rect {
+                        x: badge_start_x,
+                        y: header.y,
+                        width: w,
+                        height: 1,
+                    },
+                );
+            }
         }
     }
 
+    let compact = header.width < 76;
     for (idx, &(action, rect)) in layout.line_action_rects.iter().enumerate() {
         if rect.width == 0 {
             continue;
@@ -743,7 +840,7 @@ fn render_bottom_header(
                 frame.render_widget(Paragraph::new(" ".repeat(usize::from(gap.width))), gap);
             }
         }
-        let label = format!("[{}]", action.label());
+        let label = format!("[{}]", line_action_label(action, compact));
         let style = match action {
             LineAction::AddLine => Style::default().fg(Color::Green),
             LineAction::RemoveLine => Style::default().fg(Color::LightRed),
@@ -752,6 +849,54 @@ fn render_bottom_header(
         };
         frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
     }
+}
+
+fn active_header_badge(app: &WorkbenchApp) -> Option<(String, Style)> {
+    interaction_header_badge(app).or_else(|| {
+        app.preview_badge().map(|b| {
+            (
+                format!(" {b} "),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        })
+    })
+}
+
+fn bottom_header_fits_badge(layout: &WorkbenchLayout, badge_text: &str) -> bool {
+    let first_btn_x = layout
+        .line_action_rects
+        .first()
+        .map_or(layout.bottom_header.right().saturating_sub(1), |(_, r)| r.x);
+    let badge_start_x = if layout.mock_next_rect.width > 0 {
+        layout.mock_next_rect.right()
+    } else {
+        layout.bottom_header_title_rect().right()
+    };
+    let avail = first_btn_x.saturating_sub(badge_start_x);
+    let badge_w = u16::try_from(display_width_plain(badge_text)).unwrap_or(u16::MAX);
+    avail >= badge_w && badge_w > 0
+}
+
+fn top_strip_fits_badge(layout: &WorkbenchLayout, app: &WorkbenchApp, badge_text: &str) -> bool {
+    let tabs_end_x = layout
+        .tab_rects
+        .iter()
+        .filter(|(_, r)| r.width > 0)
+        .map(|(_, r)| r.right())
+        .max()
+        .unwrap_or_else(|| layout.top_strip.x.saturating_add(4));
+    let right_limit = if layout.settings_button_rect.width > 0 {
+        layout.settings_button_rect.x
+    } else {
+        layout.top_strip.right()
+    };
+    let dirty_w = if app.is_dirty() { 2 } else { 0 };
+    let gap = right_limit.saturating_sub(tabs_end_x.saturating_add(dirty_w));
+    let trimmed_w = u16::try_from(display_width_plain(badge_text.trim())).unwrap_or(u16::MAX);
+    gap >= trimmed_w.saturating_add(1)
 }
 
 fn interaction_header_badge(app: &WorkbenchApp) -> Option<(String, Style)> {
@@ -856,23 +1001,26 @@ mod tests {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).expect("create TestBackend");
         terminal
-            .draw(|frame| {
-                let area = frame.area();
-                let prelim = WorkbenchLayout::compute(
+            .draw(|f| {
+                let area = f.area();
+                let show_title = area.height >= 16 || app.active_tab == WorkbenchTab::WindowTitle;
+                let prelim = WorkbenchLayout::compute_with_title(
                     area,
                     app.config_status.is_degraded(),
                     app.inspector_overlay_open,
                     app.config.lines.len().max(1),
+                    show_title,
                 );
                 app.refresh_previews(prelim.preview_inner.width.max(1));
-                let layout = WorkbenchLayout::compute(
+                let layout = WorkbenchLayout::compute_with_title(
                     area,
                     app.config_status.is_degraded(),
                     app.inspector_overlay_open,
                     app.last_rendered_status.lines.len().max(1),
+                    show_title,
                 );
                 app.last_layout = Some(layout.clone());
-                render_chrome(frame, app, &layout);
+                render_chrome(f, app, &layout);
             })
             .expect("draw frame");
 
@@ -906,19 +1054,19 @@ mod tests {
         app.add_line(); // Mark dirty too.
 
         let text = render_to_string(&mut app, 120, 35);
-        assert!(text.contains("Title:"));
+        assert!(text.contains("[1]"));
         assert!(text.contains("[Status Line]"));
         assert!(text.contains("[Window Title]"));
         assert!(text.contains("[Themes]"));
         assert!(text.contains("[Host: agy]"));
         assert!(text.contains("[Settings]"));
-        assert!(text.contains("[Idle]"));
-        assert!(text.contains("[Working]"));
-        assert!(text.contains("[Tool Confirm]"));
-        assert!(text.contains("[High Context]"));
-        assert!(text.contains("[Error]"));
         assert!(text.contains("*"));
         assert!(text.contains("F8 RECOVERY"));
+        assert!(text.contains("[2] Status Line"));
+        assert!(!text.contains("Medium Split (2-col)"));
+        assert!(text.contains("Mock: <"));
+        assert!(text.contains("Working"));
+        assert!(text.contains("Title:"));
         assert!(text.contains("[+Line]"));
         assert!(text.contains("[-Line]"));
         assert!(text.contains("[Clone]"));

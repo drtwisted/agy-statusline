@@ -530,9 +530,13 @@ fn handle_left_click(app: &mut WorkbenchApp, col: u16, row: u16) {
         app.focus_section(WorkbenchSection::TopStrip);
         return;
     }
-    if let Some(scenario) = layout.hit_test_mock(col, row) {
-        app.set_mock_scenario(scenario);
-        app.focus_section(WorkbenchSection::TopStrip);
+    if let Some(delta) = layout.hit_test_mock_delta(col, row) {
+        if delta < 0 {
+            app.prev_mock_scenario();
+        } else {
+            app.next_mock_scenario();
+        }
+        app.focus_section(WorkbenchSection::BottomBar);
         return;
     }
     if let Some(action) = layout.hit_test_line_action(col, row) {
@@ -588,6 +592,11 @@ fn handle_left_click(app: &mut WorkbenchApp, col: u16, row: u16) {
                 && rect_contains(strip, col, row)
             {
                 app.focus_section(WorkbenchSection::MainPane);
+            } else if layout
+                .title_preview_rect
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                app.focus_section(WorkbenchSection::BottomBar);
             } else {
                 app.focus_section(WorkbenchSection::TopStrip);
             }

@@ -3,7 +3,6 @@
 use ratatui::layout::Rect;
 
 use crate::tui::app::{LineAction, WorkbenchTab};
-use crate::widgets::MockScenario;
 
 /// Minimum supported terminal width before the resize guard activates.
 pub const MIN_VIEWPORT_WIDTH: u16 = 40;
@@ -92,21 +91,13 @@ pub struct WorkbenchLayout {
     pub mode: LayoutMode,
     /// Gallery column count for `mode`.
     pub gallery_columns: usize,
-    /// Top single-line Window Title live preview bar.
-    pub title_bar: Rect,
-    /// Top 2-row mode and mock scenario strip.
+    /// Single-row `[1]` top navigation strip (`y = area.y, height = 1`).
     pub top_strip: Rect,
-    /// Row 1 of `top_strip` containing tabs and `[Settings]`.
-    pub top_strip_row1: Rect,
-    /// Row 2 of `top_strip` containing mock scenarios and dirty indicator.
-    pub top_strip_row2: Rect,
     /// Clickable tab hit targets `(WorkbenchTab, Rect)`.
     pub tab_rects: Vec<(WorkbenchTab, Rect)>,
     /// Clickable `[Settings]` button rect.
     pub settings_button_rect: Rect,
-    /// Clickable mock scenario hit targets `(MockScenario, Rect)`.
-    pub mock_rects: Vec<(MockScenario, Rect)>,
-    /// Optional 1-row `F8` degraded-config warning banner.
+    /// Optional 1-row `F8` degraded-config warning banner (`y = area.y + 1`).
     pub degraded_banner: Option<Rect>,
     /// Middle workspace region between top chrome and bottom preview bar.
     pub middle_area: Rect,
@@ -114,14 +105,22 @@ pub struct WorkbenchLayout {
     pub main_pane: Rect,
     /// Property Inspector (`[3]`) pane (split right column or overlay drawer when open).
     pub inspector_pane: Option<Rect>,
-    /// Bottom live status line preview region (`[4]`).
+    /// Bottom live preview dock region (`[4]`).
     pub bottom_bar: Rect,
-    /// Top header/border row of `bottom_bar` hosting title and line actions.
+    /// Top header/border row of `bottom_bar` hosting `[4]`, mock cycle controls, and line actions.
     pub bottom_header: Rect,
+    /// Clickable `<` previous-scenario button rect inside `bottom_header`.
+    pub mock_prev_rect: Rect,
+    /// Clickable scenario name pill rect inside `bottom_header`.
+    pub mock_badge_rect: Rect,
+    /// Clickable `>` next-scenario button rect inside `bottom_header`.
+    pub mock_next_rect: Rect,
     /// Clickable bottom line management buttons (`+Line`, `-Line`, `Clone`, `Clear`).
     pub line_action_rects: Vec<(LineAction, Rect)>,
-    /// Inner content area of `bottom_bar` where rendered status lines appear.
+    /// Inner content area of `bottom_bar` where title and status lines appear.
     pub preview_inner: Rect,
+    /// Adaptive Row 0 rect inside `preview_inner` for the `Title:` live preview when shown.
+    pub title_preview_rect: Option<Rect>,
     /// Individual rendered line row rectangles inside `preview_inner`.
     pub preview_line_rects: Vec<Rect>,
     /// Bottom 1-row shortcut footer bar.
@@ -129,13 +128,33 @@ pub struct WorkbenchLayout {
 }
 
 impl WorkbenchLayout {
-    /// Computes deterministic, non-overlapping layout regions for `area`.
+    /// Computes deterministic, non-overlapping layout regions for `area` with `show_title_preview`
+    /// defaulting to `area.height >= 16`.
     #[must_use]
     pub fn compute(
         area: Rect,
         is_degraded: bool,
         inspector_overlay_open: bool,
         status_line_count: usize,
+    ) -> Self {
+        Self::compute_with_title(
+            area,
+            is_degraded,
+            inspector_overlay_open,
+            status_line_count,
+            area.height >= 16,
+        )
+    }
+
+    /// Computes deterministic, non-overlapping layout regions for `area` with explicit control over
+    /// whether the adaptive `Title:` preview row is shown inside `[4] Live Preview`.
+    #[must_use]
+    pub fn compute_with_title(
+        area: Rect,
+        is_degraded: bool,
+        inspector_overlay_open: bool,
+        status_line_count: usize,
+        show_title_preview: bool,
     ) -> Self {
         let mode = LayoutMode::from_size(area.width, area.height);
         if mode == LayoutMode::TooSmall {
@@ -147,35 +166,17 @@ impl WorkbenchLayout {
             };
         }
 
-        let title_bar = Rect {
+        let top_strip = Rect {
             x: area.x,
             y: area.y,
             width: area.width,
-            height: 1,
-        };
-        let top_strip = Rect {
-            x: area.x,
-            y: area.y.saturating_add(1),
-            width: area.width,
-            height: 2,
-        };
-        let top_strip_row1 = Rect {
-            x: top_strip.x,
-            y: top_strip.y,
-            width: top_strip.width,
-            height: 1,
-        };
-        let top_strip_row2 = Rect {
-            x: top_strip.x,
-            y: top_strip.y.saturating_add(1),
-            width: top_strip.width,
             height: 1,
         };
 
         let banner_h = u16::from(is_degraded);
         let degraded_banner = is_degraded.then(|| Rect {
             x: area.x,
-            y: area.y.saturating_add(3),
+            y: area.y.saturating_add(1),
             width: area.width,
             height: 1,
         });
@@ -187,13 +188,18 @@ impl WorkbenchLayout {
             height: 1,
         };
 
-        let work_y = area.y.saturating_add(3).saturating_add(banner_h);
+        let work_y = area.y.saturating_add(1).saturating_add(banner_h);
         let work_h = footer.y.saturating_sub(work_y);
 
         // Keep at least 3 rows for middle_area and at least 3 rows (2 borders + 1 line) for bottom_bar.
         let max_bottom_h = work_h.saturating_sub(3).max(3);
+        let title_row_h = u16::from(show_title_preview && max_bottom_h >= 4);
         let desired_lines = u16::try_from(status_line_count.max(1)).unwrap_or(u16::MAX);
-        let bottom_h = 2u16.saturating_add(desired_lines).min(max_bottom_h).max(3);
+        let bottom_h = 2u16
+            .saturating_add(title_row_h)
+            .saturating_add(desired_lines)
+            .min(max_bottom_h)
+            .max(3);
         let middle_h = work_h.saturating_sub(bottom_h);
 
         let middle_area = Rect {
@@ -221,7 +227,21 @@ impl WorkbenchLayout {
             width: bottom_bar.width.saturating_sub(2),
             height: bottom_bar.height.saturating_sub(2),
         };
-        let preview_line_rects = (0..preview_inner.height)
+        let (title_preview_rect, line_start_row) = if title_row_h == 1 && preview_inner.height >= 2
+        {
+            (
+                Some(Rect {
+                    x: preview_inner.x,
+                    y: preview_inner.y,
+                    width: preview_inner.width,
+                    height: 1,
+                }),
+                1u16,
+            )
+        } else {
+            (None, 0u16)
+        };
+        let preview_line_rects = (line_start_row..preview_inner.height)
             .map(|row| Rect {
                 x: preview_inner.x,
                 y: preview_inner.y.saturating_add(row),
@@ -233,29 +253,30 @@ impl WorkbenchLayout {
         let (main_pane, inspector_pane) =
             compute_middle_panes(middle_area, mode, inspector_overlay_open);
 
-        let (tab_rects, settings_button_rect) = compute_row1_hit_rects(top_strip_row1);
-        let mock_rects = compute_row2_hit_rects(top_strip_row2);
+        let (tab_rects, settings_button_rect) = compute_top_strip_hit_rects(top_strip);
         let line_action_rects = compute_line_action_rects(bottom_header);
+        let (mock_prev_rect, mock_badge_rect, mock_next_rect) =
+            compute_bottom_mock_rects(bottom_header, &line_action_rects);
 
         Self {
             area,
             mode,
             gallery_columns: mode.gallery_columns(),
-            title_bar,
             top_strip,
-            top_strip_row1,
-            top_strip_row2,
             tab_rects,
             settings_button_rect,
-            mock_rects,
             degraded_banner,
             middle_area,
             main_pane,
             inspector_pane,
             bottom_bar,
             bottom_header,
+            mock_prev_rect,
+            mock_badge_rect,
+            mock_next_rect,
             line_action_rects,
             preview_inner,
+            title_preview_rect,
             preview_line_rects,
             footer,
         }
@@ -270,13 +291,19 @@ impl WorkbenchLayout {
             .map(|(tab, _)| *tab)
     }
 
-    /// Hit-tests `mock_rects` at `(col, row)`.
+    /// Hit-tests `mock_prev_rect`, `mock_next_rect`, and `mock_badge_rect` at `(col, row)`,
+    /// returning `Some(-1)` for previous scenario and `Some(1)` for next scenario.
     #[must_use]
-    pub fn hit_test_mock(&self, col: u16, row: u16) -> Option<MockScenario> {
-        self.mock_rects
-            .iter()
-            .find(|(_, r)| rect_contains(*r, col, row))
-            .map(|(scenario, _)| *scenario)
+    pub fn hit_test_mock_delta(&self, col: u16, row: u16) -> Option<isize> {
+        if rect_contains(self.mock_prev_rect, col, row) {
+            Some(-1)
+        } else if rect_contains(self.mock_next_rect, col, row)
+            || rect_contains(self.mock_badge_rect, col, row)
+        {
+            Some(1)
+        } else {
+            None
+        }
     }
 
     /// Hit-tests `line_action_rects` at `(col, row)`.
@@ -286,6 +313,60 @@ impl WorkbenchLayout {
             .iter()
             .find(|(_, r)| rect_contains(*r, col, row))
             .map(|(action, _)| *action)
+    }
+
+    /// Returns the left-side `[4]` title segment rect inside `bottom_header`.
+    #[must_use]
+    pub(crate) fn bottom_header_title_rect(&self) -> Rect {
+        let left_x = self.bottom_header.x.saturating_add(1);
+        let first_btn_x = self
+            .line_action_rects
+            .first()
+            .map_or(self.bottom_header.right().saturating_sub(1), |(_, r)| r.x);
+        let title_end_x = if self.mock_prev_rect.width == 0 {
+            first_btn_x
+        } else if self.mock_prev_rect.width >= 2 {
+            self.mock_prev_rect.x.saturating_sub(6)
+        } else {
+            self.mock_prev_rect.x
+        };
+        let width = title_end_x.saturating_sub(left_x);
+        Rect {
+            x: left_x,
+            y: self.bottom_header.y,
+            width,
+            height: u16::from(width > 0),
+        }
+    }
+
+    /// Returns the `"Mock: "` prefix rect inside `bottom_header` when full mock chrome is active.
+    #[must_use]
+    pub(crate) fn bottom_header_mock_prefix_rect(&self) -> Option<Rect> {
+        if self.mock_prev_rect.width >= 2 {
+            let x = self.mock_prev_rect.x.saturating_sub(6);
+            Some(Rect {
+                x,
+                y: self.bottom_header.y,
+                width: self.mock_prev_rect.x.saturating_sub(x),
+                height: 1,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns the rendered label for `action`, using compact abbreviations on narrow headers.
+#[must_use]
+pub(crate) const fn line_action_label(action: LineAction, compact: bool) -> &'static str {
+    if !compact {
+        return action.label();
+    }
+    match action {
+        LineAction::AddLine => "+L",
+        LineAction::RemoveLine => "-L",
+        LineAction::CloneLine => "Cl",
+        LineAction::ClearLine => "X",
     }
 }
 
@@ -363,7 +444,7 @@ fn compute_middle_panes(
     }
 }
 
-fn compute_row1_hit_rects(row: Rect) -> (Vec<(WorkbenchTab, Rect)>, Rect) {
+fn compute_top_strip_hit_rects(row: Rect) -> (Vec<(WorkbenchTab, Rect)>, Rect) {
     // Prefix "[1] " is 4 columns.
     let mut cursor = row.x.saturating_add(4);
     let right = row.right();
@@ -402,35 +483,11 @@ fn compute_row1_hit_rects(row: Rect) -> (Vec<(WorkbenchTab, Rect)>, Rect) {
     (tabs, settings_rect)
 }
 
-fn compute_row2_hit_rects(row: Rect) -> Vec<(MockScenario, Rect)> {
-    // Prefix "Mock: " is 6 columns.
-    let mut cursor = row.x.saturating_add(6);
-    let right = row.right();
-    let mut mocks = Vec::with_capacity(MockScenario::ALL.len());
-
-    for &scenario in MockScenario::ALL {
-        let len = u16::try_from(scenario.display_name().len().saturating_add(2)).unwrap_or(0);
-        let available = right.saturating_sub(cursor);
-        let width = len.min(available);
-        mocks.push((
-            scenario,
-            Rect {
-                x: cursor,
-                y: row.y,
-                width,
-                height: u16::from(width > 0),
-            },
-        ));
-        cursor = cursor.saturating_add(len).saturating_add(1).min(right);
-    }
-
-    mocks
-}
-
 fn compute_line_action_rects(header: Rect) -> Vec<(LineAction, Rect)> {
-    // Buttons: "[+Line] [-Line] [Clone] [Clear]" = 7 + 1 + 7 + 1 + 7 + 1 + 7 = 31 cols,
-    // anchored 2 cols before the right border ("─┐").
-    let total_buttons_w: u16 = 31;
+    // Full buttons (>= 76 cols): "[+Line] [-Line] [Clone] [Clear]" = 31 cols.
+    // Compact buttons (< 76 cols): "[+L] [-L] [Cl] [X]" = 18 cols.
+    let compact = header.width < 76;
+    let total_buttons_w: u16 = if compact { 18 } else { 31 };
     let right_margin: u16 = 2;
     let min_x = header.x.saturating_add(2);
     let buttons_start = header
@@ -442,7 +499,8 @@ fn compute_line_action_rects(header: Rect) -> Vec<(LineAction, Rect)> {
     let mut cursor = buttons_start;
     let mut out = Vec::with_capacity(LineAction::ALL.len());
     for &action in LineAction::ALL {
-        let len = u16::try_from(action.label().len().saturating_add(2)).unwrap_or(0);
+        let len =
+            u16::try_from(line_action_label(action, compact).len().saturating_add(2)).unwrap_or(0);
         let available = right_limit.saturating_sub(cursor);
         let width = len.min(available);
         out.push((
@@ -460,6 +518,69 @@ fn compute_line_action_rects(header: Rect) -> Vec<(LineAction, Rect)> {
             .min(right_limit);
     }
     out
+}
+
+fn compute_bottom_mock_rects(
+    header: Rect,
+    line_action_rects: &[(LineAction, Rect)],
+) -> (Rect, Rect, Rect) {
+    let left_x = header.x.saturating_add(1);
+    let first_btn_x = line_action_rects
+        .first()
+        .map_or(header.right().saturating_sub(1), |(_, r)| r.x);
+    let avail = first_btn_x.saturating_sub(left_x);
+
+    // Full title ("─[4] Live Preview (1/1) " = 24) + full mock ("Mock: <  Working   >" = 22) = 46.
+    // Medium title ("─[4] Live Preview " = 18) + compact mock ("<  Working   >" = 14) = 32.
+    if avail >= 46 {
+        let mock_x = left_x.saturating_add(24);
+        let prev = Rect {
+            x: mock_x.saturating_add(6),
+            y: header.y,
+            width: 2,
+            height: 1,
+        };
+        let badge = Rect {
+            x: prev.right(),
+            y: header.y,
+            width: 12,
+            height: 1,
+        };
+        let next = Rect {
+            x: badge.right(),
+            y: header.y,
+            width: 2,
+            height: 1,
+        };
+        (prev, badge, next)
+    } else {
+        let title_w = if avail >= 32 { 18 } else { 5.min(avail) };
+        let mock_x = left_x.saturating_add(title_w);
+        let mock_avail = avail.saturating_sub(title_w);
+        if mock_avail < 3 {
+            return (Rect::default(), Rect::default(), Rect::default());
+        }
+        let badge_w = mock_avail.saturating_sub(2).min(12);
+        let prev = Rect {
+            x: mock_x,
+            y: header.y,
+            width: 1,
+            height: 1,
+        };
+        let badge = Rect {
+            x: prev.right(),
+            y: header.y,
+            width: badge_w,
+            height: u16::from(badge_w > 0),
+        };
+        let next = Rect {
+            x: mock_x.saturating_add(1).saturating_add(badge_w),
+            y: header.y,
+            width: 1,
+            height: 1,
+        };
+        (prev, badge, next)
+    }
 }
 
 #[cfg(test)]
@@ -538,86 +659,155 @@ mod tests {
         assert!(min_valid.degraded_banner.is_some());
         assert!(min_valid.middle_area.height >= 3);
         assert!(min_valid.bottom_bar.height >= 3);
+        assert!(min_valid.title_preview_rect.is_none());
+
+        // At 40x12 with Window Title tab (show_title_preview = true), Title row is still shown
+        // while preserving middle_area.height >= 3.
+        let min_title =
+            WorkbenchLayout::compute_with_title(Rect::new(0, 0, 40, 12), true, false, 8, true);
+        assert!(min_title.middle_area.height >= 3);
+        assert!(min_title.title_preview_rect.is_some());
+        assert!(!min_title.preview_line_rects.is_empty());
+
+        // At height >= 16, default compute shows Title preview row inside [4].
+        let height16 = WorkbenchLayout::compute(Rect::new(0, 0, 40, 16), false, false, 1);
+        assert!(height16.title_preview_rect.is_some());
+        assert_eq!(height16.preview_line_rects.len(), 1);
     }
 
     #[test]
     fn layout_regions_and_hit_targets_never_overlap_or_exceed_bounds() {
-        let sizes = [(160, 45), (120, 35), (80, 24), (60, 20), (40, 12)];
+        let sizes = [
+            (160, 45),
+            (120, 35),
+            (80, 24),
+            (76, 24),
+            (75, 24),
+            (60, 20),
+            (40, 16),
+            (40, 12),
+        ];
         for (w, h) in sizes {
             for degraded in [false, true] {
                 for overlay in [false, true] {
-                    let area = Rect::new(0, 0, w, h);
-                    let layout = WorkbenchLayout::compute(area, degraded, overlay, 3);
+                    for show_title in [false, true] {
+                        let area = Rect::new(0, 0, w, h);
+                        let layout = WorkbenchLayout::compute_with_title(
+                            area, degraded, overlay, 3, show_title,
+                        );
 
-                    let mut bands = vec![
-                        layout.title_bar,
-                        layout.top_strip,
-                        layout.middle_area,
-                        layout.bottom_bar,
-                        layout.footer,
-                    ];
-                    if let Some(banner) = layout.degraded_banner {
-                        bands.push(banner);
-                    }
+                        assert_eq!(layout.top_strip.y, 0);
+                        assert_eq!(layout.top_strip.height, 1);
+                        assert_eq!(layout.middle_area.y, 1 + u16::from(degraded));
+                        assert!(layout.middle_area.height >= 3);
 
-                    for rect in &bands {
-                        assert!(rect_within(*rect, area), "{rect:?} out of {area:?}");
-                    }
-                    for i in 0..bands.len() {
-                        for j in (i + 1)..bands.len() {
+                        let mut bands = vec![
+                            layout.top_strip,
+                            layout.middle_area,
+                            layout.bottom_bar,
+                            layout.footer,
+                        ];
+                        if let Some(banner) = layout.degraded_banner {
+                            assert_eq!(banner.y, 1);
+                            bands.push(banner);
+                        }
+
+                        for rect in &bands {
+                            assert!(rect_within(*rect, area), "{rect:?} out of {area:?}");
+                        }
+                        for i in 0..bands.len() {
+                            for j in (i + 1)..bands.len() {
+                                assert!(
+                                    !rects_overlap(bands[i], bands[j]),
+                                    "overlap between {:?} and {:?} at {w}x{h}",
+                                    bands[i],
+                                    bands[j]
+                                );
+                            }
+                        }
+
+                        if layout.mode.is_split() {
+                            let insp = layout.inspector_pane.unwrap();
+                            assert!(!rects_overlap(layout.main_pane, insp));
+                            assert!(rect_within(layout.main_pane, layout.middle_area));
+                            assert!(rect_within(insp, layout.middle_area));
+                        } else if let Some(insp) = layout.inspector_pane {
+                            assert!(rect_within(insp, layout.middle_area));
+                        }
+
+                        // Tab + settings rects do not overlap each other and stay inside top_strip.
+                        let mut row1_rects: Vec<Rect> =
+                            layout.tab_rects.iter().map(|(_, r)| *r).collect();
+                        row1_rects.push(layout.settings_button_rect);
+                        for r in &row1_rects {
+                            assert!(rect_within(*r, layout.top_strip));
+                        }
+                        for i in 0..row1_rects.len() {
+                            for j in (i + 1)..row1_rects.len() {
+                                assert!(!rects_overlap(row1_rects[i], row1_rects[j]));
+                            }
+                        }
+
+                        // Mock cycle rects + line action rects never overlap and stay inside bottom_header.
+                        let mut header_rects = vec![
+                            layout.mock_prev_rect,
+                            layout.mock_badge_rect,
+                            layout.mock_next_rect,
+                        ];
+                        header_rects.extend(layout.line_action_rects.iter().map(|(_, r)| *r));
+                        for r in &header_rects {
                             assert!(
-                                !rects_overlap(bands[i], bands[j]),
-                                "overlap between {:?} and {:?} at {w}x{h}",
-                                bands[i],
-                                bands[j]
+                                rect_within(*r, layout.bottom_header),
+                                "{r:?} outside {:?} at {w}x{h}",
+                                layout.bottom_header
                             );
                         }
-                    }
-
-                    if layout.mode.is_split() {
-                        let insp = layout.inspector_pane.unwrap();
-                        assert!(!rects_overlap(layout.main_pane, insp));
-                        assert!(rect_within(layout.main_pane, layout.middle_area));
-                        assert!(rect_within(insp, layout.middle_area));
-                    } else if let Some(insp) = layout.inspector_pane {
-                        assert!(rect_within(insp, layout.middle_area));
-                    }
-
-                    // Tab + settings rects do not overlap each other and stay inside top_strip_row1.
-                    let mut row1_rects: Vec<Rect> =
-                        layout.tab_rects.iter().map(|(_, r)| *r).collect();
-                    row1_rects.push(layout.settings_button_rect);
-                    for r in &row1_rects {
-                        assert!(rect_within(*r, layout.top_strip_row1));
-                    }
-                    for i in 0..row1_rects.len() {
-                        for j in (i + 1)..row1_rects.len() {
-                            assert!(!rects_overlap(row1_rects[i], row1_rects[j]));
+                        for i in 0..header_rects.len() {
+                            for j in (i + 1)..header_rects.len() {
+                                assert!(
+                                    !rects_overlap(header_rects[i], header_rects[j]),
+                                    "header rect overlap {:?} vs {:?} at {w}x{h}",
+                                    header_rects[i],
+                                    header_rects[j]
+                                );
+                            }
                         }
-                    }
 
-                    // Mock rects do not overlap and stay inside top_strip_row2.
-                    for i in 0..layout.mock_rects.len() {
-                        assert!(rect_within(layout.mock_rects[i].1, layout.top_strip_row2));
-                        for j in (i + 1)..layout.mock_rects.len() {
-                            assert!(!rects_overlap(
-                                layout.mock_rects[i].1,
-                                layout.mock_rects[j].1
-                            ));
+                        assert_eq!(
+                            layout.hit_test_mock_delta(
+                                layout.mock_prev_rect.x,
+                                layout.mock_prev_rect.y
+                            ),
+                            Some(-1)
+                        );
+                        assert_eq!(
+                            layout.hit_test_mock_delta(
+                                layout.mock_next_rect.x,
+                                layout.mock_next_rect.y
+                            ),
+                            Some(1)
+                        );
+                        assert_eq!(
+                            layout.hit_test_mock_delta(
+                                layout.mock_badge_rect.x,
+                                layout.mock_badge_rect.y
+                            ),
+                            Some(1)
+                        );
+
+                        // Preview title + lines stay inside preview_inner and never overlap.
+                        let mut inner_rects = Vec::new();
+                        if let Some(title_rect) = layout.title_preview_rect {
+                            inner_rects.push(title_rect);
                         }
-                    }
-
-                    // Line action rects do not overlap and stay inside bottom_header.
-                    for i in 0..layout.line_action_rects.len() {
-                        assert!(rect_within(
-                            layout.line_action_rects[i].1,
-                            layout.bottom_header
-                        ));
-                        for j in (i + 1)..layout.line_action_rects.len() {
-                            assert!(!rects_overlap(
-                                layout.line_action_rects[i].1,
-                                layout.line_action_rects[j].1
-                            ));
+                        inner_rects.extend(layout.preview_line_rects.iter().copied());
+                        for r in &inner_rects {
+                            assert!(rect_within(*r, layout.preview_inner));
+                        }
+                        for i in 0..inner_rects.len() {
+                            for j in (i + 1)..inner_rects.len() {
+                                assert!(!rects_overlap(inner_rects[i], inner_rects[j]));
+                            }
                         }
                     }
                 }

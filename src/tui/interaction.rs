@@ -455,24 +455,26 @@ pub fn resolve_hover_target(app: &WorkbenchApp, col: u16, row: u16) -> HoverTarg
         };
     }
 
-    // Top Window Title preview bar (row 0).
-    let title_value_rect = Rect {
-        x: layout.title_bar.x.saturating_add(7),
-        y: layout.title_bar.y,
-        width: layout.title_bar.width.saturating_sub(7),
-        height: layout.title_bar.height,
-    };
-    if let Some(hit) = hit_test_title_spans(
-        &app.title_bar_spans,
-        title_value_rect,
-        col,
-        row,
-        app.config.title.widgets.len(),
-    ) {
-        return match hit {
-            TitleHit::Widget { widget_index } => HoverTarget::TitleWidget { widget_index },
-            TitleHit::Slot { insert_index } => HoverTarget::TitleSlot { insert_index },
+    // Adaptive Window Title preview row inside [4] Live Preview.
+    if let Some(title_rect) = layout.title_preview_rect {
+        let title_value_rect = Rect {
+            x: title_rect.x.saturating_add(7),
+            y: title_rect.y,
+            width: title_rect.width.saturating_sub(7),
+            height: title_rect.height,
         };
+        if let Some(hit) = hit_test_title_spans(
+            &app.title_bar_spans,
+            title_value_rect,
+            col,
+            row,
+            app.config.title.widgets.len(),
+        ) {
+            return match hit {
+                TitleHit::Widget { widget_index } => HoverTarget::TitleWidget { widget_index },
+                TitleHit::Slot { insert_index } => HoverTarget::TitleSlot { insert_index },
+            };
+        }
     }
 
     // Gallery tiles inside MainPane.
