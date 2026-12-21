@@ -92,6 +92,10 @@ impl Widget for AgentStateWidget {
         &AGENT_STATE_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f135}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -133,7 +137,7 @@ impl Widget for AgentStateWidget {
         let mut signals = HideSignals::from_context(ctx);
         signals.no_data = raw_state.is_none() && !confirm_pending;
         signals.is_default_value = is_default;
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
 
@@ -149,8 +153,7 @@ impl Widget for AgentStateWidget {
         };
 
         let mut spans = Vec::new();
-        let has_icon = clean_non_empty(bag.get_non_empty_str("icon")).is_some();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        let has_icon = push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         if !raw_mode && show_indicator && (!has_icon || bag.contains_key("show_indicator")) {
@@ -231,6 +234,10 @@ impl Widget for ToolConfirmationWidget {
         &TOOL_CONFIRM_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f071}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -246,13 +253,13 @@ impl Widget for ToolConfirmationWidget {
         signals.is_default_value = !pending;
         signals.is_empty = !pending;
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
 
         let raw_mode = effective_raw(instance, globals);
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
 
         if !pending {
             spans.push(OutputSpan::muted("OK"));
@@ -363,6 +370,10 @@ pub struct ActivityWidget;
 impl Widget for ActivityWidget {
     fn descriptor(&self) -> &'static WidgetDescriptor {
         &ACTIVITY_DESCRIPTOR
+    }
+
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f0e7}")
     }
 
     fn render(
@@ -479,12 +490,12 @@ impl Widget for ActivityWidget {
         signals.is_zero = summary_parts.is_empty();
         signals.is_empty = summary_parts.is_empty();
 
-        if should_hide(&instance.hide_when, signals, eval) || !has_backing_data {
+        if should_hide(&instance.hide_when, signals, eval.clone()) || !has_backing_data {
             return WidgetOutput::Hidden;
         }
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         if summary_parts.is_empty() {
@@ -580,6 +591,10 @@ impl Widget for SubagentsWidget {
         &SUBAGENTS_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f0c0}")
+    }
+
     fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
         "sub"
     }
@@ -637,7 +652,7 @@ impl Widget for SubagentsWidget {
             ctx.payload.subagents.is_empty() || (mode == "roles" && roles.is_empty());
         signals.is_zero = relevant_count == 0;
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         if mode == "roles" && roles.is_empty() {
@@ -645,7 +660,7 @@ impl Widget for SubagentsWidget {
         }
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(value_text));
 
@@ -712,6 +727,10 @@ impl Widget for TasksWidget {
         &TASKS_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f0ae}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -748,7 +767,7 @@ impl Widget for TasksWidget {
         signals.is_zero = all_zero;
         signals.is_empty = !has_any || all_zero;
 
-        if should_hide(&instance.hide_when, signals, eval) || !has_any {
+        if should_hide(&instance.hide_when, signals, eval.clone()) || !has_any {
             return WidgetOutput::Hidden;
         }
 
@@ -784,7 +803,7 @@ impl Widget for TasksWidget {
         }
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(parts.join(" ")));
 

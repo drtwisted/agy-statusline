@@ -107,7 +107,7 @@ impl Widget for CustomTextWidget {
         signals.is_empty = visible.is_none();
         signals.no_data = visible.is_none();
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(text) = visible else {
@@ -115,7 +115,7 @@ impl Widget for CustomTextWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         spans.push(OutputSpan::normal(text));
 
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(Severity::Normal))
@@ -340,6 +340,10 @@ impl Widget for LinkWidget {
         &LINK_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f0c1}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -365,7 +369,7 @@ impl Widget for LinkWidget {
         signals.is_empty = visible_text.is_none();
         signals.no_data = visible_text.is_none();
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(visible) = visible_text else {
@@ -373,7 +377,7 @@ impl Widget for LinkWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
 
         let mut value_span = OutputSpan::value(visible);
         if let Some(url) = sanitized_url {

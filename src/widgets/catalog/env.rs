@@ -136,6 +136,10 @@ impl Widget for CwdWidget {
         &CWD_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f07b}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -195,7 +199,7 @@ impl Widget for CwdWidget {
         );
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(formatted));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(Severity::Normal))
@@ -466,6 +470,10 @@ impl Widget for TerminalWidthWidget {
         &TERMINAL_WIDTH_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f07e}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -484,7 +492,7 @@ impl Widget for TerminalWidthWidget {
         signals.is_empty = width.is_none();
         signals.is_zero = width == Some(0);
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(cols) = width else {
@@ -492,7 +500,7 @@ impl Widget for TerminalWidthWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(format_u64(cols as u64, nf)));
         if !raw_mode && show_unit {
@@ -598,6 +606,10 @@ impl Widget for MemoryWidget {
         &MEMORY_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{e266}")
+    }
+
     fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
         "RAM"
     }
@@ -632,7 +644,7 @@ impl Widget for MemoryWidget {
         signals.is_empty = ctx.memory.is_none();
         signals.is_zero = ctx.memory.is_some_and(|m| m.used_bytes == 0);
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(mem) = ctx.memory else {
@@ -656,7 +668,7 @@ impl Widget for MemoryWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         match fmt {

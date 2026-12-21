@@ -12,9 +12,8 @@ pub mod session;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::config::WidgetInstance;
-use crate::widgets::contract::OutputSpan;
 pub use crate::widgets::contract::push_label_prefix;
-use crate::widgets::options::OptionBag;
+use crate::widgets::contract::{OutputSpan, RenderEvalOptions, Widget};
 use crate::widgets::registry::WidgetRegistry;
 
 /// Returns `true` when `instance` sets an explicit `label` or legacy string `options["label"]`.
@@ -57,15 +56,46 @@ pub(crate) fn clean_non_empty(raw: Option<&str>) -> Option<String> {
     }
 }
 
-/// Appends an optional [`OutputSpan::icon`] + `" "` spacer when not in raw/minimalist mode.
-pub(crate) fn push_icon_prefix(spans: &mut Vec<OutputSpan>, bag: OptionBag<'_>, raw_mode: bool) {
+/// Appends an [`OutputSpan::icon`] + `" "` spacer when not in raw/minimalist mode, returning
+/// `true` when an icon prefix was emitted.
+///
+/// Precedence:
+/// 1. `raw_mode == true` -> emits nothing (`false`).
+/// 2. `instance.options["icon"]` is a JSON string:
+///    - non-empty after control-byte stripping/trimming -> emits custom icon (`true`).
+///    - empty or whitespace-only (`""`) -> explicit suppression (`false`).
+/// 3. Omitted or non-string `options["icon"]`: if `eval.nerd_font`, emits
+///    `widget.default_nerd_icon(instance)` when `Some` (`true`).
+pub(crate) fn push_icon_prefix<W: Widget + ?Sized>(
+    widget: &W,
+    spans: &mut Vec<OutputSpan>,
+    instance: &WidgetInstance,
+    raw_mode: bool,
+    eval: &RenderEvalOptions,
+) -> bool {
     if raw_mode {
-        return;
+        return false;
     }
-    if let Some(icon) = clean_non_empty(bag.get_non_empty_str("icon")) {
+    if let Some(raw_icon) = instance
+        .options
+        .get("icon")
+        .and_then(serde_json::Value::as_str)
+    {
+        if let Some(icon) = clean_non_empty(Some(raw_icon)) {
+            spans.push(OutputSpan::icon(icon));
+            spans.push(OutputSpan::normal(" "));
+            return true;
+        }
+        return false;
+    }
+    if eval.nerd_font
+        && let Some(icon) = clean_non_empty(widget.default_nerd_icon(instance))
+    {
         spans.push(OutputSpan::icon(icon));
         spans.push(OutputSpan::normal(" "));
+        return true;
     }
+    false
 }
 
 /// Truncates `text` to at most `max_graphemes` grapheme clusters, appending `"..."` when shortened

@@ -143,6 +143,10 @@ impl Widget for TokensWidget {
         &TOKENS_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f1c0}")
+    }
+
     fn default_label(&self, instance: &WidgetInstance) -> &'static str {
         let bag = OptionBag::from_instance(instance);
         match bag.get_enum(
@@ -219,12 +223,12 @@ impl Widget for TokensWidget {
         signals.is_empty = no_data;
         signals.is_zero = is_zero;
 
-        if should_hide(&instance.hide_when, signals, eval) || no_data {
+        if should_hide(&instance.hide_when, signals, eval.clone()) || no_data {
             return WidgetOutput::Hidden;
         }
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         match mode {
@@ -470,6 +474,10 @@ impl Widget for QuotaWidget {
         &QUOTA_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f252}")
+    }
+
     fn default_label(&self, instance: &WidgetInstance) -> &'static str {
         let bag = OptionBag::from_instance(instance);
         let selection = bag.get_enum(
@@ -564,13 +572,13 @@ impl Widget for QuotaWidget {
         signals.is_empty = no_data;
         signals.is_zero = is_zero;
 
-        if should_hide(&instance.hide_when, signals, eval) || no_data {
+        if should_hide(&instance.hide_when, signals, eval.clone()) || no_data {
             return WidgetOutput::Hidden;
         }
 
         let mut overall_severity = Severity::Normal;
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         for (idx, bucket) in selected.iter().enumerate() {
@@ -1043,6 +1051,10 @@ impl Widget for CostWidget {
         &COST_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f155}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -1069,7 +1081,7 @@ impl Widget for CostWidget {
         signals.is_empty = no_data;
         signals.is_zero = is_zero;
 
-        if should_hide(&instance.hide_when, signals, eval) || no_data {
+        if should_hide(&instance.hide_when, signals, eval.clone()) || no_data {
             return WidgetOutput::Hidden;
         }
         let Some(total) = total_usd else {
@@ -1077,7 +1089,7 @@ impl Widget for CostWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         let prefix = if show_estimated_tilde && estimated {

@@ -256,6 +256,10 @@ impl Widget for GitStatusWidget {
         &GIT_STATUS_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{e0a0}")
+    }
+
     fn demand(&self, instance: &WidgetInstance) -> DataDemand {
         let bag = OptionBag::from_instance(instance);
         DataDemand {
@@ -300,7 +304,7 @@ impl Widget for GitStatusWidget {
             }
         }
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(core) = core_opt else {
@@ -308,7 +312,7 @@ impl Widget for GitStatusWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         let mut branch_span = OutputSpan::value(format_branch_label(core));
@@ -393,6 +397,10 @@ impl Widget for GitBranchWidget {
         &GIT_BRANCH_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{e0a0}")
+    }
+
     fn demand(&self, instance: &WidgetInstance) -> DataDemand {
         let bag = OptionBag::from_instance(instance);
         DataDemand {
@@ -423,7 +431,7 @@ impl Widget for GitBranchWidget {
             signals.is_empty = true;
         }
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(core) = core_opt else {
@@ -431,7 +439,7 @@ impl Widget for GitBranchWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         let mut branch_span = OutputSpan::value(format_branch_label(core));
@@ -506,6 +514,10 @@ impl Widget for GitChangesWidget {
         &GIT_CHANGES_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f440}")
+    }
+
     fn demand(&self, instance: &WidgetInstance) -> DataDemand {
         DataDemand {
             git_core: true,
@@ -548,7 +560,7 @@ impl Widget for GitChangesWidget {
             }
         }
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(core) = core_opt else {
@@ -556,7 +568,7 @@ impl Widget for GitChangesWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         if signals.is_zero {
@@ -639,6 +651,10 @@ impl Widget for GitWorktreeWidget {
         &GIT_WORKTREE_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f126}")
+    }
+
     fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
         "wt"
     }
@@ -678,7 +694,7 @@ impl Widget for GitWorktreeWidget {
             }
         }
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(wt) = wt_opt else {
@@ -697,7 +713,7 @@ impl Widget for GitWorktreeWidget {
         });
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(name));
 
@@ -795,6 +811,10 @@ impl Widget for GitRemoteWidget {
         &GIT_REMOTE_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f0c2}")
+    }
+
     fn demand(&self, _instance: &WidgetInstance) -> DataDemand {
         DataDemand {
             git_remote: true,
@@ -833,7 +853,7 @@ impl Widget for GitRemoteWidget {
             signals.is_empty = true;
         }
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(remote) = remote_opt else {
@@ -845,7 +865,7 @@ impl Widget for GitRemoteWidget {
 
         let slug = format_endpoint_label(ep, show_host);
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         let mut slug_span = OutputSpan::value(slug);

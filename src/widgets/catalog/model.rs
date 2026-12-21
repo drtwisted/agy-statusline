@@ -117,6 +117,10 @@ impl Widget for ModelWidget {
         &MODEL_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f2db}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -143,7 +147,7 @@ impl Widget for ModelWidget {
         signals.no_data = chosen_name.is_none();
         signals.is_empty = chosen_name.is_none();
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(name) = chosen_name else {
@@ -164,7 +168,7 @@ impl Widget for ModelWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(name));
 
@@ -385,6 +389,10 @@ impl Widget for ContextWindowWidget {
         &CONTEXT_WINDOW_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f200}")
+    }
+
     fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
         "ctx"
     }
@@ -425,7 +433,7 @@ impl Widget for ContextWindowWidget {
         signals.is_empty = no_data;
         signals.is_zero = is_zero;
 
-        if should_hide(&instance.hide_when, signals, eval) || no_data {
+        if should_hide(&instance.hide_when, signals, eval.clone()) || no_data {
             return WidgetOutput::Hidden;
         }
         let Some(occ) = occupancy else {
@@ -440,7 +448,7 @@ impl Widget for ContextWindowWidget {
         );
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         match display {
@@ -612,7 +620,7 @@ impl Widget for ContextBarWidget {
         signals.is_empty = no_data;
         signals.is_zero = is_zero;
 
-        if should_hide(&instance.hide_when, signals, eval) || no_data {
+        if should_hide(&instance.hide_when, signals, eval.clone()) || no_data {
             return WidgetOutput::Hidden;
         }
         let Some(used_pct) = used_pct_opt else {
@@ -628,7 +636,7 @@ impl Widget for ContextBarWidget {
         let bar = render_bar(used_pct, width, style);
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(bar));
 

@@ -119,7 +119,11 @@ pub const ICON_OPTION: OptionDescriptor = OptionDescriptor {
     label: "Icon",
     description: "Optional glyph or icon prefix rendered before the widget value.",
     kind: OptionKind::Glyph {
-        presets: &["", "●", "◆", "▸", "⚡", "📁", "🌿", "🤖", "⏱"],
+        presets: &[
+            "", "●", "◆", "▸", "⚡", "📁", "🌿", "🤖", "⏱", "\u{f135}", "\u{f07b}", "\u{e0a0}",
+            "\u{f2db}", "\u{f200}", "\u{f1c0}", "\u{f252}", "\u{f155}", "\u{f017}", "\u{f071}",
+            "\u{f0e7}", "\u{f0c1}",
+        ],
     },
     default: OptionDefault::None,
 };

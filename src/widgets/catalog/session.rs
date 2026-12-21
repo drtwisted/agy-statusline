@@ -84,6 +84,10 @@ impl Widget for ConversationTitleWidget {
         &CONVERSATION_TITLE_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f075}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -99,7 +103,7 @@ impl Widget for ConversationTitleWidget {
         signals.no_data = title.is_none();
         signals.is_empty = title.is_none();
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(clean_title) = title else {
@@ -110,7 +114,7 @@ impl Widget for ConversationTitleWidget {
         let truncated = truncate_graphemes_ellipsis(&clean_title, max_chars);
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(truncated));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(Severity::Normal))
@@ -181,6 +185,10 @@ impl Widget for AccountWidget {
         &ACCOUNT_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f007}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -212,12 +220,12 @@ impl Widget for AccountWidget {
         signals.no_data = missing;
         signals.is_empty = missing;
 
-        if should_hide(&instance.hide_when, signals, eval) || missing {
+        if should_hide(&instance.hide_when, signals, eval.clone()) || missing {
             return WidgetOutput::Hidden;
         }
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         match display {
@@ -299,6 +307,10 @@ impl Widget for CliVersionWidget {
         &CLI_VERSION_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f02b}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -315,7 +327,7 @@ impl Widget for CliVersionWidget {
         signals.no_data = version.is_none();
         signals.is_empty = version.is_none();
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(ver) = version else {
@@ -323,7 +335,7 @@ impl Widget for CliVersionWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
 
         if !raw_mode
@@ -440,6 +452,10 @@ impl Widget for SessionInfoWidget {
         &SESSION_INFO_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f120}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -498,7 +514,7 @@ impl Widget for SessionInfoWidget {
         signals.no_data = selected.is_none();
         signals.is_empty = selected.is_none();
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(value) = selected else {
@@ -506,7 +522,7 @@ impl Widget for SessionInfoWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(value));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(Severity::Normal))
@@ -557,6 +573,10 @@ impl Widget for SessionClockWidget {
         &SESSION_CLOCK_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f017}")
+    }
+
     fn demand(&self, _instance: &WidgetInstance) -> DataDemand {
         DataDemand {
             transcript_start: true,
@@ -571,7 +591,6 @@ impl Widget for SessionClockWidget {
         globals: &GlobalConfig,
         eval: RenderEvalOptions,
     ) -> WidgetOutput {
-        let bag = OptionBag::from_instance(instance);
         let raw_mode = effective_raw(instance, globals);
 
         let mut signals = HideSignals::from_context(ctx);
@@ -584,19 +603,19 @@ impl Widget for SessionClockWidget {
             TranscriptStart::Pending | TranscriptStart::Invalid { .. } => {
                 signals.no_data = true;
                 signals.is_empty = true;
-                let _ = should_hide(&instance.hide_when, signals, eval);
+                let _ = should_hide(&instance.hide_when, signals, eval.clone());
                 return WidgetOutput::Hidden;
             }
         };
 
         let elapsed_secs = ctx.now_epoch_ms.saturating_sub(created_at) / 1_000;
         signals.is_zero = elapsed_secs == 0;
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(format_duration_secs(elapsed_secs)));
 

@@ -344,6 +344,8 @@ pub struct RenderEvalOptions {
     pub merge_target_hidden: bool,
     /// Optional home directory override used by `cwd` for deterministic `~` abbreviation.
     pub home_dir: Option<String>,
+    /// Whether widgets without an explicit `options.icon` should emit their default Nerd Font glyph.
+    pub nerd_font: bool,
 }
 
 impl RenderEvalOptions {
@@ -358,6 +360,13 @@ impl RenderEvalOptions {
     #[must_use]
     pub fn with_home_dir(mut self, home_dir: impl Into<String>) -> Self {
         self.home_dir = Some(home_dir.into());
+        self
+    }
+
+    /// Enables or disables default Nerd Font widget icons for this evaluation.
+    #[must_use]
+    pub const fn with_nerd_font(mut self, enabled: bool) -> Self {
+        self.nerd_font = enabled;
         self
     }
 }
@@ -420,6 +429,11 @@ pub trait Widget: Send + Sync {
     /// Returns the widget's default prefix label for `instance`, or `""` when unlabeled.
     fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
         ""
+    }
+
+    /// Returns the widget's default BMP Nerd Font glyph for `instance`, or `None` when iconless.
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        None
     }
 
     /// Returns additional collector demands required for `instance` beyond static config rules.

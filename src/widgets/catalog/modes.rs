@@ -101,6 +101,10 @@ impl Widget for ModesWidget {
         &MODES_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f1de}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -166,12 +170,12 @@ impl Widget for ModesWidget {
         signals.is_empty = tokens.is_empty();
         signals.is_default_value = is_cycle_default && is_sandbox_default && !vim_enabled;
 
-        if should_hide(&instance.hide_when, signals, eval) || tokens.is_empty() {
+        if should_hide(&instance.hide_when, signals, eval.clone()) || tokens.is_empty() {
             return WidgetOutput::Hidden;
         }
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(tokens.join(" ")));
 
@@ -229,6 +233,10 @@ impl Widget for CycleModeWidget {
         &CYCLE_MODE_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f021}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -248,7 +256,7 @@ impl Widget for CycleModeWidget {
             .as_deref()
             .is_some_and(|c| c.eq_ignore_ascii_case("auto"));
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(mode) = cycle else {
@@ -267,7 +275,7 @@ impl Widget for CycleModeWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(display));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(severity))
@@ -318,6 +326,10 @@ impl Widget for SandboxWidget {
         &SANDBOX_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{f132}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -340,7 +352,7 @@ impl Widget for SandboxWidget {
         signals.is_empty = sandbox.is_none();
         signals.is_default_value = is_default_sandbox(sandbox.as_deref());
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
         let Some(sb) = sandbox else {
@@ -357,7 +369,7 @@ impl Widget for SandboxWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(display));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(severity))
@@ -402,6 +414,10 @@ impl Widget for VimModeWidget {
         &VIM_MODE_DESCRIPTOR
     }
 
+    fn default_nerd_icon(&self, _instance: &WidgetInstance) -> Option<&'static str> {
+        Some("\u{e62b}")
+    }
+
     fn render(
         &self,
         ctx: &RenderContext,
@@ -427,7 +443,7 @@ impl Widget for VimModeWidget {
         let mode_upper = clean_non_empty(ctx.payload.vim.as_ref().and_then(|v| v.mode.as_deref()))
             .map_or_else(|| "NORMAL".to_owned(), |m| m.to_ascii_uppercase());
 
-        if should_hide(&instance.hide_when, signals, eval) {
+        if should_hide(&instance.hide_when, signals, eval.clone()) {
             return WidgetOutput::Hidden;
         }
 
@@ -445,7 +461,7 @@ impl Widget for VimModeWidget {
         };
 
         let mut spans = Vec::new();
-        push_icon_prefix(&mut spans, bag, raw_mode);
+        push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(display));
         WidgetOutput::Visible(RenderedSegment::new(spans).with_severity(severity))
