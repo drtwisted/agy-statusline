@@ -44,11 +44,11 @@ Under `selection: "active_model"`, `quota` SHALL match exact or case-insensitive
 - **THEN** `"auto"` omits per-bucket tags on single buckets (even on fallback) and uses humanized tags in `"all"`, `"human"` always emits full humanized `<Family> <Window>` tags, `"raw"` and legacy `"always"` emit raw sanitized keys with `": "`, and `"never"` suppresses per-bucket tags everywhere
 
 ### Requirement: Real-shape Antigravity mocks, live replay fixture, and preset preservation
-Built-in `MockScenario` contexts SHALL expose realistic 4-bucket Antigravity quota maps (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`), the replay fixture corpus SHALL add a 12th canonical fixture `antigravity_live_quota.json` while preserving all 11 legacy fixtures, and `Config::default()` SHALL remain unchanged while the `detailed` preset showcases `quota`'s default `window: "5h"` output.
+Built-in `MockScenario` contexts SHALL expose Google Gemini Neon, Carbon, and Helium models alongside realistic 4-bucket Antigravity quota maps (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`), the replay fixture corpus SHALL preserve all 11 legacy fixtures plus `antigravity_live_quota.json`, and `Config::default()` SHALL remain unchanged while `detailed` showcases `quota`'s default `window: "5h"` output.
 
 #### Scenario: Previewing and replaying live Antigravity quota payloads across mocks and CLI
 - **WHEN** all five `MockScenario` states, the `detailed` preset, and `antigravity_live_quota.json` are rendered through the widget registry, layout engine, and piped CLI
-- **THEN** Gemini scenarios select `gemini-5h`, Claude scenarios select `3p-5h`, `detailed` renders the `"5h"` default label cleanly, and all 11 legacy fixtures continue to pass regression checks
+- **THEN** all five Gemini mock scenarios select `gemini-5h` (preserving warning/critical quota states in `HighContext` and `Error`), targeted unit tests verify `3p-5h` routing for third-party models, `detailed` renders `"5h"` cleanly, and all 11 legacy fixtures continue passing regression checks
 
 ### Requirement: Wave 2 two-phase atomic decomposition
 `epic-1-quota-labels-wave-2-quota-modes` SHALL decompose into two sequential atomic Tier 3 phase handoffs named `epic-1-quota-labels-wave-2-phase-1-quota-window-family-and-labels` and `epic-1-quota-labels-wave-2-phase-2-mocks-fixtures-presets-and-e2e`.
