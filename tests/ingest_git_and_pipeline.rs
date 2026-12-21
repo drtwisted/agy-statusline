@@ -70,6 +70,17 @@ fn git_init_main(repo: &Path) {
     run_git(repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
 }
 
+fn assert_same_canonical_path(actual: &str, expected: &Path) {
+    assert_eq!(
+        fs::canonicalize(actual)
+            .unwrap_or_else(|err| panic!("canonicalize actual path `{actual}`: {err}")),
+        fs::canonicalize(expected).unwrap_or_else(|err| panic!(
+            "canonicalize expected path `{}`: {err}",
+            expected.display()
+        ))
+    );
+}
+
 fn git_commit_all(repo: &Path, message: &str) {
     run_git(repo, &["add", "-A"]);
     run_git(
@@ -150,11 +161,7 @@ fn real_unborn_repo_collects_c1_cleanly_with_staged_and_untracked_changes() {
     // Clean unborn repo before first file/commit.
     let clean = collect_git_core(&repo, true, Duration::from_secs(2))
         .expect("clean unborn repo should succeed");
-    let canonical_repo = fs::canonicalize(&repo)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    assert_eq!(clean.repo_root, canonical_repo);
+    assert_same_canonical_path(&clean.repo_root, &repo);
     assert_eq!(clean.branch.as_deref(), Some("main"));
     assert!(!clean.detached);
     assert_eq!(clean.head_sha, None);
@@ -331,18 +338,16 @@ fn real_linked_worktree_c2_and_remotes_c3_work_accurately() {
         ],
     );
 
-    let canonical_main = fs::canonicalize(&main_repo)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-
     let wt_from_main =
         collect_git_worktree(&main_repo, Duration::from_secs(2)).expect("C2 on main repo");
     assert!(!wt_from_main.is_linked_worktree);
     assert_eq!(wt_from_main.worktree_name.as_deref(), Some("main-repo"));
-    assert_eq!(
-        wt_from_main.main_worktree_path.as_deref(),
-        Some(canonical_main.as_str())
+    assert_same_canonical_path(
+        wt_from_main
+            .main_worktree_path
+            .as_deref()
+            .expect("main worktree path"),
+        &main_repo,
     );
     assert_eq!(wt_from_main.worktree_count, 2);
 
@@ -353,9 +358,12 @@ fn real_linked_worktree_c2_and_remotes_c3_work_accurately() {
         wt_from_linked.worktree_name.as_deref(),
         Some("feat-worktree")
     );
-    assert_eq!(
-        wt_from_linked.main_worktree_path.as_deref(),
-        Some(canonical_main.as_str())
+    assert_same_canonical_path(
+        wt_from_linked
+            .main_worktree_path
+            .as_deref()
+            .expect("linked main worktree path"),
+        &main_repo,
     );
     assert_eq!(wt_from_linked.worktree_count, 2);
 
@@ -453,15 +461,13 @@ fn pipeline_warm_cache_title_isolation_non_git_gating_b1_d5_and_extensions() {
         RenderTarget::StatusLine,
         &cold_opts,
     );
-    let canonical_repo = fs::canonicalize(&repo)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
     let cold_git = cold.git.as_ref().expect("cold git must be populated");
-    assert_eq!(
-        cold_git.core.as_ref().map(|c| c.repo_root.as_str()),
-        Some(canonical_repo.as_str())
-    );
+    let cold_repo_root = cold_git
+        .core
+        .as_ref()
+        .map(|c| c.repo_root.as_str())
+        .expect("cold git repo_root");
+    assert_same_canonical_path(cold_repo_root, &repo);
     assert_eq!(
         cold_git.core.as_ref().and_then(|c| c.branch.as_deref()),
         Some("main")
@@ -496,7 +502,7 @@ fn pipeline_warm_cache_title_isolation_non_git_gating_b1_d5_and_extensions() {
         Some(&json!({
             "cwd": repo.to_string_lossy(),
             "now": t0,
-            "git_root": canonical_repo,
+            "git_root": cold_repo_root,
         }))
     );
     assert!(cold.extension("unused_ext").is_none());
