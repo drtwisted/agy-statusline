@@ -1122,3 +1122,221 @@ fn phase3_model_and_budget_widgets_support_configurable_labels() {
         "$ ~$4.86"
     );
 }
+
+#[test]
+fn quota_side_by_side_5h_and_weekly_isolation_and_model_effort_dedup() {
+    let registry = WidgetRegistry::with_builtins();
+    let globals = GlobalConfig::default();
+
+    let inst_5h = WidgetInstance::new(widget_ids::QUOTA);
+    let mut inst_weekly = WidgetInstance::new(widget_ids::QUOTA);
+    inst_weekly
+        .options
+        .insert("window".to_owned(), json!("weekly"));
+
+    // 1. Non-hyphenated delimited buckets + Neon/Carbon/Helium/Hydrogen vs 3P family isolation
+    let mut non_hyphen_quota = BTreeMap::new();
+    non_hyphen_quota.insert(
+        "gemini_5hr".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(0.84),
+            reset_in_seconds: Some(7_200),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    non_hyphen_quota.insert(
+        "gemini:7d".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(0.61),
+            reset_in_seconds: Some(172_800),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    non_hyphen_quota.insert(
+        "3p/5hour".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(0.95),
+            reset_in_seconds: None,
+            ..QuotaBucketPayload::default()
+        },
+    );
+    non_hyphen_quota.insert(
+        "3p week".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(0.50),
+            reset_in_seconds: Some(259_200),
+            ..QuotaBucketPayload::default()
+        },
+    );
+
+    let hydrogen_ctx = RenderContext::new(
+        StdinPayload {
+            model: Some(ModelPayload {
+                id: Some("gemini-4-hydrogen".to_owned()),
+                display_name: Some("Gemini 4 Hydrogen (Low)".to_owned()),
+                effort: Some("low".to_owned()),
+                ..ModelPayload::default()
+            }),
+            quota: non_hyphen_quota.clone(),
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &hydrogen_ctx,
+                &inst_5h,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "5h 84% (2h)"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &hydrogen_ctx,
+                &inst_weekly,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "7d 61% (2d)"
+    );
+
+    // Model widget suppresses redundant "(low)" / "(L)" when embedded in display_name
+    let model_inst = WidgetInstance::new(widget_ids::MODEL);
+    assert_eq!(
+        registry
+            .render_widget(
+                &hydrogen_ctx,
+                &model_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "Gemini 4 Hydrogen (Low)"
+    );
+    let mut short_model_inst = WidgetInstance::new(widget_ids::MODEL);
+    short_model_inst
+        .options
+        .insert("short_effort".to_owned(), json!(true));
+    assert_eq!(
+        registry
+            .render_widget(
+                &hydrogen_ctx,
+                &short_model_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "Gemini 4 Hydrogen (Low)"
+    );
+
+    // Non-effort parenthesized suffixes still append effort
+    let preview_ctx = RenderContext::new(
+        StdinPayload {
+            model: Some(ModelPayload {
+                id: Some("gemini-pro-preview".to_owned()),
+                display_name: Some("Gemini Pro (Preview)".to_owned()),
+                effort: Some("high".to_owned()),
+                ..ModelPayload::default()
+            }),
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &preview_ctx,
+                &model_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "Gemini Pro (Preview) (high)"
+    );
+
+    // Bare "Carbon" / "Helium" / "Neon" models map to gemini buckets; Claude maps to 3p buckets
+    for (id, exp_5h, exp_weekly) in [
+        ("carbon-medium", "5h 84% (2h)", "7d 61% (2d)"),
+        ("helium-pro", "5h 84% (2h)", "7d 61% (2d)"),
+        ("Gemini Neon", "5h 84% (2h)", "7d 61% (2d)"),
+        ("claude-opus-4-1", "5h 95%", "7d 50% (3d)"),
+    ] {
+        let ctx = RenderContext::new(
+            StdinPayload {
+                model: Some(ModelPayload {
+                    id: Some(id.to_owned()),
+                    ..ModelPayload::default()
+                }),
+                quota: non_hyphen_quota.clone(),
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            MOCK_NOW_EPOCH_MS,
+        );
+        assert_eq!(
+            registry
+                .render_widget(&ctx, &inst_5h, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            exp_5h,
+            "id={id}"
+        );
+        assert_eq!(
+            registry
+                .render_widget(&ctx, &inst_weekly, &globals, RenderEvalOptions::default())
+                .plain_text(),
+            exp_weekly,
+            "id={id}"
+        );
+    }
+
+    // 2. Weekly-only windowless (> 18_000s) payload hides in 5h widget and renders in weekly widget
+    let mut weekly_only_windowless = BTreeMap::new();
+    weekly_only_windowless.insert(
+        "gemini".to_owned(),
+        QuotaBucketPayload {
+            remaining_fraction: Some(0.42),
+            reset_in_seconds: Some(432_000),
+            ..QuotaBucketPayload::default()
+        },
+    );
+    let weekly_only_ctx = RenderContext::new(
+        StdinPayload {
+            model: Some(ModelPayload {
+                id: Some("Gemini Carbon".to_owned()),
+                ..ModelPayload::default()
+            }),
+            quota: weekly_only_windowless,
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+    assert!(
+        registry
+            .render_widget(
+                &weekly_only_ctx,
+                &inst_5h,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .is_hidden()
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &weekly_only_ctx,
+                &inst_weekly,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+        "7d 42% (5d)"
+    );
+}
