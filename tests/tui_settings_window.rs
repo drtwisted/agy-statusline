@@ -5,13 +5,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agy_statusline::config::{
-    BasicColor, ColorLevel, ColorSpec, Config, ConfigStatus, LOCAL_METADATA_KEY, NumberFormatMode,
-    SaveOptions, export_portable, load_config, save_config,
+    BasicColor, ColorLevel, ColorSpec, Config, ConfigStatus, LOCAL_METADATA_KEY, NerdFontMode,
+    NumberFormatMode, SaveOptions, export_portable, load_config, save_config,
 };
 use agy_statusline::render::RenderOptions;
 use agy_statusline::tui::settings::{SettingsRow, build_settings_rows};
 use agy_statusline::tui::{
-    GlobalColorSlot, LayoutMode, TextCapture, WorkbenchApp, WorkbenchPrefs, run_headless_events,
+    GlobalColorSlot, LayoutMode, TextCapture, TuiIcons, WorkbenchApp, WorkbenchPrefs,
+    run_headless_events,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -615,4 +616,94 @@ fn settings_renders_cleanly_across_all_responsive_breakpoints_and_resize_guard()
     let small_text = harness::buffer_text(&small_buf);
     assert!(small_text.contains("Terminal too small (36x10)"));
     assert!(small_text.contains("40x12"));
+}
+
+#[test]
+fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo() {
+    let mut app = default_app();
+    let nf_icons = TuiIcons::for_nerd_font(true);
+
+    // Default RenderOptions + NerdFontMode::Auto stays strictly ASCII.
+    let ascii_buf = run_headless_events(&mut app, 120, 35, &[]);
+    let ascii_text = harness::buffer_text(&ascii_buf);
+    assert!(!app.resolved_nerd_font());
+    assert!(ascii_text.contains("[Status Line]"));
+    assert!(ascii_text.contains("[Settings]"));
+    assert!(!ascii_text.contains(nf_icons.tab_status_line));
+    assert!(!ascii_text.contains(nf_icons.search));
+
+    // Open Settings and toggle GlobalNerdFont: Auto -> On.
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
+    let mut to_nf = navigate_to_row_events(1, row_index(&SettingsRow::GlobalNerdFont));
+    to_nf.push(key(KeyCode::Char(' '))); // Auto -> On
+    let nf_buf = run_headless_events(&mut app, 120, 35, &to_nf);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::On);
+    assert!(app.resolved_nerd_font());
+    assert!(app.is_dirty());
+
+    let nf_text = harness::buffer_text(&nf_buf);
+    assert!(nf_text.contains("Nerd Font: < On >"));
+    assert!(nf_text.contains(nf_icons.tab_status_line));
+    assert!(nf_text.contains(nf_icons.tab_settings));
+    assert!(nf_text.contains(nf_icons.search));
+    assert!(nf_text.contains(nf_icons.unchecked));
+    assert!(nf_text.contains(nf_icons.pointer));
+
+    // Step to GlobalUseThemeBg and toggle Transparent -> Solid.
+    let bg_buf = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[key(KeyCode::Char('j')), key(KeyCode::Char(' '))],
+    );
+    assert!(app.config.globals.use_theme_bg);
+    assert!(harness::buffer_text(&bg_buf).contains("Theme BG: < Solid >"));
+
+    // Undo Theme BG -> Transparent, then Undo Nerd Font -> Auto (reverts chrome back to ASCII).
+    let undo_bg_buf = run_headless_events(&mut app, 120, 35, &[ctrl_key('z')]);
+    assert!(!app.config.globals.use_theme_bg);
+    assert!(harness::buffer_text(&undo_bg_buf).contains("Theme BG: < Transparent >"));
+    assert!(app.resolved_nerd_font());
+
+    let undo_nf_buf = run_headless_events(&mut app, 120, 35, &[ctrl_key('z')]);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::Auto);
+    assert!(!app.resolved_nerd_font());
+    let reverted_text = harness::buffer_text(&undo_nf_buf);
+    assert!(reverted_text.contains("Nerd Font: < Auto >"));
+    assert!(!reverted_text.contains(nf_icons.tab_status_line));
+
+    // Redo Nerd Font -> On restores Nerd Font TUI chrome immediately.
+    let redo_nf_buf = run_headless_events(&mut app, 120, 35, &[ctrl_key('y')]);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::On);
+    assert!(harness::buffer_text(&redo_nf_buf).contains(nf_icons.tab_status_line));
+
+    // NerdFontMode::Off suppresses Nerd Font even when host detection reports installed.
+    app.render_options = RenderOptions::default().with_nerd_font_detected(true);
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[
+            key(KeyCode::Char('k')), // back to GlobalNerdFont
+            key(KeyCode::Char('l')), // On -> Off
+        ],
+    );
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::Off);
+    assert!(!app.resolved_nerd_font());
+
+    // Cycling Off -> Auto picks up host detection (`true`).
+    let auto_detected_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('l'))]);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::Auto);
+    assert!(app.resolved_nerd_font());
+    assert!(harness::buffer_text(&auto_detected_buf).contains(nf_icons.tab_status_line));
+
+    // Stepper keys (+ / = / -) cycle GlobalNerdFont: Auto -> On -> Off -> On -> Auto.
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('+'))]);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::On);
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('='))]);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::Off);
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('-'))]);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::On);
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('-'))]);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::Auto);
 }

@@ -6,15 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use agy_statusline::cli::CliEnv;
 use agy_statusline::config::{
-    Config, ConfigStatus, LOCAL_METADATA_KEY, SaveOptions, load_config, save_config,
+    BasicColor, ColorSpec, Config, ConfigStatus, LOCAL_METADATA_KEY, NerdFontMode, SaveOptions,
+    load_config, save_config,
 };
 use agy_statusline::host::displaced_hooks_sidecar_path;
 use agy_statusline::tui::dialogs::{execute_import_export, open_import_export_dialog};
 use agy_statusline::tui::host_tab::{HostTabRow, build_host_tab_rows};
 use agy_statusline::tui::welcome::{WelcomeRow, build_welcome_rows};
 use agy_statusline::tui::{
-    ActiveDialog, CorruptOverwriteDialog, ThemeApplyMode, TransferDialogMode, WorkbenchApp,
-    WorkbenchPrefs, WorkbenchTab, render_workbench_frame, run_headless_events,
+    ActiveDialog, CorruptOverwriteDialog, ThemeApplyMode, TransferDialogMode, TuiIcons,
+    WorkbenchApp, WorkbenchPrefs, WorkbenchTab, render_workbench_frame, run_headless_events,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -911,6 +912,111 @@ fn responsive_viewports_render_all_tabs_and_modals_without_panics() {
             ],
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn welcome_nerd_font_selector_updates_chrome_staged_preview_and_host_badges() {
+    let dir = unique_temp_dir("welcome-nf");
+    let cfg_path = dir
+        .join(".config")
+        .join("agy-statusline")
+        .join("settings.json");
+    let env = isolated_env(&dir);
+    let nf_icons = TuiIcons::for_nerd_font(true);
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(app.welcome.open);
+
+    // Default RenderOptions + Auto renders plain ASCII in Welcome & top bar.
+    let ascii_buf = run_headless_events(&mut app, 120, 35, &[]);
+    let ascii_text = harness::buffer_text(&ascii_buf);
+    assert!(ascii_text.contains("Nerd Font: < Auto >"));
+    assert!(!ascii_text.contains(nf_icons.tab_status_line));
+
+    // Pick a StarterPreset first ("Default"), then click right half of WelcomeRow::NerdFont -> On.
+    let rows = build_welcome_rows();
+    let preset_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::StarterPreset))
+        .unwrap();
+    let nf_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::NerdFont))
+        .unwrap();
+    let start_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::StartEditing))
+        .unwrap();
+
+    app.welcome.selected_row = preset_idx;
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Right)]);
+    assert!(app.welcome.staged_preview.is_some());
+
+    let nf_rect = app
+        .welcome
+        .row_rects
+        .iter()
+        .find(|(idx, _)| *idx == nf_idx)
+        .expect("Welcome NerdFont rect")
+        .1;
+    let nf_buf = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            nf_rect.right().saturating_sub(2),
+            nf_rect.y,
+        )],
+    );
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::On);
+    assert_eq!(
+        app.effective_preview_config().globals.nerd_font,
+        NerdFontMode::On
+    );
+    assert!(app.resolved_nerd_font());
+    let nf_text = harness::buffer_text(&nf_buf);
+    assert!(nf_text.contains("Nerd Font: < On >"));
+    assert!(nf_text.contains(nf_icons.unchecked));
+    assert!(nf_text.contains(nf_icons.tab_status_line));
+
+    // Dismiss Welcome via [Start Editing] -> NerdFontMode::On remains active.
+    let start_rect = app
+        .welcome
+        .row_rects
+        .iter()
+        .find(|(idx, _)| *idx == start_idx)
+        .unwrap()
+        .1;
+    let _ = run_headless_events(&mut app, 120, 35, &[click_rect_center(start_rect)]);
+    assert!(!app.welcome.open);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::On);
+
+    // Inspector color swatch dot & checkboxes render in Nerd Font mode when a color is set.
+    app.config.lines[0].widgets[0].fg = Some(ColorSpec::Basic(BasicColor::Cyan));
+    app.inspector.inspect_bar_widget(0, 0);
+    let insp_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let insp_text = harness::buffer_text(&insp_buf);
+    assert!(insp_text.contains(nf_icons.swatch_dot));
+    assert!(insp_text.contains(nf_icons.search));
+
+    // Verify [Themes] and [Host: agy] render Nerd Font icons without border drift.
+    let themes_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
+    let themes_text = harness::buffer_text(&themes_buf);
+    assert!(themes_text.contains(nf_icons.pointer));
+    assert!(themes_text.contains(nf_icons.tab_themes));
+
+    let host_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(7))]);
+    let host_text = harness::buffer_text(&host_buf);
+    assert!(host_text.contains(nf_icons.tab_host));
+    assert!(host_text.contains(nf_icons.unchecked));
+    assert!(
+        host_text.contains(nf_icons.status_ok)
+            || host_text.contains(nf_icons.status_warn)
+            || host_text.contains(nf_icons.status_error)
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

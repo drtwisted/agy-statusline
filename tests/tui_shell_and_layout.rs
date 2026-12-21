@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use agy_statusline::cli::CliEnv;
 use agy_statusline::config::{
-    Config, ConfigStatus, LOCAL_METADATA_KEY, SaveOptions, export_portable, save_config,
+    Config, ConfigStatus, LOCAL_METADATA_KEY, NerdFontMode, SaveOptions, export_portable,
+    save_config,
 };
 use agy_statusline::render::RenderOptions;
 use agy_statusline::tui::{
-    LayoutMode, LineAction, WorkbenchApp, WorkbenchPrefs, WorkbenchTab, render_workbench_frame,
-    run_headless_events,
+    LayoutMode, LineAction, TuiIcons, WorkbenchApp, WorkbenchPrefs, WorkbenchTab,
+    render_workbench_frame, run_headless_events,
 };
 use agy_statusline::widgets::MockScenario;
 use crossterm::event::{
@@ -499,4 +500,61 @@ fn degraded_config_displays_persistent_f8_banner_and_fallback_preview_without_mu
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nerd_font_top_bar_tab_and_settings_hit_rects_align_with_rendered_icons() {
+    let mut app = default_app();
+    app.config.globals.nerd_font = NerdFontMode::On;
+    let icons = TuiIcons::for_nerd_font(true);
+
+    let buf = run_headless_events(&mut app, 120, 35, &[]);
+    let text = harness::buffer_text(&buf);
+    assert!(text.contains(&format!(
+        "[{}Status Line]",
+        icons.tab_prefix(WorkbenchTab::StatusLine)
+    )));
+    assert!(text.contains(&format!(
+        "[{}Themes]",
+        icons.tab_prefix(WorkbenchTab::Themes)
+    )));
+    assert!(text.contains(&format!("[{}Settings]", icons.settings_prefix())));
+
+    let layout = app.last_layout.as_ref().expect("layout");
+    assert!(layout.show_tab_icons);
+    let themes_rect = layout
+        .tab_rects
+        .iter()
+        .find(|(t, _)| *t == WorkbenchTab::Themes)
+        .expect("themes rect")
+        .1;
+    let settings_rect = layout.settings_button_rect;
+
+    // Clicking the rightmost column of the expanded [Themes] tab activates Themes.
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: themes_rect.right().saturating_sub(1),
+            row: themes_rect.y,
+            modifiers: KeyModifiers::NONE,
+        })],
+    );
+    assert_eq!(app.active_tab, WorkbenchTab::Themes);
+
+    // Clicking the rightmost column of the expanded [Settings] button opens Settings.
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: settings_rect.right().saturating_sub(1),
+            row: settings_rect.y,
+            modifiers: KeyModifiers::NONE,
+        })],
+    );
+    assert!(app.settings.open);
 }
