@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use agy_statusline::host::{
     CommandEnv, CommandFormatOptions, CommandStrategy, DiagnosticSeverity, HookError, HookKind,
-    HookState, InstallHookRequest, MAX_HOST_BACKUPS, StatusLineOptions, StatusLinePatch,
-    UninstallHookRequest, configure_status_line, diagnose_host, diagnostic_codes,
-    displaced_hooks_sidecar_path, format_hook_command, inspect_hooks, install_hook,
-    resolve_host_settings_path_with_env, toggle_hook, uninstall_hook,
+    HookState, InstallHookRequest, StatusLineOptions, StatusLinePatch, UninstallHookRequest,
+    configure_status_line, diagnose_host, diagnostic_codes, displaced_hooks_sidecar_path,
+    format_hook_command, inspect_hooks, install_hook, resolve_host_settings_path_with_env,
+    toggle_hook, uninstall_hook,
 };
 use serde_json::{Value, json};
 
@@ -279,6 +279,8 @@ fn end_to_end_host_lifecycle_diagnose_backup_rotation_and_restore_through_symlin
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+
+        use agy_statusline::host::MAX_HOST_BACKUPS;
 
         assert!(
             fs::symlink_metadata(&settings_path)
