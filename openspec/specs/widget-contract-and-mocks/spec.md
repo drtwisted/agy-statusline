@@ -50,11 +50,11 @@ The widget formatting module SHALL provide shared formatting utilities honoring 
 - **THEN** `WidgetRegistry` returns the widget via `get`, `by_category`, and `search`, includes its collector ID in `demand_for_config`, and rejects a duplicate registration of the same ID
 
 ### Requirement: Five deterministic canonical mock state scenarios
-The mock scenario provider SHALL expose five built-in scenarios (`idle`, `working`, `tool_confirm`, `high_context`, `error`) that construct complete `RenderContext` values (stdin payload, available transcript start, full Git core/worktree/remote info, and memory info) with zero filesystem or subprocess I/O.
+The mock scenario provider SHALL expose five built-in scenarios (`idle`, `working`, `tool_confirm`, `high_context`, `error`) that construct complete `RenderContext` values (stdin payload with realistic 4-bucket Antigravity quota maps `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`, available transcript start, full Git core/worktree/remote info, and memory info) with zero filesystem or subprocess I/O.
 
 #### Scenario: Building all five mock scenarios deterministically
 - **WHEN** `MockScenario::build_context()` is called for `Idle`, `Working`, `ToolConfirm`, `HighContext`, and `Error`
-- **THEN** each returns a populated `RenderContext` with distinct state-appropriate values (including `tool_confirmation_pending: true` for `ToolConfirm`, elevated context occupancy for `HighContext`, `agent_state: "ERROR"` for `Error`, multi-bucket quota, Git data, and memory metrics)
+- **THEN** each returns a populated deterministic `RenderContext` with distinct state-appropriate values (including `tool_confirmation_pending: true` for `ToolConfirm`, elevated context occupancy for `HighContext`, `agent_state: "ERROR"` for `Error`, realistic 4-bucket `gemini-5h`/`gemini-weekly`/`3p-5h`/`3p-weekly` quota maps covering both Gemini and 3P models, Git data, and memory metrics)
 
 ### Requirement: Additive 33-widget canonical IDs and Git hyperlink demand wiring
 `widget_ids::ALL` in configuration schema SHALL additively include the 11 new standalone v1 IDs (`subagents`, `tasks`, `cycle_mode`, `sandbox`, `vim_mode`, `conversation_title`, `account`, `cli_version`, `git_branch`, `git_changes`, `custom_symbol`) alongside all 22 existing IDs (33 total), and `DataDemand::from_config` SHALL map `git_branch`, `git_changes`, and hyperlink-enabled `git_status`/`git_branch` to their required Git collectors.
