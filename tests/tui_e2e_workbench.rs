@@ -1290,6 +1290,7 @@ fn run_binary_piped_isolated(
         .env("COLORTERM", "truecolor")
         .env("TERM", "xterm-256color")
         .env("PATH", "")
+        .env("AGY_STATUSLINE_NERD_FONT", "0")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

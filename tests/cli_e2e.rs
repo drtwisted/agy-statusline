@@ -45,6 +45,7 @@ impl E2eSandbox {
             .env_remove("LOCALAPPDATA")
             .env_remove("NO_COLOR")
             .env_remove("COLUMNS")
+            .env("AGY_STATUSLINE_NERD_FONT", "0")
             .env("HOME", &self.root)
             .env("USERPROFILE", &self.root)
             .env("COLORTERM", "truecolor")
@@ -579,4 +580,106 @@ fn piped_antigravity_live_quota_modes_and_hidden_label() {
         })),
         "3P 5h 100% | 3P 7d 100% | Gemini 5h 79.4% (0s) | Gemini 7d 75.7% (12h23m)"
     );
+}
+
+#[test]
+fn piped_nerd_font_env_override_controls_auto_icons_and_title_safeguard() {
+    let sandbox = E2eSandbox::new("nerd_font_env");
+    let cfg_path = sandbox.path("cfg/settings.json");
+    let cfg_str = cfg_path.to_str().unwrap();
+    fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+
+    fs::write(
+        &cfg_path,
+        serde_json::to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "globals": {
+                "nerd_font": "auto"
+            },
+            "lines": [
+                {
+                    "widgets": [
+                        { "type": "agent_state" },
+                        { "type": "cwd" },
+                        { "type": "quota" }
+                    ]
+                }
+            ],
+            "title": {
+                "widgets": [
+                    { "type": "agent_state" },
+                    { "type": "cwd" }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let payload = harness::read_payload_fixture("antigravity_live_quota.json");
+    let run_with_nf = |args: &[&str], nf_env: &str| -> String {
+        let mut child = sandbox
+            .base_cmd(args)
+            .env("AGY_STATUSLINE_NERD_FONT", nf_env)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn agy-statusline");
+        child.stdin.as_mut().unwrap().write_all(&payload).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stderr.is_empty());
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    // AGY_STATUSLINE_NERD_FONT=1 enables default Nerd Font icons on statusLine, dedups agent_state
+    // indicator, and leaves --title free of PUA glyphs.
+    let status_on = run_with_nf(&["--config", cfg_str], "1");
+    let status_on_plain = harness::strip_ansi(&status_on);
+    assert!(status_on_plain.contains("\u{f135} IDLE"));
+    assert!(!status_on_plain.contains("* IDLE"));
+    assert!(status_on_plain.contains('\u{f07b}'));
+    assert!(status_on_plain.contains("\u{f252} 5h 79.4% (0s)"));
+
+    let title_on = run_with_nf(&["--config", cfg_str, "--title"], "1");
+    harness::assert_plain_text_title(&title_on).unwrap();
+    assert!(
+        !title_on
+            .chars()
+            .any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
+    );
+    assert!(title_on.contains("* IDLE"));
+
+    // AGY_STATUSLINE_NERD_FONT=0 disables automatic Nerd Font icons under nerd_font="auto".
+    let status_off = run_with_nf(&["--config", cfg_str], "0");
+    let status_off_plain = harness::strip_ansi(&status_off);
+    assert!(
+        !status_off_plain
+            .chars()
+            .any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
+    );
+    assert!(status_off_plain.contains("* IDLE"));
+
+    // Explicit options.icon="" suppresses cwd's default Nerd Font icon even when AGY_STATUSLINE_NERD_FONT=1.
+    fs::write(
+        &cfg_path,
+        serde_json::to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "globals": {
+                "nerd_font": "auto"
+            },
+            "lines": [
+                {
+                    "widgets": [
+                        { "type": "agent_state" },
+                        { "type": "cwd", "options": { "icon": "" } }
+                    ]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let suppressed = harness::strip_ansi(&run_with_nf(&["--config", cfg_str], "1"));
+    assert!(suppressed.contains("\u{f135} IDLE"));
+    assert!(!suppressed.contains('\u{f07b}'));
 }

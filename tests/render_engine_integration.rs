@@ -3,8 +3,9 @@ mod harness;
 use std::path::PathBuf;
 
 use agy_statusline::config::{
-    BasicColor, ColorLevel, ColorSpec, Config, LineConfig, PresetApplyOptions, PresetApplyScope,
-    ThemePalette, TitleConfig, WidgetInstance, apply_preset, builtin_presets, widget_ids,
+    BasicColor, ColorLevel, ColorSpec, Config, LineConfig, NerdFontMode, PresetApplyOptions,
+    PresetApplyScope, ThemePalette, TitleConfig, WidgetInstance, apply_preset, builtin_presets,
+    widget_ids,
 };
 use agy_statusline::ingest::{
     PayloadDecodeStatus, RenderContext, StdinPayload, decode_stdin_payload,
@@ -670,4 +671,91 @@ fn render_engine_applies_palette_cascade_with_theme_bg_toggle_and_preserves_none
             assert_eq!(run.bg, None);
         }
     }
+}
+
+#[test]
+fn render_engine_nerd_font_modes_suppression_and_title_pua_safeguard() {
+    let engine = RenderEngine::with_builtins();
+    let ctx = MockScenario::Working.build_context();
+
+    let mut suppressed_cwd = WidgetInstance::new(widget_ids::CWD);
+    suppressed_cwd.options.insert("icon".to_owned(), json!(""));
+
+    let make_cfg = |mode: NerdFontMode, suppress_cwd: bool| Config {
+        globals: agy_statusline::config::GlobalConfig {
+            nerd_font: mode,
+            ..Default::default()
+        },
+        lines: vec![LineConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                WidgetInstance::new(widget_ids::MODEL),
+                if suppress_cwd {
+                    suppressed_cwd.clone()
+                } else {
+                    WidgetInstance::new(widget_ids::CWD)
+                },
+                WidgetInstance::new(widget_ids::GIT_STATUS),
+            ],
+            ..LineConfig::default()
+        }],
+        title: TitleConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                WidgetInstance::new(widget_ids::CWD),
+                WidgetInstance::new(widget_ids::GIT_STATUS),
+            ],
+            separator: Some(" - ".to_owned()),
+            max_length: None,
+            ..TitleConfig::default()
+        },
+        ..Config::default()
+    };
+
+    let has_bmp_pua = |s: &str| s.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));
+
+    let base_opts = || deterministic_options().with_terminal_width(200);
+
+    // 1. Auto + default options (detected = None) -> false, zero PUA glyphs.
+    let auto_cfg = make_cfg(NerdFontMode::Auto, false);
+    let default_status = engine.render_status_line(&auto_cfg, &ctx, &base_opts());
+    assert!(!has_bmp_pua(&default_status.to_plain_string()));
+    assert!(default_status.to_plain_string().contains("> WORKING"));
+
+    // 2. Auto + detected = true -> status line gets BMP icons + agent indicator dedup; title stays PUA-free.
+    let detected_opts = base_opts().with_nerd_font_detected(true);
+    let detected_status = engine.render_status_line(&auto_cfg, &ctx, &detected_opts);
+    let detected_plain = detected_status.to_plain_string();
+    assert!(detected_plain.contains("\u{f135} WORKING"));
+    assert!(!detected_plain.contains("> WORKING"));
+    assert!(detected_plain.contains("\u{f2db}"));
+    assert!(detected_plain.contains("\u{f07b}"));
+    assert!(detected_plain.contains("\u{e0a0}"));
+    assert_status_invariants("nf_detected", &auto_cfg, &detected_status, Some(200));
+
+    let detected_title = engine.render_title(&auto_cfg, &ctx, &detected_opts);
+    assert!(!has_bmp_pua(&detected_title.text));
+    assert!(detected_title.text.contains("> WORKING"));
+
+    // 3. NerdFontMode::On + nerd_font_override=Some(true) -> title still emits zero PUA glyphs.
+    let on_cfg = make_cfg(NerdFontMode::On, false);
+    let force_on_opts = base_opts().with_nerd_font(true);
+    let on_status = engine.render_status_line(&on_cfg, &ctx, &base_opts());
+    assert!(on_status.to_plain_string().contains("\u{f135} WORKING"));
+    let on_title = engine.render_title(&on_cfg, &ctx, &force_on_opts);
+    assert!(!has_bmp_pua(&on_title.text));
+    assert!(on_title.text.contains("> WORKING"));
+
+    // 4. nerd_font_override=Some(false) overrides NerdFontMode::On.
+    let force_off_opts = base_opts().with_nerd_font(false);
+    let forced_off_status = engine.render_status_line(&on_cfg, &ctx, &force_off_opts);
+    assert!(!has_bmp_pua(&forced_off_status.to_plain_string()));
+    assert!(forced_off_status.to_plain_string().contains("> WORKING"));
+
+    // 5. Explicit options.icon="" suppresses cwd icon while other widgets keep Nerd Font icons.
+    let suppressed_cfg = make_cfg(NerdFontMode::On, true);
+    let suppressed_status = engine.render_status_line(&suppressed_cfg, &ctx, &base_opts());
+    let suppressed_plain = suppressed_status.to_plain_string();
+    assert!(suppressed_plain.contains("\u{f135} WORKING"));
+    assert!(!suppressed_plain.contains('\u{f07b}'));
 }

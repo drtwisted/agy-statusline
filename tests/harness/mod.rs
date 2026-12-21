@@ -103,6 +103,7 @@ pub fn run_piped_isolated(args: &[&str], stdin_bytes: &[u8]) -> PipedRunResult {
             .env("COLORTERM", "truecolor")
             .env("TERM", "xterm-256color")
             .env("PATH", "")
+            .env("AGY_STATUSLINE_NERD_FONT", "0")
             .env_remove("AGY_STATUSLINE_CACHE_DIR")
             .env_remove("LOCALAPPDATA")
             .env_remove("APPDATA")

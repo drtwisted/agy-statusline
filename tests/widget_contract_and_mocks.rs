@@ -5,6 +5,7 @@ use agy_statusline::config::{
     NumberFormatMode, TitleConfig, WidgetInstance, widget_ids,
 };
 use agy_statusline::ingest::{DataDemand, RenderContext, RenderTarget, TranscriptStart};
+use agy_statusline::render::display_width_plain;
 use agy_statusline::widgets::{
     EnumVariant, HideSignals, ICON_OPTION, MOCK_NOW_EPOCH_MS, MockScenario, OptionBag,
     OptionDefault, OptionDescriptor, OptionKind, OutputSpan, RegistryError, RenderEvalOptions,
@@ -648,4 +649,222 @@ fn custom_v2_widget_dynamic_default_label_override_and_raw_suppression() {
             .plain_text(),
         "42%"
     );
+}
+
+#[test]
+fn all_33_builtin_widgets_default_nerd_icon_coverage_and_bmp_pua_width_one() {
+    let registry = WidgetRegistry::with_builtins();
+    assert_eq!(widget_ids::ALL.len(), 33);
+
+    let iconless = [
+        widget_ids::CONTEXT_BAR,
+        widget_ids::CUSTOM_TEXT,
+        widget_ids::CUSTOM_SYMBOL,
+        widget_ids::SEPARATOR,
+        widget_ids::FLEX_SPACER,
+    ];
+
+    let mut some_count = 0usize;
+    let mut none_count = 0usize;
+
+    for &id in widget_ids::ALL {
+        let widget = registry
+            .get(id)
+            .unwrap_or_else(|| panic!("missing builtin widget {id}"));
+        let inst = WidgetInstance::new(id);
+        let icon = widget.default_nerd_icon(&inst);
+
+        if iconless.contains(&id) {
+            assert_eq!(icon, None, "expected None default_nerd_icon for {id}");
+            none_count += 1;
+        } else {
+            let glyph = icon.unwrap_or_else(|| panic!("expected Some default_nerd_icon for {id}"));
+            let chars: Vec<char> = glyph.chars().collect();
+            assert_eq!(
+                chars.len(),
+                1,
+                "default_nerd_icon for {id} must be single char, got {glyph:?}"
+            );
+            assert!(
+                ('\u{E000}'..='\u{F8FF}').contains(&chars[0]),
+                "default_nerd_icon for {id} ({:#x}) must be BMP PUA",
+                chars[0] as u32
+            );
+            assert_eq!(
+                display_width_plain(glyph),
+                1,
+                "default_nerd_icon for {id} must have display width 1"
+            );
+            some_count += 1;
+        }
+    }
+
+    assert_eq!(some_count, 28);
+    assert_eq!(none_count, 5);
+}
+
+#[test]
+fn nerd_icon_precedence_suppression_agent_indicator_dedup_and_icon_option_presets() {
+    let registry = WidgetRegistry::with_builtins();
+    let ctx = MockScenario::Working.build_context();
+    let globals = GlobalConfig::default();
+
+    let cwd_widget = registry.get(widget_ids::CWD).unwrap();
+    let agent_widget = registry.get(widget_ids::AGENT_STATE).unwrap();
+
+    let eval_off = RenderEvalOptions::default().with_home_dir("/Users/shyguy");
+    let eval_on = eval_off.clone().with_nerd_font(true);
+
+    // 1. Omitted options.icon: nerd_font=false -> no icon, agent_state keeps ASCII indicator `>`.
+    let cwd_inst = WidgetInstance::new(widget_ids::CWD);
+    let agent_inst = WidgetInstance::new(widget_ids::AGENT_STATE);
+    assert_eq!(
+        cwd_widget
+            .render(&ctx, &cwd_inst, &globals, eval_off.clone())
+            .plain_text(),
+        "~/playground/agy-statusline/src"
+    );
+    assert_eq!(
+        agent_widget
+            .render(&ctx, &agent_inst, &globals, eval_off)
+            .plain_text(),
+        "> WORKING"
+    );
+
+    // 2. Omitted options.icon + nerd_font=true -> default BMP icon + agent_state indicator dedup.
+    let cwd_nerd = cwd_widget.render(&ctx, &cwd_inst, &globals, eval_on.clone());
+    assert_eq!(
+        cwd_nerd.plain_text(),
+        "\u{f07b} ~/playground/agy-statusline/src"
+    );
+    assert_eq!(
+        cwd_nerd.as_segment().unwrap().spans[0],
+        OutputSpan::icon("\u{f07b}")
+    );
+
+    assert_eq!(
+        agent_widget
+            .render(&ctx, &agent_inst, &globals, eval_on.clone())
+            .plain_text(),
+        "\u{f135} WORKING"
+    );
+
+    // 3. Explicit options.show_indicator=true overrides dedup when default Nerd Font icon emits.
+    let mut agent_explicit_ind = agent_inst.clone();
+    agent_explicit_ind
+        .options
+        .insert("show_indicator".to_owned(), json!(true));
+    assert_eq!(
+        agent_widget
+            .render(&ctx, &agent_explicit_ind, &globals, eval_on.clone())
+            .plain_text(),
+        "\u{f135} > WORKING"
+    );
+
+    // 4. Explicit options.icon="" or whitespace suppresses icon completely and restores indicator.
+    for empty_val in ["", "   "] {
+        let mut suppressed_cwd = cwd_inst.clone();
+        suppressed_cwd
+            .options
+            .insert("icon".to_owned(), json!(empty_val));
+        assert_eq!(
+            cwd_widget
+                .render(&ctx, &suppressed_cwd, &globals, eval_on.clone())
+                .plain_text(),
+            "~/playground/agy-statusline/src"
+        );
+
+        let mut suppressed_agent = agent_inst.clone();
+        suppressed_agent
+            .options
+            .insert("icon".to_owned(), json!(empty_val));
+        assert_eq!(
+            agent_widget
+                .render(&ctx, &suppressed_agent, &globals, eval_on.clone())
+                .plain_text(),
+            "> WORKING"
+        );
+    }
+
+    // 4b. AgentStateWidget with show_indicator=false under nerd_font=true and icon="" emits neither icon nor indicator.
+    let mut no_icon_no_ind_agent = agent_inst.clone();
+    no_icon_no_ind_agent
+        .options
+        .insert("icon".to_owned(), json!(""));
+    no_icon_no_ind_agent
+        .options
+        .insert("show_indicator".to_owned(), json!(false));
+    assert_eq!(
+        agent_widget
+            .render(&ctx, &no_icon_no_ind_agent, &globals, eval_on.clone())
+            .plain_text(),
+        "WORKING"
+    );
+
+    // 4c. Non-string options.icon falls back to default_nerd_icon when eval.nerd_font=true.
+    for non_str in [json!(123), json!(null)] {
+        let mut non_str_cwd = cwd_inst.clone();
+        non_str_cwd.options.insert("icon".to_owned(), non_str);
+        assert_eq!(
+            cwd_widget
+                .render(&ctx, &non_str_cwd, &globals, eval_on.clone())
+                .plain_text(),
+            "\u{f07b} ~/playground/agy-statusline/src"
+        );
+    }
+
+    // 5. Custom non-empty options.icon overrides default Nerd Font icon.
+    let mut custom_agent = agent_inst.clone();
+    custom_agent.options.insert("icon".to_owned(), json!("*"));
+    assert_eq!(
+        agent_widget
+            .render(&ctx, &custom_agent, &globals, eval_on.clone())
+            .plain_text(),
+        "* WORKING"
+    );
+
+    // 6. raw=true suppresses both default Nerd Font (omitted options.icon) and custom icons.
+    let mut raw_omitted_agent = agent_inst;
+    raw_omitted_agent.raw = Some(true);
+    assert_eq!(
+        agent_widget
+            .render(&ctx, &raw_omitted_agent, &globals, eval_on.clone())
+            .plain_text(),
+        "WORKING"
+    );
+    let mut raw_omitted_cwd = cwd_inst;
+    raw_omitted_cwd.raw = Some(true);
+    assert_eq!(
+        cwd_widget
+            .render(&ctx, &raw_omitted_cwd, &globals, eval_on.clone())
+            .plain_text(),
+        "~/playground/agy-statusline/src"
+    );
+
+    let mut raw_agent = custom_agent;
+    raw_agent.raw = Some(true);
+    assert_eq!(
+        agent_widget
+            .render(&ctx, &raw_agent, &globals, eval_on)
+            .plain_text(),
+        "WORKING"
+    );
+
+    // 7. ICON_OPTION preserves existing presets and adds all 12 BMP Nerd Font presets.
+    let OptionKind::Glyph { presets } = ICON_OPTION.kind else {
+        panic!("ICON_OPTION must use OptionKind::Glyph");
+    };
+    for legacy in ["", "●", "◆", "▸", "⚡", "📁", "🌿", "🤖", "⏱"] {
+        assert!(
+            presets.contains(&legacy),
+            "missing legacy preset {legacy:?}"
+        );
+    }
+    for nf in [
+        "\u{f135}", "\u{f07b}", "\u{e0a0}", "\u{f2db}", "\u{f200}", "\u{f1c0}", "\u{f252}",
+        "\u{f155}", "\u{f017}", "\u{f071}", "\u{f0e7}", "\u{f0c1}",
+    ] {
+        assert!(presets.contains(&nf), "missing Nerd Font preset {nf:?}");
+        assert_eq!(display_width_plain(nf), 1);
+    }
 }

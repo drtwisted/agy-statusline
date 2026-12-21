@@ -38,6 +38,7 @@ impl TempSandbox {
             .env_remove("AGY_SETTINGS_PATH")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_CACHE_HOME")
+            .env("AGY_STATUSLINE_NERD_FONT", "0")
             .env("HOME", &self.root)
             .env("USERPROFILE", &self.root)
             .stdin(Stdio::null())
