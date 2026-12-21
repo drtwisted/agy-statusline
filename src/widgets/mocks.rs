@@ -125,51 +125,49 @@ impl FromStr for MockScenario {
     }
 }
 
+fn quota_bucket(
+    remaining_fraction: f64,
+    reset_time: &str,
+    reset_in_seconds: u64,
+) -> QuotaBucketPayload {
+    QuotaBucketPayload {
+        remaining_fraction: Some(remaining_fraction),
+        remaining_amount: Some((remaining_fraction * 1_000.0).round()),
+        reset_time: Some(reset_time.to_owned()),
+        reset_in_seconds: Some(reset_in_seconds),
+        disabled: Some(false),
+        extra: BTreeMap::new(),
+    }
+}
+
 fn mock_quota(
-    primary_id: &str,
-    primary_frac: f64,
-    secondary_frac: f64,
+    gemini_5h: (f64, &str, u64),
+    gemini_weekly: (f64, &str, u64),
+    third_party_5h: (f64, &str, u64),
+    third_party_weekly: (f64, &str, u64),
 ) -> BTreeMap<String, QuotaBucketPayload> {
-    let mut quota = BTreeMap::new();
-    quota.insert(
-        primary_id.to_owned(),
-        QuotaBucketPayload {
-            remaining_fraction: Some(primary_frac),
-            remaining_amount: Some((primary_frac * 1_000.0).round()),
-            reset_time: Some("2026-12-12T15:00:00Z".to_owned()),
-            reset_in_seconds: Some(16_200),
-            disabled: Some(false),
-            extra: BTreeMap::new(),
-        },
-    );
-    let secondary_id = if primary_id == "gemini-2.5-pro" {
-        "claude-sonnet-4-5"
-    } else {
-        "gemini-2.5-pro"
-    };
-    quota.insert(
-        secondary_id.to_owned(),
-        QuotaBucketPayload {
-            remaining_fraction: Some(secondary_frac),
-            remaining_amount: Some((secondary_frac * 1_000.0).round()),
-            reset_time: Some("2026-12-12T15:00:00Z".to_owned()),
-            reset_in_seconds: Some(16_200),
-            disabled: Some(false),
-            extra: BTreeMap::new(),
-        },
-    );
-    quota.insert(
-        "gemini-2.5-flash".to_owned(),
-        QuotaBucketPayload {
-            remaining_fraction: Some(0.95),
-            remaining_amount: Some(950.0),
-            reset_time: Some("2026-12-12T15:00:00Z".to_owned()),
-            reset_in_seconds: Some(16_200),
-            disabled: Some(false),
-            extra: BTreeMap::new(),
-        },
-    );
-    quota
+    BTreeMap::from([
+        (
+            "gemini-5h".to_owned(),
+            quota_bucket(gemini_5h.0, gemini_5h.1, gemini_5h.2),
+        ),
+        (
+            "gemini-weekly".to_owned(),
+            quota_bucket(gemini_weekly.0, gemini_weekly.1, gemini_weekly.2),
+        ),
+        (
+            "3p-5h".to_owned(),
+            quota_bucket(third_party_5h.0, third_party_5h.1, third_party_5h.2),
+        ),
+        (
+            "3p-weekly".to_owned(),
+            quota_bucket(
+                third_party_weekly.0,
+                third_party_weekly.1,
+                third_party_weekly.2,
+            ),
+        ),
+    ])
 }
 
 fn mock_remote(is_fork: bool) -> GitRemoteInfo {
@@ -271,7 +269,12 @@ fn build_idle_context() -> RenderContext {
         }),
         email: Some("dev@example.com".to_owned()),
         plan_tier: Some("pro".to_owned()),
-        quota: mock_quota("gemini-2.5-pro", 0.92, 0.88),
+        quota: mock_quota(
+            (0.92, "2026-12-12T15:00:00Z", 16_200),
+            (0.88, "2026-12-17T10:30:00Z", 432_000),
+            (1.0, "2026-12-12T15:30:00Z", 18_000),
+            (0.95, "2026-12-18T10:30:00Z", 518_400),
+        ),
         cost: Some(CostPayload {
             total_usd: Some(0.18),
             subagent_usd: Some(0.0),
@@ -395,7 +398,12 @@ fn build_working_context() -> RenderContext {
         }),
         email: Some("dev@example.com".to_owned()),
         plan_tier: Some("max".to_owned()),
-        quota: mock_quota("claude-opus-4-1", 0.68, 0.84),
+        quota: mock_quota(
+            (0.84, "2026-12-12T13:45:00Z", 11_700),
+            (0.79, "2026-12-16T10:30:00Z", 345_600),
+            (0.68, "2026-12-12T15:00:00Z", 16_200),
+            (0.72, "2026-12-17T10:30:00Z", 432_000),
+        ),
         cost: Some(CostPayload {
             total_usd: Some(1.42),
             subagent_usd: Some(0.36),
@@ -511,7 +519,12 @@ fn build_tool_confirm_context() -> RenderContext {
         }),
         email: Some("dev@example.com".to_owned()),
         plan_tier: Some("enterprise".to_owned()),
-        quota: mock_quota("gemini-2.5-pro", 0.74, 0.62),
+        quota: mock_quota(
+            (0.74, "2026-12-12T13:15:00Z", 9_900),
+            (0.69, "2026-12-15T22:30:00Z", 302_400),
+            (0.62, "2026-12-12T14:30:00Z", 14_400),
+            (0.80, "2026-12-17T10:30:00Z", 432_000),
+        ),
         cost: Some(CostPayload {
             total_usd: Some(0.64),
             subagent_usd: Some(0.12),
@@ -641,7 +654,12 @@ fn build_high_context() -> RenderContext {
         }),
         email: Some("dev@example.com".to_owned()),
         plan_tier: Some("max".to_owned()),
-        quota: mock_quota("claude-opus-4-1", 0.24, 0.71),
+        quota: mock_quota(
+            (0.71, "2026-12-12T13:30:00Z", 10_800),
+            (0.65, "2026-12-15T10:30:00Z", 259_200),
+            (0.24, "2026-12-12T11:50:00Z", 4_800),
+            (0.42, "2026-12-14T10:30:00Z", 172_800),
+        ),
         cost: Some(CostPayload {
             total_usd: Some(6.48),
             subagent_usd: Some(2.15),
@@ -752,7 +770,12 @@ fn build_error_context() -> RenderContext {
         }),
         email: Some("dev@example.com".to_owned()),
         plan_tier: Some("pro".to_owned()),
-        quota: mock_quota("claude-sonnet-4-5", 0.05, 0.35),
+        quota: mock_quota(
+            (0.35, "2026-12-12T11:30:00Z", 3_600),
+            (0.50, "2026-12-14T10:30:00Z", 172_800),
+            (0.05, "2026-12-12T10:48:00Z", 1_080),
+            (0.12, "2026-12-13T10:30:00Z", 86_400),
+        ),
         cost: Some(CostPayload {
             total_usd: Some(2.94),
             subagent_usd: Some(0.58),
@@ -896,5 +919,35 @@ mod tests {
                 .and_then(|a| a.error_message.as_deref())
                 .is_some()
         );
+    }
+
+    #[test]
+    fn all_five_scenarios_expose_four_bucket_antigravity_quota_maps() {
+        let expected_keys: Vec<&str> = vec!["3p-5h", "3p-weekly", "gemini-5h", "gemini-weekly"];
+        for &scenario in MockScenario::ALL {
+            let ctx = scenario.build_context();
+            let keys: Vec<&str> = ctx.payload.quota.keys().map(String::as_str).collect();
+            assert_eq!(keys, expected_keys, "scenario {scenario} quota keys");
+
+            for key in &expected_keys {
+                let bucket = &ctx.payload.quota[*key];
+                assert!(bucket.remaining_fraction.is_some(), "{scenario} {key}");
+                assert!(bucket.reset_in_seconds.is_some(), "{scenario} {key}");
+                assert_eq!(bucket.disabled, Some(false), "{scenario} {key}");
+            }
+
+            let g5h = ctx.payload.quota["gemini-5h"].reset_in_seconds.unwrap();
+            let gw = ctx.payload.quota["gemini-weekly"].reset_in_seconds.unwrap();
+            let t5h = ctx.payload.quota["3p-5h"].reset_in_seconds.unwrap();
+            let tw = ctx.payload.quota["3p-weekly"].reset_in_seconds.unwrap();
+            assert!(g5h < gw, "{scenario} gemini 5h timer should be < weekly");
+            assert!(t5h < tw, "{scenario} 3p 5h timer should be < weekly");
+        }
+
+        // Preserve Working's 3p-5h value for detailed preset snapshot stability.
+        let working = MockScenario::Working.build_context();
+        let w_3p_5h = &working.payload.quota["3p-5h"];
+        assert_eq!(w_3p_5h.remaining_fraction, Some(0.68));
+        assert_eq!(w_3p_5h.reset_in_seconds, Some(16_200));
     }
 }
