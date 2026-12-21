@@ -1,0 +1,9 @@
+# Decisions Index
+
+Scope: `change:epic-2-workbench-themes-wave-1-phase-2-google-model-mocks-and-snapshots`
+
+| ID | Mode | Actor | Stage | Status | Title |
+| --- | --- | --- | --- | --- | --- |
+| [D-001](D-001-auto-proceed-step-0-planning-for-epic-2-workbench-themes-wav.md) | unattended | agent | planning | active | Auto-proceed Step 0 planning for epic-2-workbench-themes-wave-1-phase-2-google-model-mocks-and-snapshots |
+| [D-002](D-002-hybrid-step-1-dispatch-for-epic-2-workbench-themes-wave-1-ph.md) | unattended | agent | dispatch | active | Hybrid Step 1 dispatch for epic-2-workbench-themes-wave-1-phase-2-google-model-mocks-and-snapshots |
+| [D-003](D-003-update-tui-mock-quota-assertions-and-preserve-3p-routing-che.md) | unattended | agent | implementation | active | Update TUI mock quota assertions and preserve 3p-* routing check in widget_contract_and_mocks |
