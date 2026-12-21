@@ -206,7 +206,7 @@ fn assert_title_invariants(label: &str, config: &Config, title: &RenderedTitle) 
 fn matrix_all_presets_across_all_mock_scenarios_and_widths() {
     let engine = RenderEngine::with_builtins();
     let presets = builtin_presets();
-    assert_eq!(presets.len(), 6);
+    assert_eq!(presets.len(), 26);
 
     let widths = [Some(40usize), Some(80), Some(160), None];
     let base = Config::default();
@@ -255,6 +255,7 @@ fn matrix_all_presets_across_all_mock_scenarios_and_widths() {
 fn matrix_all_presets_across_all_payload_fixtures() {
     let engine = RenderEngine::with_builtins();
     let presets = builtin_presets();
+    assert_eq!(presets.len(), 26);
     let fixtures = harness::all_payload_fixture_names();
     assert_eq!(fixtures.len(), 12);
 
@@ -389,12 +390,26 @@ fn osc8_hyperlinks_emit_in_status_line_with_zero_width_and_degrade_cleanly_in_ti
 
 #[test]
 fn golden_snapshots_for_all_builtin_presets_on_working_scenario() {
+    const LEGACY_SNAPSHOT_IDS: &[&str] = &[
+        "default",
+        "minimal",
+        "compact",
+        "detailed",
+        "high-contrast",
+        "nerd-font",
+    ];
     let engine = RenderEngine::with_builtins();
     let ctx = MockScenario::Working.build_context();
     let opts = deterministic_options().with_terminal_width(100);
     let base = Config::default();
 
-    for preset in builtin_presets() {
+    let legacy_presets: Vec<_> = builtin_presets()
+        .into_iter()
+        .filter(|preset| LEGACY_SNAPSHOT_IDS.contains(&preset.id.as_str()))
+        .collect();
+    assert_eq!(legacy_presets.len(), LEGACY_SNAPSHOT_IDS.len());
+
+    for preset in legacy_presets {
         let config = apply_preset(
             &base,
             &preset,

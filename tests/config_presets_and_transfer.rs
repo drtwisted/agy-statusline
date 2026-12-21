@@ -42,28 +42,61 @@ impl Drop for TempDirGuard {
     }
 }
 
+const EXPECTED_BUILTIN_IDS: [&str; 26] = [
+    "default",
+    "minimal",
+    "compact",
+    "detailed",
+    "powerline",
+    "nerd-font",
+    "kanagawa-wave",
+    "kanagawa-dragon",
+    "kanagawa-lotus",
+    "catppuccin-mocha",
+    "catppuccin-macchiato",
+    "catppuccin-latte",
+    "tokyo-night",
+    "tokyo-night-storm",
+    "gruvbox-dark",
+    "gruvbox-light",
+    "rose-pine",
+    "rose-pine-moon",
+    "nord",
+    "dracula",
+    "everforest-dark",
+    "one-dark",
+    "high-contrast",
+    "kanagawa-powerline",
+    "tokyo-night-detailed",
+    "catppuccin-compact",
+];
+
 #[test]
-fn six_builtin_presets_including_nerd_font_are_canonical_and_deterministic() {
+fn twentysix_builtin_presets_are_canonical_and_deterministic() {
     let catalog = list_presets(None);
     assert!(catalog.diagnostics.is_empty());
-    assert_eq!(catalog.presets.len(), 6);
+    assert_eq!(catalog.presets.len(), 26);
 
     let ids: Vec<&str> = catalog.presets.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        vec![
-            "default",
-            "minimal",
-            "compact",
-            "detailed",
-            "high-contrast",
-            "nerd-font",
-        ]
-    );
+    assert_eq!(ids, EXPECTED_BUILTIN_IDS);
 
     for preset in &catalog.presets {
         assert_eq!(preset.source, PresetSource::BuiltIn);
-        assert!(!preset.lines.is_empty());
+        if preset.kind == ThemeKind::Color {
+            assert!(
+                preset.lines.is_empty(),
+                "color preset '{}' must have empty lines",
+                preset.id
+            );
+            assert!(preset.title.is_none());
+            assert!(preset.visual_globals.palette.is_some());
+        } else {
+            assert!(
+                !preset.lines.is_empty(),
+                "non-color preset '{}' must define lines",
+                preset.id
+            );
+        }
         for widget in preset
             .lines
             .iter()
@@ -89,16 +122,33 @@ fn six_builtin_presets_including_nerd_font_are_canonical_and_deterministic() {
         VisualGlobals::from(&default_cfg.globals)
     );
 
-    // First five presets remain ASCII-safe and untagged with "nerd-font".
-    for preset in &catalog.presets[..5] {
+    // First four layout presets remain ASCII-safe and untagged with "nerd-font".
+    for preset in &catalog.presets[..4] {
         assert!(!preset.tags.iter().any(|t| t == "nerd-font"));
         if let Some(sep) = &preset.visual_globals.default_separator {
             assert!(sep.is_ascii());
         }
     }
 
-    // nerd-font preset is explicitly tagged and carries Nerd Font icons.
+    // powerline layout uses universal icons (no hardcoded options.icon) and \u{e0b1} separator.
+    let powerline = catalog.get("powerline").expect("powerline preset exists");
+    assert_eq!(powerline.kind, ThemeKind::Layout);
+    assert!(powerline.tags.iter().any(|t| t == "powerline"));
+    assert_eq!(
+        powerline.visual_globals.default_separator.as_deref(),
+        Some(" \u{e0b1} ")
+    );
+    assert!(
+        powerline
+            .lines
+            .iter()
+            .flat_map(|l| l.widgets.iter())
+            .all(|w| !w.options.contains_key("icon"))
+    );
+
+    // nerd-font preset is reclassified to Layout, explicitly tagged, and keeps Nerd Font icons.
     let nerd_font = catalog.get("nerd-font").expect("nerd-font preset exists");
+    assert_eq!(nerd_font.kind, ThemeKind::Layout);
     assert!(nerd_font.tags.iter().any(|t| t == "nerd-font"));
     let has_nerd_icon = nerd_font
         .lines
@@ -140,14 +190,28 @@ fn user_presets_directory_supports_additions_overrides_and_malformed_diagnostics
         }"#,
     )
     .unwrap();
-    // Override existing built-in "minimal".
+    // Override existing built-in "minimal" and color built-in "kanagawa-wave".
     fs::write(
         presets_dir.join("minimal.json"),
         r#"{
             "id": "minimal",
             "name": "Minimal Override",
+            "kind": "layout",
             "lines": [{ "widgets": [{ "type": "cwd" }] }]
         }"#,
+    )
+    .unwrap();
+    fs::write(
+        presets_dir.join("kanagawa-wave.json"),
+        r##"{
+            "id": "kanagawa-wave",
+            "name": "Kanagawa Wave Override",
+            "kind": "color",
+            "palette": {
+                "fg": "#eaeaea",
+                "bg": "#111111"
+            }
+        }"##,
     )
     .unwrap();
 
@@ -160,19 +224,9 @@ fn user_presets_directory_supports_additions_overrides_and_malformed_diagnostics
     assert_eq!(catalog.diagnostics[0].path, presets_dir.join("bad.json"));
 
     let ids: Vec<&str> = catalog.presets.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        vec![
-            "default",
-            "minimal",
-            "compact",
-            "detailed",
-            "high-contrast",
-            "nerd-font",
-            "alpha-exported",
-            "my-theme",
-        ]
-    );
+    let mut expected_ids = EXPECTED_BUILTIN_IDS.to_vec();
+    expected_ids.extend(["alpha-exported", "my-theme"]);
+    assert_eq!(ids, expected_ids);
 
     let minimal = catalog.get("minimal").unwrap();
     assert_eq!(
@@ -183,6 +237,17 @@ fn user_presets_directory_supports_additions_overrides_and_malformed_diagnostics
     );
     assert_eq!(minimal.name, "Minimal Override");
     assert_eq!(minimal.lines[0].widgets[0].widget_type, widget_ids::CWD);
+
+    let kanagawa = catalog.get("kanagawa-wave").unwrap();
+    assert_eq!(
+        kanagawa.source,
+        PresetSource::User {
+            path: presets_dir.join("kanagawa-wave.json")
+        }
+    );
+    assert_eq!(kanagawa.name, "Kanagawa Wave Override");
+    assert_eq!(kanagawa.kind, ThemeKind::Color);
+    assert!(kanagawa.lines.is_empty());
 
     let my_theme = catalog.get("my-theme").unwrap();
     assert_eq!(
@@ -491,17 +556,123 @@ fn builtin_kinds_and_by_kind_filter_preserve_catalog_order() {
         .collect();
     assert_eq!(
         layout_ids,
-        vec!["default", "minimal", "compact", "detailed"]
+        vec![
+            "default",
+            "minimal",
+            "compact",
+            "detailed",
+            "powerline",
+            "nerd-font",
+        ]
     );
+
+    let color_ids: Vec<&str> = catalog
+        .by_kind(ThemeKind::Color)
+        .into_iter()
+        .map(|p| p.id.as_str())
+        .collect();
+    assert_eq!(color_ids, &EXPECTED_BUILTIN_IDS[6..22]);
 
     let compound_ids: Vec<&str> = catalog
         .by_kind(ThemeKind::Compound)
         .into_iter()
         .map(|p| p.id.as_str())
         .collect();
-    assert_eq!(compound_ids, vec!["high-contrast", "nerd-font"]);
+    assert_eq!(
+        compound_ids,
+        vec![
+            "high-contrast",
+            "kanagawa-powerline",
+            "tokyo-night-detailed",
+            "catppuccin-compact",
+        ]
+    );
+}
 
-    assert!(catalog.by_kind(ThemeKind::Color).is_empty());
+#[test]
+fn orthogonal_powerline_nerd_font_and_compound_showcases_compose_cleanly() {
+    let catalog = list_presets(None);
+    let kanagawa = catalog.get("kanagawa-wave").unwrap();
+    let powerline = catalog.get("powerline").unwrap();
+    let nerd_font = catalog.get("nerd-font").unwrap();
+
+    let mut base = Config::default();
+    base.globals.use_theme_bg = true;
+    base.globals.nerd_font = NerdFontMode::On;
+    base.globals.color_level = ColorLevel::Truecolor;
+    base.globals.number_format = NumberFormatConfig {
+        mode: NumberFormatMode::Precise,
+        decimals: Some(2),
+    };
+    base.extra
+        .insert(LOCAL_METADATA_KEY.to_owned(), json!({ "host": "dev" }));
+
+    let with_color = apply_preset(&base, kanagawa, PresetApplyOptions::default());
+    assert!(with_color.notices.is_empty());
+    let expected_palette = kanagawa.visual_globals.palette.clone();
+    assert_eq!(with_color.config.globals.palette, expected_palette);
+
+    let with_powerline = apply_preset(&with_color.config, powerline, PresetApplyOptions::default());
+    assert_eq!(with_powerline.config.lines, powerline.lines);
+    assert_eq!(
+        with_powerline.config.globals.default_separator.as_deref(),
+        Some(" \u{e0b1} ")
+    );
+    assert_eq!(with_powerline.config.globals.palette, expected_palette);
+    assert!(
+        with_powerline
+            .config
+            .lines
+            .iter()
+            .flat_map(|l| l.widgets.iter())
+            .all(|w| !w.options.contains_key("icon"))
+    );
+
+    let with_nerd_font = apply_preset(&with_color.config, nerd_font, PresetApplyOptions::default());
+    assert_eq!(with_nerd_font.config.lines, nerd_font.lines);
+    assert_eq!(with_nerd_font.config.globals.palette, expected_palette);
+    assert!(
+        with_nerd_font
+            .config
+            .lines
+            .iter()
+            .flat_map(|l| l.widgets.iter())
+            .any(|w| w.options.contains_key("icon"))
+    );
+
+    for (compound_id, layout_id, color_id) in [
+        ("kanagawa-powerline", "powerline", "kanagawa-wave"),
+        ("tokyo-night-detailed", "detailed", "tokyo-night"),
+        ("catppuccin-compact", "compact", "catppuccin-mocha"),
+    ] {
+        let compound = catalog.get(compound_id).unwrap();
+        let expected_layout = catalog.get(layout_id).unwrap();
+        let expected_color = catalog.get(color_id).unwrap();
+
+        let res = apply_preset(&base, compound, PresetApplyOptions::default());
+        assert_eq!(res.config.lines, expected_layout.lines);
+        assert_eq!(
+            res.config.globals.default_separator,
+            expected_layout.visual_globals.default_separator
+        );
+        assert_eq!(
+            res.config.globals.default_padding,
+            expected_layout.visual_globals.default_padding
+        );
+        assert_eq!(
+            res.config.globals.minimalist,
+            expected_layout.visual_globals.minimalist
+        );
+        assert_eq!(
+            res.config.globals.palette,
+            expected_color.visual_globals.palette
+        );
+        assert!(res.config.globals.use_theme_bg);
+        assert_eq!(res.config.globals.nerd_font, NerdFontMode::On);
+        assert_eq!(res.config.globals.color_level, ColorLevel::Truecolor);
+        assert_eq!(res.config.globals.number_format, base.globals.number_format);
+        assert_eq!(res.config.extra, base.extra);
+    }
 }
 
 #[test]
@@ -702,7 +873,8 @@ fn user_presets_support_color_only_legacy_compound_and_top_level_or_nested_palet
         .into_iter()
         .map(|p| p.id.as_str())
         .collect();
-    assert_eq!(color_ids, vec!["my-colors", "nested-globals-color"]);
+    assert_eq!(color_ids.len(), 18);
+    assert_eq!(&color_ids[16..], ["my-colors", "nested-globals-color"]);
 }
 
 #[test]

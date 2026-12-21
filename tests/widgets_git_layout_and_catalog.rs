@@ -3,8 +3,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use agy_statusline::config::{
-    Config, GlobalConfig, HideCondition, LineConfig, TitleConfig, WidgetInstance, builtin_presets,
-    widget_ids,
+    Config, GlobalConfig, HideCondition, LineConfig, ThemeKind, TitleConfig, WidgetInstance,
+    builtin_presets, widget_ids,
 };
 use agy_statusline::ingest::{
     DataDemand, GitCoreInfo, GitInfo, GitRemoteEndpoint, GitRemoteInfo, GitWorktreeInfo,
@@ -127,13 +127,20 @@ fn registry_has_exact_33_widget_one_to_one_parity_and_category_coverage() {
 }
 
 #[test]
-fn all_six_builtin_presets_resolve_every_widget_and_render_cleanly() {
+fn all_builtin_presets_resolve_every_widget_and_render_cleanly() {
     let registry = WidgetRegistry::with_builtins();
     let eval = RenderEvalOptions::default().with_home_dir("/Users/shyguy");
+    let presets = builtin_presets();
+    assert_eq!(presets.len(), 26);
 
     for scenario in [MockScenario::Idle, MockScenario::Working] {
         let ctx = scenario.build_context();
-        for preset in builtin_presets() {
+        for preset in &presets {
+            assert!(
+                preset.kind == ThemeKind::Color || !preset.lines.is_empty(),
+                "non-color preset '{}' must define lines",
+                preset.id
+            );
             let mut preset_globals = GlobalConfig::default();
             preset.visual_globals.apply_to(&mut preset_globals);
 

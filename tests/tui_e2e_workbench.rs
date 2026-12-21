@@ -725,6 +725,14 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
         .iter()
         .position(|p| p.id == "nordic")
         .expect("nordic preset");
+    if !app
+        .themes
+        .preset_rects
+        .iter()
+        .any(|(idx, _)| *idx == nordic_idx)
+    {
+        let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::End)]);
+    }
     let nordic_rect = app
         .themes
         .preset_rects
@@ -756,6 +764,14 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
 
     // 3. Return to [Themes], pick Full scope, select Nordic, and Apply -> preserves `_local`.
     let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
+    if !app
+        .themes
+        .preset_rects
+        .iter()
+        .any(|(idx, _)| *idx == nordic_idx)
+    {
+        let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::End)]);
+    }
     let full_scope_rect = app
         .themes
         .scope_rects

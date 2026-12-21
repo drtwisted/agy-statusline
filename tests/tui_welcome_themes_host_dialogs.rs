@@ -274,6 +274,14 @@ fn themes_tab_live_previews_hovers_auto_reverts_and_applies_with_diagnostics() {
         .iter()
         .position(|p| p.id == "ocean")
         .expect("ocean preset");
+    if !app
+        .themes
+        .preset_rects
+        .iter()
+        .any(|(idx, _)| *idx == ocean_idx)
+    {
+        let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::End)]);
+    }
     let ocean_rect = app
         .themes
         .preset_rects
@@ -300,6 +308,14 @@ fn themes_tab_live_previews_hovers_auto_reverts_and_applies_with_diagnostics() {
 
     // Return via F4, select Ocean and `Lines + Title` scope, then Apply with Enter.
     let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
+    if !app
+        .themes
+        .preset_rects
+        .iter()
+        .any(|(idx, _)| *idx == ocean_idx)
+    {
+        let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::End)]);
+    }
     let scope_rect = app
         .themes
         .scope_rects
