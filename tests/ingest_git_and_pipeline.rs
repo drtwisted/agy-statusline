@@ -9,9 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agy_statusline::config::{Config, LineConfig, TitleConfig, WidgetInstance, widget_ids};
 use agy_statusline::ingest::{
-    CacheLookup, CachePolicy, Collector, CollectorInput, DataDemand, DiskCache, GitCoreInfo,
-    IngestOptions, MemoryInfo, MemoryProvider, RenderTarget, TranscriptStart, collect_git_core,
-    collect_git_remote, collect_git_worktree, ingest_from_bytes,
+    Collector, CollectorInput, DataDemand, IngestOptions, MemoryInfo, MemoryProvider, RenderTarget,
+    TranscriptStart, collect_git_core, collect_git_remote, collect_git_worktree, ingest_from_bytes,
 };
 use serde_json::{Value, json};
 
@@ -282,12 +281,28 @@ fn real_repo_collects_staged_unstaged_untracked_stash_ahead_behind_diff_stats_an
     git_commit_all(&conflict_repo, "main change");
 
     let merge_out = Command::new("git")
-        .args(["merge", "side"])
+        .args([
+            "-c",
+            "user.name=Test User",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "side",
+        ])
         .current_dir(&conflict_repo)
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .output()
         .expect("run conflicting merge");
-    assert!(!merge_out.status.success(), "merge must conflict");
+    assert_eq!(
+        merge_out.status.code(),
+        Some(1),
+        "merge must exit 1 with a conflict:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&merge_out.stdout),
+        String::from_utf8_lossy(&merge_out.stderr)
+    );
 
     let conflicted = collect_git_core(&conflict_repo, false, Duration::from_secs(2))
         .expect("C1 on conflicted repo should succeed");
@@ -545,6 +560,8 @@ fn pipeline_warm_cache_title_isolation_non_git_gating_b1_d5_and_extensions() {
 #[test]
 fn negative_cache_suppresses_repeated_timed_out_git_spawns_until_ttl_expires() {
     use std::os::unix::fs::PermissionsExt;
+
+    use agy_statusline::ingest::{CacheLookup, CachePolicy, DiskCache, GitCoreInfo};
 
     let root = TempDirGuard::new("neg-cache-timeout");
     let repo = root.path().join("repo");
