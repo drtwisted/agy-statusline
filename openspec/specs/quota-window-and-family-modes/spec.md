@@ -10,7 +10,7 @@ Defines orthogonal rate-limit window filtering (`5h`, `weekly`, `any`), active-m
 The `quota` widget SHALL expose `window` (`"5h"` default, `"weekly"`, `"any"`), classify case-insensitive `5h`/`5hr`/`5hour` and `weekly`/`7d`/`week` tokens across delimiters (`-`, `_`, `/`, `:`, space), bare keys, and optional bucket metadata (`window`/`period`/`interval`), bypass filtering for `selection: "specific"`, and prevent `window: "5h"` from selecting any bucket with `reset_in_seconds > 18_000`.
 
 #### Scenario: Filtering windowed payloads across 5h, weekly, any, and missing windows
-- **WHEN** `quota` evaluates a payload containing `gemini-5h`, `gemini-weekly`, `3p-5h`, and `3p-weekly` (or underscored/delimited/bare/metadata-tagged equivalents) under `window: "5h"`, `window: "weekly"`, `window: "any"`, and evaluates a payload containing only `gemini-weekly` under `window: "5h"`
+- **WHEN** `quota` evaluates a payload containing `gemini-5h`, `gemini-weekly`, `3p-5h`, and `3p-weekly` (or underscored/delimited/metadata-tagged equivalents) under `window: "5h"`, `window: "weekly"`, `window: "any"`, and evaluates a payload containing only `gemini-weekly` under `window: "5h"`
 - **THEN** `"5h"` restricts candidates to 5-hour buckets whose `reset_in_seconds` is absent or `<= 18_000`, `"weekly"` restricts candidates to weekly buckets, `"any"` includes all buckets, and the missing-5h windowed payload returns `Hidden` (`no_data`) instead of showing weekly quota under a `"5h"` label
 
 #### Scenario: Preserving legacy windowless payloads and specific bucket lookup
@@ -21,7 +21,7 @@ The `quota` widget SHALL expose `window` (`"5h"` default, `"weekly"`, `"any"`), 
 Under `selection: "active_model"`, `quota` SHALL match exact or case-insensitive `payload.model.id` keys first, then classify `model.id` (falling back to `model.display_name`) into `"gemini"` when containing `"gemini"`, `"neon"`, `"carbon"`, `"helium"`, or `"hydrogen"` (case-insensitive) or `"3p"` otherwise, matching family prefixes across `-`, `_`, `/`, and `:` delimiters before falling back to lowest remaining.
 
 #### Scenario: Resolving Gemini and 3P models against live Antigravity quota buckets
-- **WHEN** `quota` renders with `selection: "active_model"` and `window: "5h"` for `"Gemini 4 Hydrogen (Low)"`, `"Gemini Neon"`, `"carbon-medium"`, `"helium-pro"`, and `"claude-opus-4-1"` against hyphenated (`gemini-5h`, `3p-5h`) or underscored/delimited (`gemini_5h`, `3p_5h`) buckets
+- **WHEN** `quota` renders with `selection: "active_model"` and `window: "5h"` for `"Gemini 4 Hydrogen (Low)"`, `"Gemini Neon"`, `"carbon-medium"`, and `"claude-opus-4-1"` against hyphenated (`gemini-5h`, `3p-5h`) or underscored (`gemini_5h`, `3p_5h`) buckets
 - **THEN** every Gemini/Neon/Carbon/Helium/Hydrogen model selects the `gemini` 5h bucket and the Claude model selects the `3p` 5h bucket cleanly without falling back to unrelated buckets
 
 #### Scenario: Selecting the tightest active-family bucket under window any

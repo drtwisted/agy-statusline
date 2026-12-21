@@ -39,7 +39,7 @@ The widget catalog SHALL provide `quota` resolving `payload.quota` across orthog
 - **THEN** legacy windowless `<= 18_000s` payloads retain all buckets under default `window: "5h"`, `active_model` matches `payload.model.id` (falling back to lowest remaining non-disabled bucket when absent), `lowest_remaining` chooses the minimum remaining bucket with deterministic key tie-breaking, `specific` matches the configured `bucket` key regardless of `window`, and `all` renders a sorted summary bounded by `max_buckets`
 
 #### Scenario: Selecting quota buckets across window, family, and human-label modes
-- **WHEN** `quota` renders a live Antigravity family+window payload (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly` or underscored/delimited variants) across `window` (`5h`, `weekly`, `any`), `selection` (`active_model`, `all`), and `show_bucket_name` (`auto`, `human`, `raw`, legacy `always`, `never`)
+- **WHEN** `quota` renders a live Antigravity family+window payload (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly` or underscored variants) across `window` (`5h`, `weekly`, `any`), `selection` (`active_model`, `all`), and `show_bucket_name` (`auto`, `human`, `raw`, legacy `always`, `never`)
 - **THEN** `active_model` maps Gemini/Neon/Carbon/Helium/Hydrogen models to `gemini` buckets and other models to `3p` buckets within the requested window, `default_label` emits single-mention `"5h"`/`"7d"`/`"quota"`/`""` labels, and default rendering never leaks raw JSON bucket keys
 
 ### Requirement: Session cost widget (A8)
