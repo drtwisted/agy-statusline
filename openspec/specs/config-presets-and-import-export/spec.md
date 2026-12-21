@@ -6,12 +6,16 @@ Defines the embedded built-in and user-directory preset catalog (`F4`), non-dest
 
 ## Requirements
 
-### Requirement: Six embedded built-in presets including Nerd Font
-The presets module SHALL embed six validated built-in presets (`default`, `minimal`, `compact`, `detailed`, `high-contrast`, and `nerd-font`) using canonical v1 widget identifiers, with the first five using ASCII/standard-Unicode-safe separators and `nerd-font` explicitly tagged `"nerd-font"` with Nerd Font glyph options.
+### Requirement: Categorized built-in Layout, Color, and Compound preset catalog
+The presets module SHALL embed 26 validated built-in presets in deterministic order grouped by `ThemeKind`—six `Layout`, sixteen `Color` (led by Kanagawa Wave/Dragon/Lotus and curated Linux/dev palettes), and four `Compound` (`high-contrast` plus three showcase pairings)—using canonical v1 widget identifiers while preserving all legacy preset IDs and user override semantics.
 
 #### Scenario: Listing built-in presets without any user presets directory
 - **WHEN** the preset catalog is loaded with no user presets directory present
-- **THEN** all six built-in presets (`default`, `minimal`, `compact`, `detailed`, `high-contrast`, `nerd-font`) are returned in deterministic order with `PresetSource::BuiltIn`, valid widget configurations, and `"nerd-font"` tagged on the `nerd-font` preset
+- **THEN** all 26 built-in presets are returned in deterministic `Layout -> Color -> Compound` order (`default`, `minimal`, `compact`, `detailed`, `powerline`, `nerd-font`; the 16 canonical `Color` themes; and `high-contrast`, `kanagawa-powerline`, `tokyo-night-detailed`, `catppuccin-compact`) with `PresetSource::BuiltIn`, valid canonical widget IDs, ASCII-safe first four layouts, and `"nerd-font"` tagged on the `nerd-font` preset
+
+#### Scenario: Preserving legacy preset IDs and user presets directory overrides
+- **WHEN** `<config-dir>/presets/` defines a user override for a built-in ID (such as `minimal.json` or `kanagawa-wave.json`) alongside a new user preset
+- **THEN** all legacy built-in IDs (`default`, `minimal`, `compact`, `detailed`, `high-contrast`, `nerd-font`) remain addressable via `PresetCatalog::get`, overridden IDs resolve to `PresetSource::User` in-place, and new user presets append sorted by ID
 
 ### Requirement: Fault-tolerant user presets directory scanning
 The preset catalog loader SHALL scan `<config-dir>/presets/*.json` on demand alongside built-in presets, allowing user presets to add new IDs or override built-in IDs with `PresetSource::User`, ignoring non-`.json` entries, and skipping malformed `.json` files via non-fatal diagnostics.
