@@ -1,0 +1,8 @@
+[plain]
+WORKING|/Users/shyguy/playground/agy-statusline/src                                              37%
+
+[ansi]
+<ESC>[38;2;137;220;235mWORKING<ESC>[0m<ESC>[38;2;88;91;112m|<ESC>[0m<ESC>[38;2;137;180;250m/Users/shyguy/playground/agy-statusline/src<ESC>[0m                                              <ESC>[38;2;180;190;254m37%<ESC>[0m
+
+[title]
+WORKING /Users/shyguy/playground/agy-statusli...

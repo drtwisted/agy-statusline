@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use agy_statusline::config::{ThemeKind, builtin_presets};
 use serde_json::{Value, json};
 
 static E2E_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -682,4 +683,129 @@ fn piped_nerd_font_env_override_controls_auto_icons_and_title_safeguard() {
     let suppressed = harness::strip_ansi(&run_with_nf(&["--config", cfg_str], "1"));
     assert!(suppressed.contains("\u{f135} IDLE"));
     assert!(!suppressed.contains('\u{f07b}'));
+}
+
+#[test]
+fn preview_supports_all_26_builtin_presets_with_styled_and_plain_modes() {
+    let sandbox = E2eSandbox::new("preview_all_26");
+    let presets = builtin_presets();
+    assert_eq!(presets.len(), 26);
+
+    for preset in &presets {
+        let out = sandbox.run_null_stdin(&[
+            "preview",
+            "--scenario",
+            "working",
+            "--preset",
+            &preset.id,
+            "--width",
+            "100",
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "preview failed for preset '{}': stderr={}",
+            preset.id,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stderr.is_empty(),
+            "unexpected stderr for preset '{}': {}",
+            preset.id,
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let stdout = String::from_utf8(out.stdout).expect("valid utf8 stdout");
+        assert!(
+            !stdout.trim().is_empty(),
+            "empty stdout for preset '{}'",
+            preset.id
+        );
+        harness::assert_no_terminal_control_sequences(&stdout).unwrap();
+        harness::assert_lines_fit_width(&stdout, 100).unwrap();
+
+        let plain = harness::strip_ansi(&stdout);
+        assert!(
+            plain.contains("WORKING"),
+            "missing WORKING in preview output for '{}': {plain:?}",
+            preset.id
+        );
+
+        if matches!(preset.kind, ThemeKind::Color | ThemeKind::Compound) {
+            assert!(
+                stdout.contains("\x1b["),
+                "expected SGR escape sequences under COLORTERM=truecolor for '{}': {stdout:?}",
+                preset.id
+            );
+        }
+        if preset.visual_globals.palette.is_some() {
+            assert!(
+                stdout.contains("38;2;"),
+                "expected truecolor 38;2; SGR escape for palette preset '{}': {stdout:?}",
+                preset.id
+            );
+        }
+    }
+
+    let representative_ids = [
+        "powerline",
+        "nerd-font",
+        "kanagawa-wave",
+        "kanagawa-lotus",
+        "catppuccin-latte",
+        "gruvbox-light",
+        "high-contrast",
+        "kanagawa-powerline",
+        "tokyo-night-detailed",
+        "catppuccin-compact",
+    ];
+
+    for id in representative_ids {
+        let styled = sandbox.run_null_stdin(&[
+            "preview",
+            "--scenario",
+            "working",
+            "--preset",
+            id,
+            "--width",
+            "100",
+        ]);
+        assert_eq!(styled.status.code(), Some(0));
+        assert!(styled.stderr.is_empty());
+        let styled_str = String::from_utf8(styled.stdout).unwrap();
+
+        let plain = sandbox.run_null_stdin(&[
+            "preview",
+            "--scenario",
+            "working",
+            "--preset",
+            id,
+            "--width",
+            "100",
+            "--plain",
+        ]);
+        assert_eq!(plain.status.code(), Some(0));
+        assert!(plain.stderr.is_empty());
+        let plain_str = String::from_utf8(plain.stdout).unwrap();
+
+        assert!(
+            !plain_str.contains('\x1b'),
+            "--plain emitted escape sequence for '{id}': {plain_str:?}"
+        );
+        harness::assert_lines_fit_width(&plain_str, 100).unwrap();
+        assert_eq!(plain_str, harness::strip_ansi(&styled_str));
+
+        if matches!(id, "powerline" | "nerd-font" | "kanagawa-powerline") {
+            assert!(
+                plain_str.contains('\u{e0b1}'),
+                "expected powerline separator for '{id}': {plain_str:?}"
+            );
+        }
+        if id == "tokyo-night-detailed" {
+            assert_eq!(plain_str.lines().count(), 2);
+        }
+    }
+
+    assert!(!sandbox.path(".config").exists());
+    assert!(!sandbox.path(".cache").exists());
 }

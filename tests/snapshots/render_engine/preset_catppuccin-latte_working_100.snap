@@ -1,0 +1,8 @@
+[plain]
+ > WORKING  |  /Users/shyguy/playground/agy-statusline/src 
+
+[ansi]
+<ESC>[38;2;30;102;245m <ESC>[0m<ESC>[38;2;108;111;133m><ESC>[0m<ESC>[38;2;30;102;245m <ESC>[0m<ESC>[38;2;30;102;245mWORKING<ESC>[0m<ESC>[38;2;30;102;245m <ESC>[0m<ESC>[38;2;156;160;176m | <ESC>[0m<ESC>[38;2;30;102;245m <ESC>[0m<ESC>[38;2;30;102;245m/Users/shyguy/playground/agy-statusline/src<ESC>[0m<ESC>[38;2;30;102;245m <ESC>[0m
+
+[title]
+> WORKING - /Users/shyguy/playground/agy-statusline/src - Gemini Neon (high)

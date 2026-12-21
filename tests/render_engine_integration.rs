@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use agy_statusline::config::{
     BasicColor, ColorLevel, ColorSpec, Config, LineConfig, NerdFontMode, PresetApplyOptions,
-    PresetApplyScope, ThemePalette, TitleConfig, WidgetInstance, apply_preset, builtin_presets,
-    widget_ids,
+    PresetApplyScope, ThemeKind, ThemePalette, TitleConfig, WidgetInstance, apply_preset,
+    builtin_presets, widget_ids,
 };
 use agy_statusline::ingest::{
     PayloadDecodeStatus, RenderContext, StdinPayload, decode_stdin_payload,
@@ -430,6 +430,125 @@ fn golden_snapshots_for_all_builtin_presets_on_working_scenario() {
             snapshot_path(&format!("preset_{}_working_100.snap", preset.id)),
             &snap,
         );
+    }
+}
+
+#[test]
+fn golden_snapshots_for_wave3_curated_themes_on_working_scenario() {
+    let engine = RenderEngine::with_builtins();
+    let presets = builtin_presets();
+    let ctx = MockScenario::Working.build_context();
+    let base = Config::default();
+
+    let default_preset = presets
+        .iter()
+        .find(|p| p.id == "default")
+        .expect("default preset");
+    let default_cfg = apply_preset(
+        &base,
+        default_preset,
+        PresetApplyOptions {
+            scope: PresetApplyScope::LayoutAndVisual,
+            include_title: true,
+        },
+    )
+    .config;
+
+    let cases = [
+        (
+            "powerline",
+            ColorLevel::Truecolor,
+            false,
+            "preset_powerline_working_100.snap",
+        ),
+        (
+            "kanagawa-wave",
+            ColorLevel::Truecolor,
+            false,
+            "preset_kanagawa-wave_working_100.snap",
+        ),
+        (
+            "kanagawa-lotus",
+            ColorLevel::Truecolor,
+            true,
+            "preset_kanagawa-lotus_working_100.snap",
+        ),
+        (
+            "catppuccin-latte",
+            ColorLevel::Truecolor,
+            false,
+            "preset_catppuccin-latte_working_100.snap",
+        ),
+        (
+            "gruvbox-light",
+            ColorLevel::Truecolor,
+            true,
+            "preset_gruvbox-light_working_100.snap",
+        ),
+        (
+            "kanagawa-powerline",
+            ColorLevel::Truecolor,
+            false,
+            "preset_kanagawa-powerline_working_100.snap",
+        ),
+        (
+            "kanagawa-powerline",
+            ColorLevel::Ansi256,
+            false,
+            "preset_kanagawa-powerline_working_100_ansi256.snap",
+        ),
+        (
+            "kanagawa-powerline",
+            ColorLevel::Basic16,
+            false,
+            "preset_kanagawa-powerline_working_100_basic16.snap",
+        ),
+        (
+            "tokyo-night-detailed",
+            ColorLevel::Truecolor,
+            false,
+            "preset_tokyo-night-detailed_working_100.snap",
+        ),
+        (
+            "catppuccin-compact",
+            ColorLevel::Truecolor,
+            false,
+            "preset_catppuccin-compact_working_100.snap",
+        ),
+    ];
+
+    for (preset_id, color_level, use_theme_bg, snap_file) in cases {
+        let preset = presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .unwrap_or_else(|| panic!("missing built-in preset {preset_id}"));
+
+        let apply_target = match preset.kind {
+            ThemeKind::Color => &default_cfg,
+            ThemeKind::Layout | ThemeKind::Compound => &base,
+        };
+        let mut config = apply_preset(
+            apply_target,
+            preset,
+            PresetApplyOptions {
+                scope: PresetApplyScope::LayoutAndVisual,
+                include_title: true,
+            },
+        )
+        .config;
+        config.globals.use_theme_bg = use_theme_bg;
+
+        let opts = deterministic_options()
+            .with_color_level(color_level)
+            .with_terminal_width(100);
+        let status = engine.render_status_line(&config, &ctx, &opts);
+        let title = engine.render_title(&config, &ctx, &opts);
+
+        assert_status_invariants(&format!("wave3_{snap_file}"), &config, &status, Some(100));
+        assert_title_invariants(&format!("wave3_title_{snap_file}"), &config, &title);
+
+        let snap = format_render_snapshot(&status, &title);
+        harness::assert_golden(snapshot_path(snap_file), &snap);
     }
 }
 

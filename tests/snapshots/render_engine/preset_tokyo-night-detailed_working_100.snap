@@ -1,0 +1,10 @@
+[plain]
+ > WORKING  |  /Users/shyguy/playground/agy-statusline/src 
+ Gemini Neon (high)  |  [====      ] 37%  |  in:336.6k out:51.4k  |  5h 84% (3h15m)  |  ~$1.42 
+
+[ansi]
+<ESC>[38;2;13;185;215m <ESC>[0m<ESC>[38;2;86;95;137m><ESC>[0m<ESC>[38;2;13;185;215m <ESC>[0m<ESC>[38;2;13;185;215mWORKING<ESC>[0m<ESC>[38;2;13;185;215m <ESC>[0m<ESC>[38;2;65;72;104m | <ESC>[0m<ESC>[38;2;122;162;247m <ESC>[0m<ESC>[38;2;122;162;247m/Users/shyguy/playground/agy-statusline/src<ESC>[0m<ESC>[38;2;122;162;247m <ESC>[0m
+<ESC>[38;2;187;154;247m <ESC>[0m<ESC>[38;2;187;154;247mGemini Neon<ESC>[0m<ESC>[38;2;187;154;247m <ESC>[0m<ESC>[38;2;86;95;137m(<ESC>[0m<ESC>[2;38;2;86;95;137mhigh<ESC>[0m<ESC>[38;2;86;95;137m)<ESC>[0m<ESC>[38;2;187;154;247m <ESC>[0m<ESC>[38;2;65;72;104m | <ESC>[0m<ESC>[38;2;13;185;215m <ESC>[0m<ESC>[38;2;13;185;215m[====      ]<ESC>[0m<ESC>[38;2;13;185;215m <ESC>[0m<ESC>[38;2;86;95;137m37%<ESC>[0m<ESC>[38;2;13;185;215m <ESC>[0m<ESC>[38;2;65;72;104m | <ESC>[0m<ESC>[38;2;157;124;216m <ESC>[0m<ESC>[38;2;86;95;137min:<ESC>[0m<ESC>[38;2;157;124;216m336.6k<ESC>[0m<ESC>[38;2;157;124;216m <ESC>[0m<ESC>[38;2;86;95;137mout:<ESC>[0m<ESC>[38;2;157;124;216m51.4k<ESC>[0m<ESC>[38;2;157;124;216m <ESC>[0m<ESC>[38;2;65;72;104m | <ESC>[0m<ESC>[38;2;255;158;100m <ESC>[0m<ESC>[38;2;86;95;137m5h<ESC>[0m<ESC>[38;2;255;158;100m <ESC>[0m<ESC>[38;2;255;158;100m84%<ESC>[0m<ESC>[38;2;255;158;100m <ESC>[0m<ESC>[38;2;86;95;137m(<ESC>[0m<ESC>[2;38;2;86;95;137m3h15m<ESC>[0m<ESC>[38;2;86;95;137m)<ESC>[0m<ESC>[38;2;255;158;100m <ESC>[0m<ESC>[38;2;65;72;104m | <ESC>[0m<ESC>[38;2;224;175;104m <ESC>[0m<ESC>[38;2;224;175;104m~$1.42<ESC>[0m<ESC>[38;2;224;175;104m <ESC>[0m
+
+[title]
+> WORKING | /Users/shyguy/playground/agy-statusline/src | feat/wave-5-widgets* +2 ~3 ?1 ↑2 ↓1 (+1...

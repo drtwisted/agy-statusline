@@ -1,19 +1,23 @@
 mod harness;
 
 use agy_statusline::config::{
-    BasicColor, ColorLevel, ColorSpec, GlobalConfig, MergeMode, PaddingSpec, ThemePalette,
-    WidgetInstance, builtin_presets,
+    BasicColor, ColorLevel, ColorSpec, Config, GlobalConfig, MergeMode, PaddingSpec,
+    PresetApplyOptions, PresetApplyScope, ThemeKind, ThemePalette, WidgetInstance, apply_preset,
+    builtin_presets,
 };
 use agy_statusline::render::{
-    ANSI_RESET, ColorEnv, EffectivePadding, InheritedColors, OSC8_CLOSE, ResolvedColorLevel,
-    ResolvedStyle, SpanStyleContext, TruncateResult, ansi256_to_rgb, display_width,
-    display_width_plain, downsample_color, effective_merge_mode, format_styled_text,
-    grapheme_width, resolve_color_level, resolve_separator_style, resolve_slot_padding,
-    resolve_span_style, resolve_span_style_with_context, resolve_widget_base_style,
-    resolve_widget_base_style_with_context, rgb_to_ansi256, rgb_to_basic16, strip_ansi,
-    suppresses_separator, truncate_to_width, write_osc8_open, write_sgr_open,
+    ANSI_RESET, ColorEnv, EffectivePadding, InheritedColors, OSC8_CLOSE, RenderEngine,
+    RenderOptions, ResolvedColorLevel, ResolvedStyle, SpanStyleContext, TruncateResult,
+    ansi256_to_rgb, display_width, display_width_plain, downsample_color, effective_merge_mode,
+    format_styled_text, grapheme_width, resolve_color_level, resolve_separator_style,
+    resolve_slot_padding, resolve_span_style, resolve_span_style_with_context,
+    resolve_widget_base_style, resolve_widget_base_style_with_context, rgb_to_ansi256,
+    rgb_to_basic16, strip_ansi, suppresses_separator, truncate_to_width, write_osc8_open,
+    write_sgr_open,
 };
-use agy_statusline::widgets::{OutputSpan, RenderedSegment, Severity, WidgetCategory};
+use agy_statusline::widgets::{
+    MockScenario, OutputSpan, RenderedSegment, Severity, WidgetCategory,
+};
 
 #[test]
 fn styled_ansi_and_osc8_emit_zero_width_overhead_across_all_color_levels() {
@@ -500,4 +504,329 @@ fn palette_style_cascade_resolves_roles_severities_accents_theme_bg_and_separato
         legacy_resolved.bg,
         Some(ColorSpec::Basic(BasicColor::Black))
     );
+}
+
+fn expected_basic_bg_sgr_code(color: BasicColor) -> u8 {
+    match color {
+        BasicColor::Black => 40,
+        BasicColor::Red => 41,
+        BasicColor::Green => 42,
+        BasicColor::Yellow => 43,
+        BasicColor::Blue => 44,
+        BasicColor::Magenta => 45,
+        BasicColor::Cyan => 46,
+        BasicColor::White => 47,
+        BasicColor::BrightBlack => 100,
+        BasicColor::BrightRed => 101,
+        BasicColor::BrightGreen => 102,
+        BasicColor::BrightYellow => 103,
+        BasicColor::BrightBlue => 104,
+        BasicColor::BrightMagenta => 105,
+        BasicColor::BrightCyan => 106,
+        BasicColor::BrightWhite => 107,
+    }
+}
+
+fn sgr_sequences(ansi: &str) -> Vec<&str> {
+    let mut seqs = Vec::new();
+    let bytes = ansi.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == 0x1b && bytes[i + 1] == b'[' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j] != b'm' {
+                j += 1;
+            }
+            if j < bytes.len() {
+                seqs.push(&ansi[i + 2..j]);
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    seqs
+}
+
+fn has_basic_bg_sgr(ansi: &str, code: Option<u8>) -> bool {
+    sgr_sequences(ansi).into_iter().any(|params| {
+        let parts: Vec<&str> = params.split(';').collect();
+        let mut idx = 0usize;
+        while idx < parts.len() {
+            match parts[idx] {
+                "38" | "48" => {
+                    // Skip 256-color (5;n) or truecolor (2;r;g;b) parameter groups so RGB channels
+                    // like `40` or `100` are never misidentified as Basic16 background codes.
+                    if parts.get(idx + 1) == Some(&"5") {
+                        idx += 3;
+                        continue;
+                    }
+                    if parts.get(idx + 1) == Some(&"2") {
+                        idx += 5;
+                        continue;
+                    }
+                    idx += 1;
+                }
+                token => {
+                    if let Ok(num) = token.parse::<u8>() {
+                        let is_basic_bg = matches!(num, 40..=47 | 100..=107);
+                        if is_basic_bg && code.is_none_or(|expected| num == expected) {
+                            return true;
+                        }
+                    }
+                    idx += 1;
+                }
+            }
+        }
+        false
+    })
+}
+
+#[test]
+fn all_color_and_compound_palettes_avoid_fg_bg_collapse_at_ansi256_and_basic16() {
+    let presets = builtin_presets();
+    let palette_presets: Vec<_> = presets
+        .iter()
+        .filter(|p| matches!(p.kind, ThemeKind::Color | ThemeKind::Compound))
+        .filter(|p| p.visual_globals.palette.is_some())
+        .collect();
+
+    // 16 Color presets + 3 palette-bearing Compound showcases (`kanagawa-powerline`,
+    // `tokyo-night-detailed`, `catppuccin-compact`).
+    assert_eq!(palette_presets.len(), 19);
+
+    for preset in palette_presets {
+        let palette = preset
+            .visual_globals
+            .palette
+            .as_ref()
+            .expect("filtered to presets with palettes");
+        let bg = palette.bg.expect("built-in palette must define bg");
+
+        let tokens = [
+            ("fg", palette.fg.expect("fg")),
+            ("info", palette.info.expect("info")),
+            ("success", palette.success.expect("success")),
+            ("warning", palette.warning.expect("warning")),
+            ("critical", palette.critical.expect("critical")),
+        ];
+
+        for level in [ResolvedColorLevel::Ansi256, ResolvedColorLevel::Basic16] {
+            let down_bg = downsample_color(bg, level).expect("downsampled bg");
+            for (token_name, token_color) in tokens {
+                let down_token = downsample_color(token_color, level).expect("downsampled token");
+                assert_ne!(
+                    down_token, down_bg,
+                    "preset '{}' collapsed token '{token_name}' ({token_color:?}) onto bg ({bg:?}) at {level:?} -> {down_bg:?}",
+                    preset.id
+                );
+            }
+        }
+    }
+
+    // Also verify `high-contrast` (non-palette Compound preset) keeps all widget fg tokens
+    // distinct from its globals.bg across Ansi256 and Basic16.
+    let hc = presets
+        .iter()
+        .find(|p| p.id == "high-contrast")
+        .expect("high-contrast preset");
+    let hc_bg = hc.visual_globals.bg.expect("high-contrast bg");
+    for level in [ResolvedColorLevel::Ansi256, ResolvedColorLevel::Basic16] {
+        let down_bg = downsample_color(hc_bg, level).expect("hc bg");
+        let down_fg = downsample_color(hc.visual_globals.fg.expect("hc fg"), level).expect("hc fg");
+        assert_ne!(down_fg, down_bg);
+        for widget in &hc.lines[0].widgets {
+            if let Some(wfg) = widget.fg {
+                assert_ne!(
+                    downsample_color(wfg, level).expect("widget fg"),
+                    down_bg,
+                    "high-contrast widget '{}' collapsed onto bg at {level:?}",
+                    widget.widget_type
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes() {
+    let engine = RenderEngine::with_builtins();
+    let presets = builtin_presets();
+    let default_preset = presets
+        .iter()
+        .find(|p| p.id == "default")
+        .expect("default layout preset");
+    let default_cfg = apply_preset(
+        &Config::default(),
+        default_preset,
+        PresetApplyOptions {
+            scope: PresetApplyScope::LayoutAndVisual,
+            include_title: true,
+        },
+    )
+    .config;
+
+    let color_and_compound: Vec<_> = presets
+        .iter()
+        .filter(|p| matches!(p.kind, ThemeKind::Color | ThemeKind::Compound))
+        .collect();
+    assert_eq!(color_and_compound.len(), 20);
+
+    let ctx = MockScenario::Working.build_context();
+    let levels = [
+        (ColorLevel::Truecolor, ResolvedColorLevel::Truecolor),
+        (ColorLevel::Ansi256, ResolvedColorLevel::Ansi256),
+        (ColorLevel::Basic16, ResolvedColorLevel::Basic16),
+        (ColorLevel::None, ResolvedColorLevel::None),
+    ];
+
+    for preset in color_and_compound {
+        let base_cfg = match preset.kind {
+            ThemeKind::Color => {
+                apply_preset(
+                    &default_cfg,
+                    preset,
+                    PresetApplyOptions {
+                        scope: PresetApplyScope::LayoutAndVisual,
+                        include_title: false,
+                    },
+                )
+                .config
+            }
+            ThemeKind::Compound => {
+                apply_preset(
+                    &Config::default(),
+                    preset,
+                    PresetApplyOptions {
+                        scope: PresetApplyScope::LayoutAndVisual,
+                        include_title: true,
+                    },
+                )
+                .config
+            }
+            ThemeKind::Layout => unreachable!(),
+        };
+
+        let mut baseline_plain: Option<Vec<String>> = None;
+        let mut baseline_widths: Option<Vec<usize>> = None;
+
+        for use_theme_bg in [false, true] {
+            let mut cfg = base_cfg.clone();
+            cfg.globals.use_theme_bg = use_theme_bg;
+
+            for (color_level, resolved_level) in levels {
+                let opts = RenderOptions::default()
+                    .with_color_level(color_level)
+                    .with_home_dir("/Users/dev")
+                    .with_terminal_width(120);
+                let rendered = engine.render_status_line(&cfg, &ctx, &opts);
+                assert_eq!(rendered.lines.len(), cfg.lines.len());
+
+                let plains: Vec<String> = rendered.lines.iter().map(|l| l.plain.clone()).collect();
+                let widths: Vec<usize> = rendered.lines.iter().map(|l| l.display_width).collect();
+                if let Some(expected_plain) = &baseline_plain {
+                    assert_eq!(
+                        &plains, expected_plain,
+                        "plain text parity failed for '{}' (use_theme_bg={use_theme_bg}, level={color_level:?})",
+                        preset.id
+                    );
+                } else {
+                    baseline_plain = Some(plains);
+                }
+                if let Some(expected_widths) = &baseline_widths {
+                    assert_eq!(
+                        &widths, expected_widths,
+                        "display_width parity failed for '{}' (use_theme_bg={use_theme_bg}, level={color_level:?})",
+                        preset.id
+                    );
+                } else {
+                    baseline_widths = Some(widths);
+                }
+
+                for (line_idx, line) in rendered.lines.iter().enumerate() {
+                    assert_eq!(strip_ansi(&line.ansi), line.plain);
+                    assert_eq!(display_width(&line.ansi), line.display_width);
+                    assert_eq!(display_width_plain(&line.plain), line.display_width);
+                    assert!(line.display_width <= 120);
+
+                    for col in 0..line.display_width {
+                        let expected = line
+                            .widget_spans
+                            .iter()
+                            .find(|s| col >= s.start_col && col < s.end_col);
+                        assert_eq!(
+                            rendered.hit_test(line_idx, col),
+                            expected,
+                            "hit_test mismatch for '{}' ({color_level:?}, use_theme_bg={use_theme_bg}) at ({line_idx}, {col})",
+                            preset.id
+                        );
+                    }
+                    assert!(rendered.hit_test(line_idx, line.display_width).is_none());
+                }
+
+                let full_ansi = rendered.to_ansi_string();
+                if resolved_level == ResolvedColorLevel::None {
+                    assert!(
+                        !full_ansi.contains("\x1b["),
+                        "ColorLevel::None emitted SGR escape for '{}' (use_theme_bg={use_theme_bg}): {full_ansi:?}",
+                        preset.id
+                    );
+                    continue;
+                }
+
+                if let Some(palette) = &cfg.globals.palette {
+                    let bg = palette.bg.expect("palette.bg");
+                    if !use_theme_bg {
+                        assert!(
+                            !full_ansi.contains(";48;") && !full_ansi.contains("[48;"),
+                            "use_theme_bg=false emitted 48; bg escape for '{}': {full_ansi:?}",
+                            preset.id
+                        );
+                        assert!(
+                            !has_basic_bg_sgr(&full_ansi, None),
+                            "use_theme_bg=false emitted Basic16 bg escape for '{}': {full_ansi:?}",
+                            preset.id
+                        );
+                        for line in &rendered.lines {
+                            assert!(line.styled_runs.iter().all(|r| r.bg.is_none()));
+                        }
+                    } else {
+                        match resolved_level {
+                            ResolvedColorLevel::Truecolor => assert!(
+                                full_ansi.contains(";48;2;") || full_ansi.contains("[48;2;"),
+                                "use_theme_bg=true missing 48;2; bg escape for '{}' at Truecolor: {full_ansi:?}",
+                                preset.id
+                            ),
+                            ResolvedColorLevel::Ansi256 => assert!(
+                                full_ansi.contains(";48;5;") || full_ansi.contains("[48;5;"),
+                                "use_theme_bg=true missing 48;5; bg escape for '{}' at Ansi256: {full_ansi:?}",
+                                preset.id
+                            ),
+                            ResolvedColorLevel::Basic16 => {
+                                let ColorSpec::Basic(expected_basic_bg) =
+                                    downsample_color(bg, ResolvedColorLevel::Basic16)
+                                        .expect("basic16 bg")
+                                else {
+                                    unreachable!();
+                                };
+                                let expected_code = expected_basic_bg_sgr_code(expected_basic_bg);
+                                assert!(
+                                    has_basic_bg_sgr(&full_ansi, Some(expected_code)),
+                                    "use_theme_bg=true missing Basic16 bg code {expected_code} for '{}': {full_ansi:?}",
+                                    preset.id
+                                );
+                            }
+                            ResolvedColorLevel::None => unreachable!(),
+                        }
+                    }
+                } else {
+                    // `high-contrast` uses globals.bg = Black directly.
+                    assert!(
+                        has_basic_bg_sgr(&full_ansi, Some(40)),
+                        "high-contrast missing Black (40) bg code at {resolved_level:?}: {full_ansi:?}"
+                    );
+                }
+            }
+        }
+    }
 }
