@@ -10,11 +10,14 @@ use crate::render::pipeline::{
     StyledRun, WidgetHitSpan,
 };
 use crate::render::style::{
-    EffectivePadding, InheritedColors, ResolvedStyle, effective_merge_mode, resolve_slot_padding,
-    resolve_span_style, resolve_widget_base_style, suppresses_separator,
+    EffectivePadding, InheritedColors, ResolvedStyle, SpanStyleContext, effective_merge_mode,
+    resolve_slot_padding, resolve_span_style_with_context, resolve_widget_base_style_with_context,
+    suppresses_separator,
 };
 use crate::render::width::{display_width_plain, grapheme_width};
-use crate::widgets::{RenderEvalOptions, RenderedSegment, WidgetOutput, WidgetRegistry};
+use crate::widgets::{
+    RenderEvalOptions, RenderedSegment, WidgetCategory, WidgetOutput, WidgetRegistry,
+};
 
 const DEFAULT_WIDGET_PRIORITY: u8 = 128;
 
@@ -91,6 +94,7 @@ enum EvaluatedKind {
 struct EvaluatedToken<'a> {
     widget_index: usize,
     instance: &'a WidgetInstance,
+    category: Option<WidgetCategory>,
     kind: EvaluatedKind,
     active: bool,
 }
@@ -227,6 +231,9 @@ fn evaluate_line_widgets<'a>(
             merge_target_hidden: prev_hidden,
             home_dir: options.home_dir.clone(),
         };
+        let category = registry
+            .get(&instance.widget_type)
+            .map(|w| w.descriptor().category);
         let output = registry.render_widget(ctx, instance, &config.globals, eval);
 
         match output {
@@ -240,6 +247,7 @@ fn evaluate_line_widgets<'a>(
                 tokens.push(EvaluatedToken {
                     widget_index,
                     instance,
+                    category,
                     kind: EvaluatedKind::FlexSpacer,
                     active: true,
                 });
@@ -255,6 +263,7 @@ fn evaluate_line_widgets<'a>(
                     tokens.push(EvaluatedToken {
                         widget_index,
                         instance,
+                        category,
                         kind: EvaluatedKind::ExplicitSeparator(segment),
                         active: true,
                     });
@@ -263,6 +272,7 @@ fn evaluate_line_widgets<'a>(
                     tokens.push(EvaluatedToken {
                         widget_index,
                         instance,
+                        category,
                         kind: EvaluatedKind::Content(segment),
                         active: true,
                     });
@@ -443,7 +453,14 @@ fn normalize_tokens<'a>(
             left_merge,
             next_merges_into_this,
         );
-        let base_style = resolve_widget_base_style(tok.instance, &config.globals, inherited);
+        let style_ctx =
+            SpanStyleContext::new(&tok.instance.widget_type, tok.category, segment.severity);
+        let base_style = resolve_widget_base_style_with_context(
+            tok.instance,
+            &config.globals,
+            inherited,
+            style_ctx,
+        );
 
         let mut spans = Vec::with_capacity(segment.spans.len());
         let mut content_width = 0usize;
@@ -451,7 +468,13 @@ fn normalize_tokens<'a>(
             if span.text.is_empty() {
                 continue;
             }
-            let style = resolve_span_style(span, tok.instance, &config.globals, inherited);
+            let style = resolve_span_style_with_context(
+                span,
+                tok.instance,
+                &config.globals,
+                inherited,
+                style_ctx,
+            );
             let width = display_width_plain(&span.text);
             content_width += width;
             spans.push(StyledContentSpan {

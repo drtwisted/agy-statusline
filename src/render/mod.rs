@@ -25,9 +25,10 @@ pub use pipeline::{
     StyledRun, WidgetHitSpan,
 };
 pub use style::{
-    EffectivePadding, InheritedColors, ResolvedStyle, effective_merge_mode,
-    resolve_separator_style, resolve_slot_padding, resolve_span_style, resolve_widget_base_style,
-    suppresses_separator,
+    EffectivePadding, InheritedColors, ResolvedStyle, SpanStyleContext, effective_merge_mode,
+    resolve_separator_style, resolve_slot_padding, resolve_span_style,
+    resolve_span_style_with_context, resolve_widget_base_style,
+    resolve_widget_base_style_with_context, suppresses_separator,
 };
 pub use title::{
     DEFAULT_TITLE_SEPARATOR, RenderedTitle, render_title, sanitize_title_separator,
