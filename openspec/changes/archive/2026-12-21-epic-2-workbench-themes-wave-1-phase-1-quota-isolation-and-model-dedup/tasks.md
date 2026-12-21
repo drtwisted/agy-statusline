@@ -1,0 +1,11 @@
+# Tasks
+
+## 1. Implementation
+
+- [x] 1.1 Update `src/widgets/catalog/budget.rs` to broaden `QuotaWidget` window classification (`5h`/`5hr`/`5hour`, `weekly`/`7d`/`week` across `-`, `_`, `/`, `:`, whitespace delimiters, bare keys, and `QuotaBucketPayload::extra` `window`/`period`/`interval` metadata), broaden family prefix matching (`-`, `_`, `/`, `:`, space) and `classify_model_family` (`gemini`, `neon`, `carbon`, `helium`, `hydrogen`), and enforce `FIVE_HOUR_MAX_RESET_SECS = 18_000` in `filter_buckets_by_window` while preserving `selection: "specific"`, `reset_in_seconds: None`, and legacy `<= 18_000s` payloads.
+- [x] 1.2 Update `src/widgets/catalog/model.rs` to add trailing parenthesized effort deduplication (`has_trailing_effort_suffix`) in `ModelWidget::render` so embedded effort tags (e.g., `"Gemini 4 Hydrogen (Low)"` or `"Gemini Carbon (M)"`) do not produce duplicate `"(low)"` / `"(L)"` suffixes under `short_effort = false` or `true`, while non-matching parenthesized suffixes (e.g., `"(Preview)"`) still append effort.
+
+## 2. Tests and Verification
+
+- [x] 2.1 Add unit tests in `src/widgets/catalog/budget.rs` and `src/widgets/catalog/model.rs` covering delimited/bare/metadata-tagged quota windows, `> 18_000s` exclusion under `window: "5h"` and preference under `window: "weekly"`, `reset_in_seconds: None` and `<= 18_000s` preservation, Gemini/Neon/Carbon/Helium/Hydrogen vs. 3P family matching, and `ModelWidget` trailing effort deduplication (full, abbreviated, case-insensitive, and non-matching parens).
+- [x] 2.2 Add integration tests in `tests/widgets_model_budget.rs` verifying side-by-side `5h` and `weekly` `quota` isolation on non-hyphenated/weekly-only payloads and `model` effort deduplication, refresh `tests/snapshots/replay_smoke/antigravity_live_quota.{status_line,title}.snap` to reflect deduplicated `"Gemini 4 Hydrogen (Low)"` output (keeping all 11 legacy replay snapshots untouched), and verify `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib -- widgets::catalog::budget widgets::catalog::model`, `cargo test --test widgets_model_budget`, full `cargo test`, `openspec validate epic-2-workbench-themes-wave-1-phase-1-quota-isolation-and-model-dedup --strict`, and `decisions.py validate --change epic-2-workbench-themes-wave-1-phase-1-quota-isolation-and-model-dedup --strict` all pass.
