@@ -1,6 +1,9 @@
 //! Token counters, dynamic multi-bucket quota, and USD session cost widgets (`A6`, `A7`, `A8`).
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use serde_json::Value;
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
 use crate::ingest::{ModelPayload, QuotaBucketPayload, RenderContext};
@@ -577,7 +580,7 @@ impl Widget for QuotaWidget {
             let sev = bucket.severity(warn_pct, crit_pct);
             overall_severity = max_severity(overall_severity, sev);
 
-            push_bucket_tag(&mut spans, bucket.key, selection, window, show_bucket_name);
+            push_bucket_tag(&mut spans, *bucket, selection, window, show_bucket_name);
 
             let value_text = match unit {
                 "amount" => {
@@ -627,6 +630,7 @@ impl Widget for QuotaWidget {
 #[derive(Debug, Clone, Copy)]
 struct NormalizedBucket<'a> {
     key: &'a str,
+    window: Option<QuotaWindow>,
     remaining_fraction: Option<f64>,
     remaining_amount: Option<f64>,
     reset_in_seconds: Option<u64>,
@@ -645,6 +649,8 @@ impl<'a> NormalizedBucket<'a> {
             .map(|v| normalize_zero(v.max(0.0)));
         Self {
             key,
+            window: classify_bucket_window(key)
+                .or_else(|| classify_bucket_extra_window(&payload.extra)),
             remaining_fraction,
             remaining_amount,
             reset_in_seconds: payload.reset_in_seconds,
@@ -700,11 +706,9 @@ impl QuotaWindow {
     }
 }
 
-fn strip_suffix_ascii_ignore_case<'a>(haystack: &'a str, suffix: &str) -> Option<&'a str> {
-    let split = haystack.len().checked_sub(suffix.len())?;
-    let (head, tail) = haystack.split_at_checked(split)?;
-    tail.eq_ignore_ascii_case(suffix).then_some(head)
-}
+const FIVE_HOUR_MAX_RESET_SECS: u64 = 18_000;
+const WINDOW_DELIMITERS: &[char] = &['-', '_', '/', ':', ' ', '\t'];
+const GEMINI_FAMILY_MARKERS: &[&str] = &["gemini", "neon", "carbon", "helium", "hydrogen"];
 
 fn starts_with_ascii_ignore_case(haystack: &str, prefix: &str) -> bool {
     haystack
@@ -723,32 +727,70 @@ fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
         .any(|win| win.eq_ignore_ascii_case(needle_bytes))
 }
 
-fn split_bucket_window_suffix(key: &str) -> Option<(&str, QuotaWindow)> {
-    let trimmed = key.trim();
-    if let Some(prefix) = strip_suffix_ascii_ignore_case(trimmed, "-5h") {
-        Some((prefix, QuotaWindow::FiveHour))
-    } else if let Some(prefix) = strip_suffix_ascii_ignore_case(trimmed, "-weekly")
-        .or_else(|| strip_suffix_ascii_ignore_case(trimmed, "-7d"))
+fn classify_window_token(token: &str) -> Option<QuotaWindow> {
+    let trimmed = token.trim();
+    if trimmed.eq_ignore_ascii_case("5h")
+        || trimmed.eq_ignore_ascii_case("5hr")
+        || trimmed.eq_ignore_ascii_case("5hour")
     {
-        Some((prefix, QuotaWindow::Weekly))
+        Some(QuotaWindow::FiveHour)
+    } else if trimmed.eq_ignore_ascii_case("weekly")
+        || trimmed.eq_ignore_ascii_case("7d")
+        || trimmed.eq_ignore_ascii_case("week")
+    {
+        Some(QuotaWindow::Weekly)
     } else {
         None
     }
+}
+
+fn split_bucket_window_suffix(key: &str) -> Option<(&str, QuotaWindow)> {
+    let trimmed = key.trim();
+    if let Some(window) = classify_window_token(trimmed) {
+        return Some(("", window));
+    }
+    let idx = trimmed.rfind(WINDOW_DELIMITERS)?;
+    let window = classify_window_token(&trimmed[idx + 1..])?;
+    let prefix = trimmed[..idx].trim_end_matches(WINDOW_DELIMITERS);
+    Some((prefix, window))
 }
 
 fn classify_bucket_window(key: &str) -> Option<QuotaWindow> {
     split_bucket_window_suffix(key).map(|(_, window)| window)
 }
 
-fn parse_known_bucket_key(key: &str) -> Option<(&'static str, QuotaWindow)> {
-    let (family_raw, window) = split_bucket_window_suffix(key)?;
-    if family_raw.eq_ignore_ascii_case("gemini") {
-        Some(("Gemini", window))
-    } else if family_raw.eq_ignore_ascii_case("3p") {
-        Some(("3P", window))
+fn classify_bucket_extra_window(extra: &BTreeMap<String, Value>) -> Option<QuotaWindow> {
+    for field in ["window", "period", "interval"] {
+        if let Some(raw) = extra.get(field).and_then(Value::as_str)
+            && let Some(window) = classify_window_token(raw).or_else(|| classify_bucket_window(raw))
+        {
+            return Some(window);
+        }
+    }
+    None
+}
+
+fn parse_known_family(raw: &str) -> Option<&'static str> {
+    if raw.eq_ignore_ascii_case("gemini") {
+        Some("Gemini")
+    } else if raw.eq_ignore_ascii_case("3p") {
+        Some("3P")
     } else {
         None
     }
+}
+
+fn parse_known_bucket_key(key: &str) -> Option<(&'static str, QuotaWindow)> {
+    let (family_raw, window) = split_bucket_window_suffix(key)?;
+    parse_known_family(family_raw).map(|family| (family, window))
+}
+
+fn parse_known_bucket(bucket: NormalizedBucket<'_>) -> Option<(&'static str, QuotaWindow)> {
+    if let Some(parsed) = parse_known_bucket_key(bucket.key) {
+        return Some(parsed);
+    }
+    let win = bucket.window?;
+    parse_known_family(bucket.key.trim()).map(|family| (family, win))
 }
 
 fn filter_buckets_by_window<'a>(
@@ -759,32 +801,81 @@ fn filter_buckets_by_window<'a>(
     if selection == "specific" || window == "any" {
         return buckets.to_vec();
     }
-    let has_windowed = buckets
-        .iter()
-        .any(|b| classify_bucket_window(b.key).is_some());
-    if !has_windowed {
-        return buckets.to_vec();
+    let has_windowed = buckets.iter().any(|b| b.window.is_some());
+    if has_windowed {
+        return match window {
+            "weekly" => buckets
+                .iter()
+                .copied()
+                .filter(|b| b.window == Some(QuotaWindow::Weekly))
+                .collect(),
+            _ => buckets
+                .iter()
+                .copied()
+                .filter(|b| {
+                    b.window == Some(QuotaWindow::FiveHour)
+                        && b.reset_in_seconds
+                            .is_none_or(|secs| secs <= FIVE_HOUR_MAX_RESET_SECS)
+                })
+                .collect(),
+        };
     }
-    let target = match window {
-        "weekly" => QuotaWindow::Weekly,
-        _ => QuotaWindow::FiveHour,
-    };
-    buckets
-        .iter()
-        .copied()
-        .filter(|b| classify_bucket_window(b.key) == Some(target))
-        .collect()
+
+    match window {
+        "weekly" => {
+            if buckets.iter().any(|b| {
+                b.reset_in_seconds
+                    .is_some_and(|secs| secs > FIVE_HOUR_MAX_RESET_SECS)
+            }) {
+                buckets
+                    .iter()
+                    .copied()
+                    .filter(|b| {
+                        b.reset_in_seconds
+                            .is_some_and(|secs| secs > FIVE_HOUR_MAX_RESET_SECS)
+                    })
+                    .collect()
+            } else {
+                buckets.to_vec()
+            }
+        }
+        _ => buckets
+            .iter()
+            .copied()
+            .filter(|b| {
+                b.reset_in_seconds
+                    .is_none_or(|secs| secs <= FIVE_HOUR_MAX_RESET_SECS)
+            })
+            .collect(),
+    }
 }
 
 fn classify_model_family(model: Option<&ModelPayload>) -> Option<&'static str> {
     let model = model?;
     let model_name = clean_non_empty(model.id.as_deref())
         .or_else(|| clean_non_empty(model.display_name.as_deref()))?;
-    if contains_ascii_ignore_case(&model_name, "gemini") {
+    if GEMINI_FAMILY_MARKERS
+        .iter()
+        .any(|marker| contains_ascii_ignore_case(&model_name, marker))
+    {
         Some("gemini")
     } else {
         Some("3p")
     }
+}
+
+fn bucket_matches_family(key: &str, family: &str) -> bool {
+    let trimmed = key.trim();
+    if trimmed.eq_ignore_ascii_case(family) {
+        return true;
+    }
+    if !starts_with_ascii_ignore_case(trimmed, family) {
+        return false;
+    }
+    matches!(
+        trimmed.as_bytes().get(family.len()).copied(),
+        Some(b'-' | b'_' | b'/' | b':' | b' ')
+    )
 }
 
 fn select_active_model_bucket<'a>(
@@ -799,11 +890,10 @@ fn select_active_model_bucket<'a>(
         return Some(matched);
     }
     if let Some(family) = classify_model_family(model) {
-        let family_prefix = if family == "gemini" { "gemini-" } else { "3p-" };
         let family_buckets: Vec<NormalizedBucket<'_>> = candidates
             .iter()
             .copied()
-            .filter(|b| starts_with_ascii_ignore_case(b.key.trim(), family_prefix))
+            .filter(|b| bucket_matches_family(b.key, family))
             .collect();
         if let Some(matched) = pick_lowest_remaining(&family_buckets) {
             return Some(matched);
@@ -817,8 +907,12 @@ fn push_raw_bucket_tag(spans: &mut Vec<OutputSpan>, bucket_key: &str) {
     spans.push(OutputSpan::label(format!("{clean_key}: ")));
 }
 
-fn push_humanized_bucket_tag(spans: &mut Vec<OutputSpan>, bucket_key: &str, include_window: bool) {
-    if let Some((family, win)) = parse_known_bucket_key(bucket_key) {
+fn push_humanized_bucket_tag(
+    spans: &mut Vec<OutputSpan>,
+    bucket: NormalizedBucket<'_>,
+    include_window: bool,
+) {
+    if let Some((family, win)) = parse_known_bucket(bucket) {
         if include_window {
             spans.push(OutputSpan::label(format!("{family} {}", win.short_label())));
         } else {
@@ -826,22 +920,22 @@ fn push_humanized_bucket_tag(spans: &mut Vec<OutputSpan>, bucket_key: &str, incl
         }
         spans.push(OutputSpan::normal(" "));
     } else {
-        push_raw_bucket_tag(spans, bucket_key);
+        push_raw_bucket_tag(spans, bucket.key);
     }
 }
 
 fn push_bucket_tag(
     spans: &mut Vec<OutputSpan>,
-    bucket_key: &str,
+    bucket: NormalizedBucket<'_>,
     selection: &str,
     window: &str,
     show_bucket_name: &str,
 ) {
     match show_bucket_name {
         "never" => {}
-        "raw" => push_raw_bucket_tag(spans, bucket_key),
-        "human" => push_humanized_bucket_tag(spans, bucket_key, true),
-        _ if selection == "all" => push_humanized_bucket_tag(spans, bucket_key, window == "any"),
+        "raw" => push_raw_bucket_tag(spans, bucket.key),
+        "human" => push_humanized_bucket_tag(spans, bucket, true),
+        _ if selection == "all" => push_humanized_bucket_tag(spans, bucket, window == "any"),
         _ => {}
     }
 }
@@ -1805,5 +1899,384 @@ mod tests {
         } else {
             panic!("expected show_bucket_name to be Enum");
         }
+    }
+
+    #[test]
+    fn quota_broadened_window_tokens_metadata_guard_and_gemini_lineup() {
+        // 1. Delimiters (-, _, /, :, space), window token variants, and bare keys
+        for (key, expected) in [
+            ("gemini-5h", Some(QuotaWindow::FiveHour)),
+            ("gemini_5hr", Some(QuotaWindow::FiveHour)),
+            ("gemini/5hour", Some(QuotaWindow::FiveHour)),
+            ("3p:5H", Some(QuotaWindow::FiveHour)),
+            ("3p 5HR", Some(QuotaWindow::FiveHour)),
+            ("5h", Some(QuotaWindow::FiveHour)),
+            ("5HOUR", Some(QuotaWindow::FiveHour)),
+            ("gemini-weekly", Some(QuotaWindow::Weekly)),
+            ("gemini_7d", Some(QuotaWindow::Weekly)),
+            ("3p/week", Some(QuotaWindow::Weekly)),
+            ("3p:WEEKLY", Some(QuotaWindow::Weekly)),
+            ("3p week", Some(QuotaWindow::Weekly)),
+            ("weekly", Some(QuotaWindow::Weekly)),
+            ("7d", Some(QuotaWindow::Weekly)),
+            ("week", Some(QuotaWindow::Weekly)),
+            ("claude-opus-4-1", None),
+        ] {
+            assert_eq!(classify_bucket_window(key), expected, "key={key}");
+        }
+
+        // Known family+window parsing across non-hyphenated delimiters
+        assert_eq!(
+            parse_known_bucket_key("gemini_5hr"),
+            Some(("Gemini", QuotaWindow::FiveHour))
+        );
+        assert_eq!(
+            parse_known_bucket_key("3p/weekly"),
+            Some(("3P", QuotaWindow::Weekly))
+        );
+        assert_eq!(
+            parse_known_bucket_key("gemini:7d"),
+            Some(("Gemini", QuotaWindow::Weekly))
+        );
+        assert_eq!(
+            parse_known_bucket_key("3p week"),
+            Some(("3P", QuotaWindow::Weekly))
+        );
+
+        let globals = GlobalConfig::default();
+
+        // 2. Metadata-tagged buckets (extra: window / period / interval) + humanized tags
+        let mut metadata_quota = BTreeMap::new();
+        let mut gemini_extra = BTreeMap::new();
+        gemini_extra.insert("window".to_owned(), json!("5hr"));
+        metadata_quota.insert(
+            "gemini".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.82),
+                reset_in_seconds: Some(7_200),
+                extra: gemini_extra,
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let mut third_party_extra = BTreeMap::new();
+        third_party_extra.insert("period".to_owned(), json!("7d"));
+        metadata_quota.insert(
+            "3p".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.64),
+                reset_in_seconds: Some(86_400),
+                extra: third_party_extra,
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let mut interval_extra = BTreeMap::new();
+        interval_extra.insert("interval".to_owned(), json!("5hour"));
+        metadata_quota.insert(
+            "3p_alt".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.95),
+                reset_in_seconds: None,
+                extra: interval_extra,
+                ..QuotaBucketPayload::default()
+            },
+        );
+
+        let meta_ctx = RenderContext::new(
+            StdinPayload {
+                model: Some(ModelPayload {
+                    id: Some("neon-pro".to_owned()),
+                    ..ModelPayload::default()
+                }),
+                quota: metadata_quota,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &meta_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h 82% (2h)"
+        );
+
+        let mut meta_all_any = WidgetInstance::new(widget_ids::QUOTA);
+        meta_all_any
+            .options
+            .insert("selection".to_owned(), json!("all"));
+        meta_all_any
+            .options
+            .insert("window".to_owned(), json!("any"));
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &meta_ctx,
+                    &meta_all_any,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "3P 7d 64% (1d) | 3p_alt: 95% | Gemini 5h 82% (2h)"
+        );
+
+        // 3. Gemini lineup markers (gemini, neon, carbon, helium, hydrogen) vs 3P across delimiters
+        let mut delimited_quota = BTreeMap::new();
+        delimited_quota.insert(
+            "gemini_5h".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.71),
+                reset_in_seconds: Some(3_600),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        delimited_quota.insert(
+            "3p/5h".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.99),
+                reset_in_seconds: None,
+                ..QuotaBucketPayload::default()
+            },
+        );
+        for (model_id, display_name, expected) in [
+            (Some("Gemini 4"), None, "5h 71% (1h)"),
+            (Some("neon-fast"), None, "5h 71% (1h)"),
+            (Some("Carbon-Medium"), None, "5h 71% (1h)"),
+            (None, Some("Helium Preview"), "5h 71% (1h)"),
+            (Some("hydrogen-low"), None, "5h 71% (1h)"),
+            (Some("claude-sonnet-4"), None, "5h 99%"),
+        ] {
+            let ctx = RenderContext::new(
+                StdinPayload {
+                    model: Some(ModelPayload {
+                        id: model_id.map(str::to_owned),
+                        display_name: display_name.map(str::to_owned),
+                        ..ModelPayload::default()
+                    }),
+                    quota: delimited_quota.clone(),
+                    ..StdinPayload::default()
+                },
+                PayloadDecodeStatus::Valid,
+                0,
+            );
+            assert_eq!(
+                QuotaWidget
+                    .render(
+                        &ctx,
+                        &WidgetInstance::new(widget_ids::QUOTA),
+                        &globals,
+                        RenderEvalOptions::default()
+                    )
+                    .plain_text(),
+                expected,
+                "model_id={model_id:?} display_name={display_name:?}"
+            );
+        }
+
+        // 4. FIVE_HOUR_MAX_RESET_SECS (18_000) guard on windowed and windowless payloads
+        // Windowed bucket labeled "-5h" with reset > 18_000s is rejected under window: "5h"
+        let mut over_5h_windowed = BTreeMap::new();
+        over_5h_windowed.insert(
+            "gemini-5h".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.5),
+                reset_in_seconds: Some(18_001),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let over_5h_ctx = RenderContext::new(
+            StdinPayload {
+                quota: over_5h_windowed,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert!(
+            QuotaWidget
+                .render(
+                    &over_5h_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .is_hidden()
+        );
+
+        // Exact 18_000s boundary is retained under window: "5h"
+        let mut exact_5h_quota = BTreeMap::new();
+        exact_5h_quota.insert(
+            "gemini_5h".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.55),
+                reset_in_seconds: Some(18_000),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let exact_5h_ctx = RenderContext::new(
+            StdinPayload {
+                quota: exact_5h_quota,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &exact_5h_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h 55% (5h)"
+        );
+
+        // Windowless payload with > 18_000s bucket is excluded from "5h" and preferred under "weekly"
+        let mut windowless_mixed = BTreeMap::new();
+        windowless_mixed.insert(
+            "alpha".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.80),
+                reset_in_seconds: Some(14_400),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        windowless_mixed.insert(
+            "beta".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.25),
+                reset_in_seconds: Some(432_000),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let windowless_ctx = RenderContext::new(
+            StdinPayload {
+                quota: windowless_mixed,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &windowless_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "5h 80% (4h)"
+        );
+        let mut weekly_inst = WidgetInstance::new(widget_ids::QUOTA);
+        weekly_inst
+            .options
+            .insert("window".to_owned(), json!("weekly"));
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &windowless_ctx,
+                    &weekly_inst,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "7d 25% (5d)"
+        );
+
+        // Windowless payload with only > 18_000s bucket hides under "5h", shows under "weekly" & "specific"
+        let mut windowless_weekly_only = BTreeMap::new();
+        windowless_weekly_only.insert(
+            "beta".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.25),
+                reset_in_seconds: Some(432_000),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let windowless_weekly_ctx = RenderContext::new(
+            StdinPayload {
+                quota: windowless_weekly_only,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert!(
+            QuotaWidget
+                .render(
+                    &windowless_weekly_ctx,
+                    &WidgetInstance::new(widget_ids::QUOTA),
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .is_hidden()
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &windowless_weekly_ctx,
+                    &weekly_inst,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "7d 25% (5d)"
+        );
+        let mut specific_beta = WidgetInstance::new(widget_ids::QUOTA);
+        specific_beta
+            .options
+            .insert("selection".to_owned(), json!("specific"));
+        specific_beta
+            .options
+            .insert("bucket".to_owned(), json!("beta"));
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &windowless_weekly_ctx,
+                    &specific_beta,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "quota 25% (5d)"
+        );
+
+        // Legacy windowless <= 18_000s fallback still shows under "weekly" when no > 18_000s exists
+        let mut legacy_short = BTreeMap::new();
+        legacy_short.insert(
+            "legacy".to_owned(),
+            QuotaBucketPayload {
+                remaining_fraction: Some(0.45),
+                reset_in_seconds: Some(16_200),
+                ..QuotaBucketPayload::default()
+            },
+        );
+        let legacy_ctx = RenderContext::new(
+            StdinPayload {
+                quota: legacy_short,
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            0,
+        );
+        assert_eq!(
+            QuotaWidget
+                .render(
+                    &legacy_ctx,
+                    &weekly_inst,
+                    &globals,
+                    RenderEvalOptions::default()
+                )
+                .plain_text(),
+            "7d 45% (4h30m)"
+        );
     }
 }

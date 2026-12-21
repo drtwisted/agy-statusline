@@ -150,19 +150,25 @@ impl Widget for ModelWidget {
             return WidgetOutput::Hidden;
         };
 
+        let effort_suffix = if show_effort
+            && let Some(effort) = clean_non_empty(model.and_then(|m| m.effort.as_deref()))
+            && !has_trailing_effort_suffix(&name, &effort)
+        {
+            Some(if short_effort {
+                abbreviate_effort(&effort)
+            } else {
+                effort
+            })
+        } else {
+            None
+        };
+
         let mut spans = Vec::new();
         push_icon_prefix(&mut spans, bag, raw_mode);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(name));
 
-        if show_effort
-            && let Some(effort) = clean_non_empty(model.and_then(|m| m.effort.as_deref()))
-        {
-            let effort_text = if short_effort {
-                abbreviate_effort(&effort)
-            } else {
-                effort
-            };
+        if let Some(effort_text) = effort_suffix {
             spans.push(OutputSpan::normal(" "));
             spans.push(OutputSpan::paren("("));
             spans.push(OutputSpan::muted(effort_text));
@@ -173,16 +179,49 @@ impl Widget for ModelWidget {
     }
 }
 
-fn abbreviate_effort(effort: &str) -> String {
-    match effort.trim().to_ascii_lowercase().as_str() {
-        "low" => "L".to_owned(),
-        "medium" | "med" => "M".to_owned(),
-        "high" => "H".to_owned(),
-        "max" | "xhigh" => "MAX".to_owned(),
-        "minimal" | "min" => "MIN".to_owned(),
-        "none" | "off" => "OFF".to_owned(),
-        _ => effort.to_owned(),
+fn has_trailing_effort_suffix(name: &str, effort: &str) -> bool {
+    let trimmed_effort = effort.trim();
+    if trimmed_effort.is_empty() {
+        return false;
     }
+    let Some(without_close) = name.trim().strip_suffix(')') else {
+        return false;
+    };
+    let Some(open_idx) = without_close.rfind('(') else {
+        return false;
+    };
+    let inner = without_close[open_idx + 1..].trim();
+    if inner.is_empty() {
+        return false;
+    }
+    if inner.eq_ignore_ascii_case(trimmed_effort) {
+        return true;
+    }
+    matches!(
+        (
+            canonical_effort_abbr(inner),
+            canonical_effort_abbr(trimmed_effort)
+        ),
+        (Some(inner_abbr), Some(effort_abbr)) if inner_abbr == effort_abbr
+    )
+}
+
+fn canonical_effort_abbr(effort: &str) -> Option<&'static str> {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "low" | "l" => Some("L"),
+        "medium" | "med" | "m" => Some("M"),
+        "high" | "h" => Some("H"),
+        "max" | "xhigh" => Some("MAX"),
+        "minimal" | "min" => Some("MIN"),
+        "none" | "off" => Some("OFF"),
+        _ => None,
+    }
+}
+
+fn abbreviate_effort(effort: &str) -> String {
+    canonical_effort_abbr(effort)
+        .map(str::to_owned)
+        .unwrap_or_else(|| effort.to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -865,5 +904,120 @@ mod tests {
                 .plain_text(),
             "bar [====      ] 37%"
         );
+    }
+
+    #[test]
+    fn model_widget_deduplicates_trailing_parenthesized_effort_suffixes() {
+        let globals = GlobalConfig::default();
+
+        assert!(has_trailing_effort_suffix("Gemini 4 Hydrogen (Low)", "low"));
+        assert!(has_trailing_effort_suffix("Gemini Carbon (M)", "medium"));
+        assert!(has_trailing_effort_suffix("Gemini Neon (Med)", "medium"));
+        assert!(has_trailing_effort_suffix("Gemini 4 (xhigh)", "max"));
+        assert!(has_trailing_effort_suffix("Gemini 4 (MIN)", "minimal"));
+        assert!(has_trailing_effort_suffix("Gemini 4 (off)", "none"));
+        assert!(has_trailing_effort_suffix("Custom (Turbo)", "turbo"));
+        assert!(!has_trailing_effort_suffix("Gemini Pro (Preview)", "high"));
+        assert!(!has_trailing_effort_suffix(
+            "Gemini 4 Hydrogen (Low)",
+            "high"
+        ));
+        assert!(!has_trailing_effort_suffix("Gemini (Low) Preview", "low"));
+        assert!(!has_trailing_effort_suffix("Gemini ()", "low"));
+
+        let cases = [
+            (
+                Some("gemini-4-hydrogen"),
+                "Gemini 4 Hydrogen (Low)",
+                "low",
+                false,
+                "display_name",
+                "Gemini 4 Hydrogen (Low)",
+            ),
+            (
+                Some("gemini-4-hydrogen"),
+                "Gemini 4 Hydrogen (Low)",
+                "low",
+                true,
+                "display_name",
+                "Gemini 4 Hydrogen (Low)",
+            ),
+            (
+                Some("gemini-carbon"),
+                "Gemini Carbon (M)",
+                "medium",
+                false,
+                "display_name",
+                "Gemini Carbon (M)",
+            ),
+            (
+                Some("gemini-carbon"),
+                "Gemini Carbon (M)",
+                "medium",
+                true,
+                "display_name",
+                "Gemini Carbon (M)",
+            ),
+            (
+                Some("gemini-pro-preview"),
+                "Gemini Pro (Preview)",
+                "high",
+                false,
+                "display_name",
+                "Gemini Pro (Preview) (high)",
+            ),
+            (
+                Some("gemini-pro-preview"),
+                "Gemini Pro (Preview)",
+                "high",
+                true,
+                "display_name",
+                "Gemini Pro (Preview) (H)",
+            ),
+            (
+                Some("gemini-4-hydrogen"),
+                "Gemini 4 Hydrogen (Low)",
+                "low",
+                true,
+                "id",
+                "gemini-4-hydrogen (L)",
+            ),
+            (
+                Some("gemini-4-hydrogen"),
+                "Gemini 4 Hydrogen (Low)",
+                "high",
+                false,
+                "display_name",
+                "Gemini 4 Hydrogen (Low) (high)",
+            ),
+        ];
+
+        for (id, display_name, effort, short_effort, name_source, expected) in cases {
+            let ctx = RenderContext::new(
+                StdinPayload {
+                    model: Some(ModelPayload {
+                        id: id.map(str::to_owned),
+                        display_name: Some(display_name.to_owned()),
+                        effort: Some(effort.to_owned()),
+                        ..ModelPayload::default()
+                    }),
+                    ..StdinPayload::default()
+                },
+                PayloadDecodeStatus::Valid,
+                0,
+            );
+            let mut inst = WidgetInstance::new(widget_ids::MODEL);
+            inst.options
+                .insert("short_effort".to_owned(), json!(short_effort));
+            inst.options
+                .insert("name_source".to_owned(), json!(name_source));
+            assert_eq!(
+                ModelWidget
+                    .render(&ctx, &inst, &globals, RenderEvalOptions::default())
+                    .plain_text(),
+                expected,
+                "display_name={display_name} effort={effort} short_effort={short_effort} name_source={name_source}"
+            );
+        }
     }
 }
