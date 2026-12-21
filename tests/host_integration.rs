@@ -490,3 +490,108 @@ fn doctor_reports_boolean_misconfiguration_and_auto_repair_restores_health() {
     assert!(!repaired.has_warnings());
     assert_eq!(repaired.overall_severity(), DiagnosticSeverity::Ok);
 }
+
+#[test]
+fn stale_binary_detection_and_absolute_path_refresh_restore_ok_severity() {
+    let temp = TempDirGuard::new("stale_binary_refresh");
+    let old_dir = temp.path().join("old_bin");
+    let new_dir = temp.path().join("new_bin");
+    fs::create_dir_all(&old_dir).expect("create old_bin");
+    fs::create_dir_all(&new_dir).expect("create new_bin");
+
+    let binary_name = if cfg!(windows) {
+        "agy-statusline.exe"
+    } else {
+        "agy-statusline"
+    };
+    let old_bin = create_test_binary(&old_dir, binary_name, true);
+    let new_bin = new_dir.join(binary_name);
+    fs::write(
+        &new_bin,
+        b"#!/bin/sh\n# rebuilt binary with extra payload\nexit 0\n",
+    )
+    .expect("write new binary");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755)).expect("chmod new binary");
+    }
+
+    let env = CommandEnv {
+        path_env: Some(std::env::join_paths([&old_dir]).expect("join PATH")),
+        current_exe: Some(new_bin.clone()),
+        is_windows: cfg!(windows),
+    };
+
+    let settings = temp.path().join("settings.json");
+    let sidecar = temp.path().join("host-displaced-hooks.json");
+
+    // 1. Bare `agy-statusline` resolves to `old_bin` on PATH, differing from `current_exe` (`new_bin`).
+    install_hook(
+        &settings,
+        &sidecar,
+        InstallHookRequest::status_line("agy-statusline", None, false),
+    )
+    .expect("install bare statusLine");
+    install_hook(
+        &settings,
+        &sidecar,
+        InstallHookRequest::title("agy-statusline --title", None, false),
+    )
+    .expect("install bare title");
+
+    let stale_report = diagnose_host(&settings, &sidecar, &env);
+    assert!(!stale_report.has_errors());
+    assert!(stale_report.has_warnings());
+    assert_eq!(stale_report.overall_severity(), DiagnosticSeverity::Warn);
+    let canon_old = fs::canonicalize(&old_bin).expect("canon old");
+    let canon_new = fs::canonicalize(&new_bin).expect("canon new");
+
+    for hook in [HookKind::StatusLine, HookKind::Title] {
+        let diag = stale_report
+            .diagnostics
+            .iter()
+            .find(|d| d.code == diagnostic_codes::HOOK_COMMAND_STALE && d.hook == Some(hook))
+            .expect("stale warning for hook");
+        assert!(diag.message.contains(&canon_old.display().to_string()));
+        assert!(diag.message.contains(&canon_new.display().to_string()));
+    }
+
+    // 2. Refresh both hooks using `CommandStrategy::AbsolutePath(new_bin)` -> clears `hook.command_stale`.
+    let refreshed_sl = format_hook_command(
+        HookKind::StatusLine,
+        &CommandFormatOptions {
+            strategy: CommandStrategy::AbsolutePath(new_bin.clone()),
+            config_path: None,
+        },
+        &env,
+    )
+    .expect("format refreshed statusLine");
+    let refreshed_title = format_hook_command(
+        HookKind::Title,
+        &CommandFormatOptions {
+            strategy: CommandStrategy::AbsolutePath(new_bin),
+            config_path: None,
+        },
+        &env,
+    )
+    .expect("format refreshed title");
+
+    install_hook(
+        &settings,
+        &sidecar,
+        InstallHookRequest::status_line(refreshed_sl, None, false),
+    )
+    .expect("refresh statusLine");
+    install_hook(
+        &settings,
+        &sidecar,
+        InstallHookRequest::title(refreshed_title, None, false),
+    )
+    .expect("refresh title");
+
+    let clean_report = diagnose_host(&settings, &sidecar, &env);
+    assert!(!clean_report.has_errors());
+    assert!(!clean_report.has_warnings());
+    assert_eq!(clean_report.overall_severity(), DiagnosticSeverity::Ok);
+}

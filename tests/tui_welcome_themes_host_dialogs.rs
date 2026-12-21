@@ -467,6 +467,97 @@ fn host_tab_manages_hooks_options_external_conflict_restore_and_diagnostics() {
 }
 
 #[test]
+fn host_tab_surfaces_stale_hook_warning_and_repoints_to_current_exe_on_activate() {
+    let dir = unique_temp_dir("host-stale-repoint");
+    let cfg_dir = dir.join(".config").join("agy-statusline");
+    let cfg_path = cfg_dir.join("settings.json");
+    let host_dir = dir.join(".gemini").join("antigravity-cli");
+    let host_settings_path = host_dir.join("settings.json");
+    let old_dir = dir.join("old_bin");
+    let new_dir = dir.join("new_bin");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&host_dir).unwrap();
+    fs::create_dir_all(&old_dir).unwrap();
+    fs::create_dir_all(&new_dir).unwrap();
+
+    let old_bin = old_dir.join("agy-statusline");
+    let new_bin = new_dir.join("agy-statusline");
+    fs::write(&old_bin, b"#!/bin/sh\n").unwrap();
+    fs::write(&new_bin, b"#!/bin/sh\n# active build\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&old_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut cfg = Config::default();
+    WorkbenchPrefs {
+        welcome_dismissed: true,
+        ..WorkbenchPrefs::default()
+    }
+    .write_to_config(&mut cfg);
+    save_config(&cfg_path, &cfg, SaveOptions::default()).unwrap();
+
+    fs::write(
+        &host_settings_path,
+        serde_json::to_string_pretty(&json!({
+            "statusLine": {
+                "type": "command",
+                "command": "agy-statusline",
+                "enabled": true
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let env = CliEnv::default()
+        .with_var("HOME", dir.to_string_lossy().as_ref())
+        .with_var("COLORTERM", "truecolor")
+        .with_var("TERM", "xterm-256color")
+        .with_var("PATH", old_dir.to_string_lossy().as_ref())
+        .with_current_exe(new_bin.clone());
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    let stale_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(7))]);
+    let stale_text = harness::buffer_text(&stale_buf);
+    assert!(stale_text.contains("hook.command_stale"));
+    assert!(stale_text.contains("[Point statusLine Hook to Current Binary]"));
+    let details_rect = app
+        .last_layout
+        .as_ref()
+        .and_then(|l| l.inspector_pane)
+        .expect("host details pane rect");
+    let mut unwrapped_details = String::new();
+    for y in details_rect.top().saturating_add(1)..details_rect.bottom().saturating_sub(1) {
+        let mut line = String::new();
+        for x in details_rect.left().saturating_add(1)..details_rect.right().saturating_sub(1) {
+            line.push_str(stale_buf[(x, y)].symbol());
+        }
+        unwrapped_details.push_str(line.trim_end());
+    }
+    assert!(unwrapped_details.contains(&new_bin.display().to_string()));
+
+    // First interactive row is StatusLineInstall -> Enter repoints statusLine to `new_bin` absolute path.
+    let refreshed_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    let refreshed_text = harness::buffer_text(&refreshed_buf);
+    assert!(!refreshed_text.contains("hook.command_stale"));
+    assert!(refreshed_text.contains("[Install / Update statusLine Hook]"));
+
+    let disk: Value =
+        serde_json::from_str(&fs::read_to_string(&host_settings_path).unwrap()).unwrap();
+    assert!(
+        disk["statusLine"]["command"]
+            .as_str()
+            .unwrap()
+            .contains(&new_bin.display().to_string())
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn import_export_v2_safety_confirmation_f8_recovery_quit_guard_and_help() {
     let dir = unique_temp_dir("dialogs");
     let cfg_path = dir.join("settings.json");

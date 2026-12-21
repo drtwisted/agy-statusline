@@ -1945,3 +1945,81 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
             .contains("7d ")
     );
 }
+
+#[test]
+fn e2e_journey_inspector_duplicate_quota_pairs_5h_and_weekly_save_and_reload() {
+    use agy_statusline::config::WidgetInstance;
+
+    let tmp = TempDirGuard::new("journey-duplicate-quota");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+
+    let mut initial_cfg = Config::default();
+    initial_cfg.lines[0].widgets = vec![
+        WidgetInstance::new(widget_ids::AGENT_STATE),
+        WidgetInstance::new(widget_ids::QUOTA),
+    ];
+    WorkbenchPrefs {
+        welcome_dismissed: true,
+        ..WorkbenchPrefs::default()
+    }
+    .write_to_config(&mut initial_cfg);
+    save_config(&cfg_path, &initial_cfg, SaveOptions::default()).expect("seed config");
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    app.inspector
+        .inspect_gallery_widget(widget_ids::QUOTA.to_owned());
+    let draft_buf = run_headless_events(&mut app, 160, 45, &[]);
+    assert!(harness::buffer_text(&draft_buf).contains("Draft: Quota (Gallery)"));
+
+    // Inspect placed `quota` on line 0 #1, duplicate via `[+ Duplicate]`, and set copy to `weekly`.
+    app.select_line(0);
+    app.selected_bar_widget = Some((0, 1));
+    app.inspector.inspect_bar_widget(0, 1);
+    let placed_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    let placed_text = harness::buffer_text(&placed_buf);
+    assert!(placed_text.contains("Placed: Quota (Line 1 #2)"));
+    assert!(placed_text.contains("[+ Duplicate]"));
+
+    let dup_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert!(harness::buffer_text(&dup_buf).contains("Placed: Quota (Line 1 #3)"));
+    assert_eq!(app.config.lines[0].widgets.len(), 3);
+    assert_eq!(app.selected_bar_widget, Some((0, 2)));
+
+    let rows = build_inspector_rows(&app);
+    let window_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionEnum { key: "window", .. }))
+        .expect("quota window row");
+    app.inspector.selected_row = window_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+
+    assert!(
+        app.last_rendered_status.lines[0]
+            .plain
+            .contains("5h 84% (3h15m)")
+    );
+    assert!(
+        app.last_rendered_status.lines[0]
+            .plain
+            .contains("7d 79% (4d)")
+    );
+
+    // Save with Ctrl+S and relaunch to confirm both quota instances persist cleanly.
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('s')]);
+    assert!(!app.is_dirty());
+
+    let mut relaunched = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    let _ = run_headless_events(&mut relaunched, 160, 45, &[]);
+    assert_eq!(relaunched.config.lines[0].widgets.len(), 3);
+    assert!(
+        relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("5h 84% (3h15m)")
+    );
+    assert!(
+        relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("7d 79% (4d)")
+    );
+}

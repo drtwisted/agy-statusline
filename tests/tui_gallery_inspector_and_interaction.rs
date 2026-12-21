@@ -1212,3 +1212,85 @@ fn inspector_quota_notice_footer_and_dynamic_default_label_transitions() {
         "Override display label; submit empty text to hide default label (Reset restores default)."
     ));
 }
+
+#[test]
+fn inspector_draft_vs_placed_headers_and_duplicate_action_pair_5h_and_weekly_quota() {
+    let mut app = default_app();
+    app.config.lines[0].widgets = vec![
+        WidgetInstance::new(widget_ids::AGENT_STATE),
+        WidgetInstance::new(widget_ids::QUOTA),
+    ];
+    app.config.title.widgets = vec![WidgetInstance::new(widget_ids::MODEL)];
+
+    // 1. Gallery draft displays `Draft: Quota (Gallery)`.
+    app.inspector
+        .inspect_gallery_widget(widget_ids::QUOTA.to_owned());
+    let draft_buf = run_headless_events(&mut app, 160, 45, &[]);
+    assert!(harness::buffer_text(&draft_buf).contains("Draft: Quota (Gallery)"));
+
+    // 2. Placed bar `quota` displays `Placed: Quota (Line 1 #2)` and `[+ Duplicate]`.
+    app.select_line(0);
+    app.selected_bar_widget = Some((0, 1));
+    app.inspector.inspect_bar_widget(0, 1);
+    let placed_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    let placed_text = harness::buffer_text(&placed_buf);
+    assert!(placed_text.contains("Placed: Quota (Line 1 #2)"));
+    assert!(placed_text.contains("[+ Duplicate]"));
+    assert!(!placed_text.contains("[Apply]"));
+
+    // Selected row 0 is `[+ Duplicate]`; Enter inserts clone at slot #3 and advances focus.
+    let dup_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(app.config.lines[0].widgets.len(), 3);
+    assert_eq!(
+        app.config.lines[0].widgets[2].widget_type,
+        widget_ids::QUOTA
+    );
+    assert_eq!(app.selected_bar_widget, Some((0, 2)));
+    assert!(harness::buffer_text(&dup_buf).contains("Placed: Quota (Line 1 #3)"));
+
+    // Switch the duplicated copy's `window` -> "weekly" so 5h and 7d appear side-by-side.
+    let rows = build_inspector_rows(&app);
+    let window_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionEnum { key: "window", .. }))
+        .expect("quota window row");
+    app.inspector.selected_row = window_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert!(
+        app.last_rendered_status.lines[0]
+            .plain
+            .contains("5h 84% (3h15m)")
+    );
+    assert!(
+        app.last_rendered_status.lines[0]
+            .plain
+            .contains("7d 79% (4d)")
+    );
+
+    // Ctrl+Z undoes the window edit, then undoes the duplication.
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert_eq!(app.config.lines[0].widgets.len(), 3);
+    assert!(
+        !app.last_rendered_status.lines[0]
+            .plain
+            .contains("7d 79% (4d)")
+    );
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert_eq!(app.config.lines[0].widgets.len(), 2);
+
+    // 3. Placed title widget displays `Placed: Model (Title #1)` and duplicates at #2.
+    app.selected_title_widget = Some(0);
+    app.inspector.inspect_title_widget(0);
+    let title_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let title_text = harness::buffer_text(&title_buf);
+    assert!(title_text.contains("Placed: Model (Title #1)"));
+    assert!(title_text.contains("[+ Duplicate]"));
+
+    let dup_title_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(app.config.title.widgets.len(), 2);
+    assert_eq!(app.selected_title_widget, Some(1));
+    assert!(harness::buffer_text(&dup_title_buf).contains("Placed: Model (Title #2)"));
+
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert_eq!(app.config.title.widgets.len(), 1);
+}
