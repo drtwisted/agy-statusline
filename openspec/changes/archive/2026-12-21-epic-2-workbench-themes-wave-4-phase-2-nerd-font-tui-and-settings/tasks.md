@@ -1,0 +1,8 @@
+# Tasks
+
+## 1. Centralized Nerd Font TUI Chrome and Settings/Welcome Controls
+
+- [x] 1.1 Create `src/tui/icons.rs` (`TuiIcons::for_nerd_font(bool)` with strictly 1-cell BMP PUA glyphs and ASCII fallbacks plus `tab_prefix` / `settings_prefix` helpers and unit tests verifying `display_width_plain == 1` and ASCII fallback parity), export it from `src/tui/mod.rs`, and add `WorkbenchApp::resolved_nerd_font(&self) -> bool` in `src/tui/app.rs`; verify `cargo test --lib tui::icons` passes.
+- [x] 1.2 Wire `TuiIcons` across `src/tui/layout.rs` (keeping Row 0 tab and `[Settings]` hit rects aligned when Nerd Font tab icons render on wide/medium viewports while staying ASCII-compact on narrow widths), `src/tui/chrome.rs`, `src/tui/mod.rs`, `src/tui/gallery.rs`, `src/tui/inspector.rs`, `src/tui/host_tab.rs`, `src/tui/themes.rs`, `src/tui/settings.rs`, and `src/tui/welcome.rs`; verify `cargo check --all-targets` and `cargo test --lib tui::layout` pass.
+- [x] 1.3 Add `SettingsRow::GlobalNerdFont` (`Auto | On | Off`) and `SettingsRow::GlobalUseThemeBg` (`Transparent | Solid`) in `src/tui/settings.rs` (with live preview and undo/redo) and `WelcomeRow::NerdFont` in `src/tui/welcome.rs`, adding/updating tests in `tests/tui_settings_window.rs` and `tests/tui_welcome_themes_host_dialogs.rs` covering both ASCII (`Off`/`Auto` default) and Nerd Font (`On`) TUI chrome rendering plus `Settings`/`Welcome` toggles and undo/redo; verify `cargo test --test tui_settings_window --test tui_welcome_themes_host_dialogs` passes.
+- [x] 1.4 Run full workspace verification (`cargo test`, `cargo clippy --all-targets -- -D warnings`, and `cargo fmt --check`) to confirm zero regressions, zero clippy warnings, and clean formatting.
