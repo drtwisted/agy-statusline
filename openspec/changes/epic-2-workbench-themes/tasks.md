@@ -1,0 +1,17 @@
+# Tasks
+
+## 1. Wave Investigation Handoff Scaffolding
+
+- [x] 1.1 Scaffold proposal-only Tier 2 Wave handoff changes (`epic-2-workbench-themes-wave-1-quota-and-models`, `epic-2-workbench-themes-wave-2-nerd-font-and-palettes`, `epic-2-workbench-themes-wave-3-color-theme-catalog`, and `epic-2-workbench-themes-wave-4-tui-chrome-and-themes-ux`) via `openspec new change` and verify all four appear with `proposal` done and `isPlanningComplete: false` in `openspec list --json` and `openspec status --change <wave> --json`.
+
+## 2. Wave Investigations and Phase Decomposition
+
+- [ ] 2.1 Investigate `epic-2-workbench-themes-wave-1-quota-and-models` (multi-instance `quota` `5h`/`weekly` isolation and `reset_in_seconds` guard, `ModelWidget` duplicate effort-suffix suppression, Google Gemini Neon/Carbon/Helium mock & snapshot migration, stale installed hook binary diagnostics in `[Host: agy]`/`doctor`, and TUI Inspector `[+ Duplicate]` UX), scaffold atomic Tier 3 phase handoffs (`epic-2-workbench-themes-wave-1-phase-<P>-<phase-slug>`), and verify `openspec validate epic-2-workbench-themes-wave-1-quota-and-models --strict` and `decisions.py validate --change epic-2-workbench-themes-wave-1-quota-and-models --strict` pass.
+- [ ] 2.2 Investigate `epic-2-workbench-themes-wave-2-nerd-font-and-palettes` (`ThemeKind` taxonomy (`layout`, `color`, `compound`), per-widget/severity `ThemePalette` schema and style resolution cascade, orthogonal `apply_preset` composition, and universal Nerd Font (`auto | on | off`) OS font-dir detection + canonical default widget icons), scaffold atomic Tier 3 phase handoffs (`epic-2-workbench-themes-wave-2-phase-<P>-<phase-slug>`), and verify `openspec validate epic-2-workbench-themes-wave-2-nerd-font-and-palettes --strict` and `decisions.py validate --change epic-2-workbench-themes-wave-2-nerd-font-and-palettes --strict` pass.
+- [ ] 2.3 Investigate `epic-2-workbench-themes-wave-3-color-theme-catalog` (16 built-in Linux/dev `Color` themes including Kanagawa Wave/Dragon/Lotus, Catppuccin, Tokyo Night, Gruvbox, Rose Pine, Nord, Dracula, Everforest, and One Dark; `Layout` theme reclassification; `Compound` showcase presets; and multi-color-level downsampling & snapshot verification), scaffold atomic Tier 3 phase handoffs (`epic-2-workbench-themes-wave-3-phase-<P>-<phase-slug>`), and verify `openspec validate epic-2-workbench-themes-wave-3-color-theme-catalog --strict` and `decisions.py validate --change epic-2-workbench-themes-wave-3-color-theme-catalog --strict` pass.
+- [ ] 2.4 Investigate `epic-2-workbench-themes-wave-4-tui-chrome-and-themes-ux` (decluttered 1-row `[1]` top navigation bar preserving `[1]`–`[4]` prefixes, `[4] Live Preview` consolidation of `Mock`, preview badges, and `Title:` preview, Nerd Font-enhanced TUI chrome, and 3-kind `[Themes]` browser with swatches and terminal-bg toggle), scaffold atomic Tier 3 phase handoffs (`epic-2-workbench-themes-wave-4-phase-<P>-<phase-slug>`), and verify `openspec validate epic-2-workbench-themes-wave-4-tui-chrome-and-themes-ux --strict` and `decisions.py validate --change epic-2-workbench-themes-wave-4-tui-chrome-and-themes-ux --strict` pass.
+
+## Workflow follow-up
+
+- Execute generated Tier 3 phase handoffs (`epic-2-workbench-themes-wave-<W>-phase-<P>-<phase-slug>`) via `apply-wave`.
+- Once all wave investigations complete (`2.1` through `2.4` checked), validate `epic-2-workbench-themes` strictly, sync `workbench-themes-and-ui` specs, archive `epic-2-workbench-themes`, and run `decisions.py sync --change epic-2-workbench-themes`.
