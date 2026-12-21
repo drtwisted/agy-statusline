@@ -1809,3 +1809,139 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
     assert!(reset_json["lines"][0]["widgets"][0].get("label").is_none());
     assert!(reset_json["lines"][0]["widgets"][1].get("label").is_none());
 }
+
+#[test]
+fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
+    use agy_statusline::config::WidgetInstance;
+
+    fn inspector_norm_text(app: &WorkbenchApp, buf: &ratatui::buffer::Buffer) -> String {
+        let rect = app
+            .last_layout
+            .as_ref()
+            .and_then(|l| l.inspector_pane)
+            .expect("inspector_pane rect");
+        let mut words = Vec::new();
+        for y in rect.top().saturating_add(1)..rect.bottom().saturating_sub(1) {
+            let mut line = String::new();
+            for x in rect.left().saturating_add(1)..rect.right().saturating_sub(1) {
+                line.push_str(buf[(x, y)].symbol());
+            }
+            words.extend(line.split_whitespace().map(str::to_owned));
+        }
+        words.join(" ")
+    }
+
+    let tmp = TempDirGuard::new("journey-quota-inspector");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+
+    let mut initial_cfg = Config::default();
+    initial_cfg.lines[0].widgets = vec![
+        WidgetInstance::new(widget_ids::AGENT_STATE),
+        WidgetInstance::new(widget_ids::QUOTA),
+    ];
+    WorkbenchPrefs {
+        welcome_dismissed: true,
+        ..WorkbenchPrefs::default()
+    }
+    .write_to_config(&mut initial_cfg);
+    save_config(&cfg_path, &initial_cfg, SaveOptions::default()).expect("seed config");
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(!app.welcome.open);
+
+    // Inspect `quota` on line 0 #1 and focus Inspector ('3').
+    app.inspector.inspect_bar_widget(0, 1);
+    let rows = build_inspector_rows(&app);
+    let window_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionEnum { key: "window", .. }))
+        .expect("quota window row");
+    let label_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabel))
+        .expect("quota CommonLabel row");
+
+    app.inspector.selected_row = window_row;
+    let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    let init_text = harness::buffer_text(&init_buf);
+    let init_norm = inspector_norm_text(&app, &init_buf);
+    assert!(init_norm.contains(
+        "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
+    ));
+    assert!(init_text.contains("label: [5h (default)]"));
+    assert!(
+        app.last_rendered_status.lines[0]
+            .plain
+            .contains("5h 68% (4h30m)")
+    );
+
+    // Toggle window -> "weekly": notice remains, CommonLabel updates to [7d (default)], preview -> 7d 72% (5d).
+    let weekly_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    let weekly_text = harness::buffer_text(&weekly_buf);
+    let weekly_norm = inspector_norm_text(&app, &weekly_buf);
+    assert_eq!(
+        app.config.lines[0].widgets[1]
+            .options
+            .get("window")
+            .and_then(Value::as_str),
+        Some("weekly")
+    );
+    assert!(weekly_norm.contains(
+        "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
+    ));
+    assert!(weekly_text.contains("label: [7d (default)]"));
+    assert!(
+        app.last_rendered_status.lines[0]
+            .plain
+            .contains("7d 72% (5d)")
+    );
+
+    // Move to CommonLabel -> footer explains label override/hide; clear to "" to hide label.
+    app.inspector.selected_row = label_row;
+    let label_focus_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let label_focus_norm = inspector_norm_text(&app, &label_focus_buf);
+    assert!(label_focus_norm.contains(
+        "Override display label; submit empty text to hide default label (Reset restores default)."
+    ));
+    let hidden_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Backspace),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[1].label.as_deref(), Some(""));
+    assert!(harness::buffer_text(&hidden_buf).contains("label: [(hidden)]"));
+    assert!(app.last_rendered_status.lines[0].plain.contains("72% (5d)"));
+    assert!(!app.last_rendered_status.lines[0].plain.contains("7d "));
+
+    // Save via Ctrl+S, verify disk JSON, and relaunch.
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('s')]);
+    assert!(!app.is_dirty());
+    let saved_json: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read saved json"))
+            .expect("parse saved json");
+    assert_eq!(
+        saved_json["lines"][0]["widgets"][1]["options"]["window"],
+        json!("weekly")
+    );
+    assert_eq!(saved_json["lines"][0]["widgets"][1]["label"], json!(""));
+
+    let mut relaunched = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    let _ = run_headless_events(&mut relaunched, 160, 45, &[]);
+    assert!(
+        relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("72% (5d)")
+    );
+    assert!(
+        !relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains("7d ")
+    );
+}

@@ -140,7 +140,7 @@ fn all_six_phase3_widgets_render_safely_across_mocks_fixtures_presets_and_empty_
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
         .collect();
     fixture_paths.sort();
-    assert_eq!(fixture_paths.len(), 11);
+    assert_eq!(fixture_paths.len(), 12);
 
     for path in fixture_paths {
         let bytes = fs::read(&path).expect("read fixture");

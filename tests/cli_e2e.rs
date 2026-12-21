@@ -518,3 +518,65 @@ fn subcommand_error_routing_under_null_stdin_vs_piped_invalid_flags() {
     assert_eq!(piped_invalid.status.code(), Some(0));
     assert!(piped_invalid.stderr.is_empty());
 }
+
+#[test]
+fn piped_antigravity_live_quota_modes_and_hidden_label() {
+    let sandbox = E2eSandbox::new("agy_live_quota");
+    let cfg_path = sandbox.path("cfg/settings.json");
+    let cfg_str = cfg_path.to_str().unwrap();
+    fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+
+    let payload = harness::read_payload_fixture("antigravity_live_quota.json");
+
+    let run_with_quota_widget = |widget_json: Value| -> String {
+        fs::write(
+            &cfg_path,
+            serde_json::to_vec_pretty(&json!({
+                "schemaVersion": 1,
+                "lines": [{ "widgets": [widget_json] }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let out = sandbox.run_with_stdin(&["--config", cfg_str], &payload);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stderr.is_empty());
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        harness::assert_no_terminal_control_sequences(&stdout).unwrap();
+        harness::assert_lines_fit_width(&stdout, 96).unwrap();
+        harness::strip_ansi(&stdout).trim().to_owned()
+    };
+
+    // 1. Default (`window: "5h"`): resolves active Gemini 5h bucket.
+    assert_eq!(
+        run_with_quota_widget(json!({ "type": "quota" })),
+        "5h 79.4% (0s)"
+    );
+
+    // 2. Weekly (`window: "weekly"`): resolves active Gemini weekly bucket.
+    assert_eq!(
+        run_with_quota_widget(json!({ "type": "quota", "options": { "window": "weekly" } })),
+        "7d 75.7% (12h23m)"
+    );
+
+    // 3. Any (`window: "any"`): picks lowest remaining in active Gemini family (gemini-weekly 75.7%).
+    assert_eq!(
+        run_with_quota_widget(json!({ "type": "quota", "options": { "window": "any" } })),
+        "quota 75.7% (12h23m)"
+    );
+
+    // 4. All (`selection: "all"`, `window: "any"`, `label: ""`): lists all 4 humanized buckets with no prefix label.
+    assert_eq!(
+        run_with_quota_widget(json!({
+            "type": "quota",
+            "label": "",
+            "options": {
+                "selection": "all",
+                "window": "any",
+                "max_buckets": 4
+            }
+        })),
+        "3P 5h 100% | 3P 7d 100% | Gemini 5h 79.4% (0s) | Gemini 7d 75.7% (12h23m)"
+    );
+}

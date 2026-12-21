@@ -253,7 +253,7 @@ fn matrix_all_presets_across_all_payload_fixtures() {
     let engine = RenderEngine::with_builtins();
     let presets = builtin_presets();
     let fixtures = harness::all_payload_fixture_names();
-    assert_eq!(fixtures.len(), 11);
+    assert_eq!(fixtures.len(), 12);
 
     let base = Config::default();
 

@@ -1119,3 +1119,96 @@ fn inspector_legacy_options_label_cleanup_and_cli_version_prefix_empty_override(
     );
     assert!(harness::buffer_text(&restored_buf).contains("[v]"));
 }
+
+#[test]
+fn inspector_quota_notice_footer_and_dynamic_default_label_transitions() {
+    fn inspector_norm_text(app: &WorkbenchApp, buf: &ratatui::buffer::Buffer) -> String {
+        let rect = app
+            .last_layout
+            .as_ref()
+            .and_then(|l| l.inspector_pane)
+            .expect("inspector_pane rect");
+        let mut words = Vec::new();
+        for y in rect.top().saturating_add(1)..rect.bottom().saturating_sub(1) {
+            let mut line = String::new();
+            for x in rect.left().saturating_add(1)..rect.right().saturating_sub(1) {
+                line.push_str(buf[(x, y)].symbol());
+            }
+            words.extend(line.split_whitespace().map(str::to_owned));
+        }
+        words.join(" ")
+    }
+
+    let mut app = default_app();
+    app.inspector
+        .inspect_gallery_widget(widget_ids::QUOTA.to_owned());
+    let rows = build_inspector_rows(&app);
+
+    let selection_row = rows
+        .iter()
+        .position(|r| {
+            matches!(
+                r,
+                InspectorRow::OptionEnum {
+                    key: "selection",
+                    ..
+                }
+            )
+        })
+        .expect("quota selection row");
+    let window_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionEnum { key: "window", .. }))
+        .expect("quota window row");
+    let label_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::CommonLabel))
+        .expect("quota CommonLabel row");
+
+    // Focus Inspector and select `window` row: full quota.window notice renders + label [5h (default)].
+    app.inspector.selected_row = window_row;
+    let buf_5h = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    let text_5h = harness::buffer_text(&buf_5h);
+    let norm_5h = inspector_norm_text(&app, &buf_5h);
+    assert!(norm_5h.contains(
+        "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
+    ));
+    assert!(text_5h.contains("label: [5h (default)]"));
+    assert!(text_5h.contains("5h 68% (4h30m)"));
+
+    // Step `window` -> "weekly": notice stays visible, CommonLabel updates to [7d (default)].
+    let buf_weekly = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    let text_weekly = harness::buffer_text(&buf_weekly);
+    let norm_weekly = inspector_norm_text(&app, &buf_weekly);
+    assert!(norm_weekly.contains(
+        "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
+    ));
+    assert!(text_weekly.contains("label: [7d (default)]"));
+    assert!(text_weekly.contains("7d 72% (5d)"));
+
+    // Step `window` -> "any": CommonLabel updates to [quota (default)].
+    let buf_any = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    let text_any = harness::buffer_text(&buf_any);
+    let norm_any = inspector_norm_text(&app, &buf_any);
+    assert!(norm_any.contains(
+        "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
+    ));
+    assert!(text_any.contains("label: [quota (default)]"));
+    assert!(text_any.contains("quota 68% (4h30m)"));
+
+    // Switch `selection` -> "all" with `window`="any": CommonLabel updates to [(none)].
+    app.inspector.selected_row = selection_row;
+    let buf_all = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('h'))]);
+    let text_all = harness::buffer_text(&buf_all);
+    let norm_all = inspector_norm_text(&app, &buf_all);
+    assert!(norm_all.contains("How quota buckets are chosen from payload.quota."));
+    assert!(text_all.contains("label: [(none)]"));
+
+    // Move selection onto CommonLabel -> footer displays label override/hide/reset guidance.
+    app.inspector.selected_row = label_row;
+    let buf_label = run_headless_events(&mut app, 160, 45, &[]);
+    let norm_label = inspector_norm_text(&app, &buf_label);
+    assert!(norm_label.contains(
+        "Override display label; submit empty text to hide default label (Reset restores default)."
+    ));
+}

@@ -422,6 +422,79 @@ fn mock_scenarios_are_complete_distinct_and_deterministic() {
     assert_eq!(seen_states.len(), 5);
 }
 
+#[test]
+fn mock_scenarios_expose_four_antigravity_buckets_and_resolve_gemini_vs_3p() {
+    let registry = WidgetRegistry::with_builtins();
+    let globals = GlobalConfig::default();
+    let eval = RenderEvalOptions::default();
+
+    let mut q_5h = WidgetInstance::new(widget_ids::QUOTA);
+    q_5h.options.insert("window".to_owned(), json!("5h"));
+
+    let mut q_weekly = WidgetInstance::new(widget_ids::QUOTA);
+    q_weekly
+        .options
+        .insert("window".to_owned(), json!("weekly"));
+
+    let expected = [
+        (
+            MockScenario::Idle,
+            "5h 92% (4h30m)",
+            "7d 88% (5d)",
+            Severity::Normal,
+        ),
+        (
+            MockScenario::Working,
+            "5h 68% (4h30m)",
+            "7d 72% (5d)",
+            Severity::Normal,
+        ),
+        (
+            MockScenario::ToolConfirm,
+            "5h 74% (2h45m)",
+            "7d 69% (3d12h)",
+            Severity::Normal,
+        ),
+        (
+            MockScenario::HighContext,
+            "5h 24% (1h20m)",
+            "7d 42% (2d)",
+            Severity::Warning,
+        ),
+        (
+            MockScenario::Error,
+            "5h 5% (18m)",
+            "7d 12% (1d)",
+            Severity::Critical,
+        ),
+    ];
+
+    for (scenario, exp_5h, exp_weekly, exp_5h_sev) in expected {
+        let ctx = scenario.build_context();
+        let keys: BTreeSet<&str> = ctx.payload.quota.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from(["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]),
+            "scenario {scenario} must expose 4 canonical Antigravity buckets"
+        );
+
+        let out_5h = registry.render_widget(&ctx, &q_5h, &globals, eval.clone());
+        assert_eq!(out_5h.plain_text(), exp_5h, "scenario {scenario} 5h");
+        assert_eq!(
+            out_5h.as_segment().unwrap().severity,
+            exp_5h_sev,
+            "scenario {scenario} 5h severity"
+        );
+
+        let out_weekly = registry.render_widget(&ctx, &q_weekly, &globals, eval.clone());
+        assert_eq!(
+            out_weekly.plain_text(),
+            exp_weekly,
+            "scenario {scenario} weekly"
+        );
+    }
+}
+
 struct DynamicDefaultLabelWidget;
 
 static DYNAMIC_LABEL_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {

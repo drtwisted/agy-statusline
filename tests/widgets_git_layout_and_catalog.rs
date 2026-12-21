@@ -276,7 +276,7 @@ fn all_33_widgets_render_panic_and_escape_free_across_mocks_fixtures_and_empty_c
         }
     }
 
-    // 2. All 11 Wave 1 JSON payload fixtures
+    // 2. All 12 canonical JSON payload fixtures
     let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/payloads");
     let mut fixture_paths: Vec<PathBuf> = fs::read_dir(&fixtures_dir)
         .expect("read payload fixtures dir")
@@ -284,7 +284,7 @@ fn all_33_widgets_render_panic_and_escape_free_across_mocks_fixtures_and_empty_c
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
         .collect();
     fixture_paths.sort();
-    assert_eq!(fixture_paths.len(), 11);
+    assert_eq!(fixture_paths.len(), 12);
 
     for path in fixture_paths {
         let bytes = fs::read(&path).expect("read fixture");

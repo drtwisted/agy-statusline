@@ -13,7 +13,7 @@ use ratatui::buffer::Buffer;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const PAYLOAD_FIXTURES: [&str; 11] = [
+const PAYLOAD_FIXTURES: [&str; 12] = [
     "idle.json",
     "working.json",
     "tool_use.json",
@@ -25,6 +25,7 @@ const PAYLOAD_FIXTURES: [&str; 11] = [
     "non_git_vcs_jj.json",
     "non_git_vcs_hg.json",
     "quota_buckets_and_cost.json",
+    "antigravity_live_quota.json",
 ];
 
 const TRANSCRIPT_FIXTURES: [&str; 3] =
@@ -45,7 +46,7 @@ pub fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-/// Returns all 11 canonical payload fixture filenames.
+/// Returns all 12 canonical payload fixture filenames.
 #[must_use]
 pub const fn all_payload_fixture_names() -> &'static [&'static str] {
     &PAYLOAD_FIXTURES

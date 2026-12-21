@@ -41,9 +41,9 @@ impl Collector for TestPrCollector {
 }
 
 #[test]
-fn decodes_all_eleven_canonical_payload_fixtures_and_preserves_unknown_fields() {
+fn decodes_all_twelve_canonical_payload_fixtures_and_preserves_unknown_fields() {
     let names = harness::all_payload_fixture_names();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 12);
 
     let mut decoded = std::collections::BTreeMap::new();
     for name in names {
@@ -197,6 +197,20 @@ fn decodes_all_eleven_canonical_payload_fixtures_and_preserves_unknown_fields() 
         quota_cost.cost.as_ref().and_then(|c| c.total_usd),
         Some(4.86)
     );
+
+    let agy_live = &decoded["antigravity_live_quota.json"];
+    assert_eq!(agy_live.product.as_deref(), Some("antigravity"));
+    assert_eq!(agy_live.plan_tier.as_deref(), Some("Google AI Ultra"));
+    assert_eq!(
+        agy_live.model.as_ref().and_then(|m| m.id.as_deref()),
+        Some("Gemini 4 Hydrogen (Low)")
+    );
+    assert_eq!(agy_live.terminal_width, Some(96));
+    assert_eq!(agy_live.quota.len(), 4);
+    assert!(agy_live.quota.contains_key("gemini-5h"));
+    assert!(agy_live.quota.contains_key("gemini-weekly"));
+    assert!(agy_live.quota.contains_key("3p-5h"));
+    assert!(agy_live.quota.contains_key("3p-weekly"));
     assert_eq!(
         quota_cost.cost.as_ref().and_then(|c| c.subagent_usd),
         Some(1.24)

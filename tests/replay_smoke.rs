@@ -28,7 +28,7 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 #[test]
 fn canonical_payload_corpus_is_complete_and_valid_json() {
     let names = harness::all_payload_fixture_names();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 12);
 
     let mut parsed_by_name = std::collections::BTreeMap::new();
     for name in names {
@@ -88,6 +88,19 @@ fn canonical_payload_corpus_is_complete_and_valid_json() {
             .as_f64()
             .is_some()
     );
+    let agy_live = &parsed_by_name["antigravity_live_quota.json"];
+    assert_eq!(agy_live["product"], "antigravity");
+    assert_eq!(agy_live["plan_tier"], "Google AI Ultra");
+    assert_eq!(agy_live["model"]["id"], "Gemini 4 Hydrogen (Low)");
+    assert_eq!(agy_live["terminal_width"], 96);
+    assert_eq!(
+        agy_live["quota"].as_object().map(serde_json::Map::len),
+        Some(4)
+    );
+    assert!(agy_live["quota"]["3p-5h"].is_object());
+    assert!(agy_live["quota"]["3p-weekly"].is_object());
+    assert!(agy_live["quota"]["gemini-5h"].is_object());
+    assert!(agy_live["quota"]["gemini-weekly"].is_object());
 
     // Forward-compatible unknown top-level and nested fields.
     assert_eq!(
