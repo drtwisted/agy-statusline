@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::palettes::{
+    builtin_color_presets, palette_catppuccin_mocha, palette_kanagawa_wave, palette_tokyo_night,
+};
 use super::schema::{
     BasicColor, CURRENT_SCHEMA_VERSION, ColorSpec, Config, GlobalConfig, HideCondition, LineConfig,
     PaddingSpec, ThemePalette, TitleConfig, WidgetInstance, widget_ids,
@@ -238,24 +241,35 @@ pub struct PresetApplyResult {
     pub notices: Vec<PresetNotice>,
 }
 
-/// Returns the six validated built-in presets in canonical order:
-/// `default`, `minimal`, `compact`, `detailed`, `high-contrast`, and `nerd-font`.
+/// Returns the 26 validated built-in presets in deterministic `Layout -> Color -> Compound` order:
+/// - 6 `Layout`: `default`, `minimal`, `compact`, `detailed`, `powerline`, `nerd-font`
+/// - 16 `Color`: [`builtin_color_presets()`]
+/// - 4 `Compound`: `high-contrast`, `kanagawa-powerline`, `tokyo-night-detailed`, `catppuccin-compact`
 #[must_use]
 pub fn builtin_presets() -> Vec<Preset> {
-    vec![
+    let mut presets = Vec::with_capacity(26);
+    presets.extend([
         builtin_default(),
         builtin_minimal(),
         builtin_compact(),
         builtin_detailed(),
-        builtin_high_contrast(),
+        builtin_powerline(),
         builtin_nerd_font(),
-    ]
+    ]);
+    presets.extend(builtin_color_presets());
+    presets.extend([
+        builtin_high_contrast(),
+        builtin_kanagawa_powerline(),
+        builtin_tokyo_night_detailed(),
+        builtin_catppuccin_compact(),
+    ]);
+    presets
 }
 
 /// Scans an optional `<config-dir>/presets` directory on demand and merges valid `*.json` user
 /// presets with [`builtin_presets()`].
 ///
-/// - Missing `presets_dir` (or `None`) cleanly returns the 6 built-ins with zero diagnostics.
+/// - Missing `presets_dir` (or `None`) cleanly returns the 26 built-ins with zero diagnostics.
 /// - Non-`.json` files are ignored silently.
 /// - User presets whose `id` matches a built-in override that built-in slot in-place with
 ///   [`PresetSource::User`]; additional user presets are appended sorted deterministically by `id`.
@@ -779,6 +793,43 @@ fn builtin_high_contrast() -> Preset {
     }
 }
 
+fn builtin_powerline() -> Preset {
+    Preset {
+        id: "powerline".to_owned(),
+        name: "Powerline".to_owned(),
+        description:
+            "Single-line Powerline layout using universal Nerd Font icons and Powerline separators."
+                .to_owned(),
+        tags: vec![
+            "1-line".to_owned(),
+            "powerline".to_owned(),
+            "nerd-font".to_owned(),
+        ],
+        kind: ThemeKind::Layout,
+        source: PresetSource::BuiltIn,
+        lines: vec![LineConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                WidgetInstance::new(widget_ids::TOOL_CONFIRMATION)
+                    .with_hide_when(vec![HideCondition::DefaultValue]),
+                WidgetInstance::new(widget_ids::CWD),
+                WidgetInstance::new(widget_ids::GIT_STATUS)
+                    .with_hide_when(vec![HideCondition::NoVcs]),
+                WidgetInstance::new(widget_ids::FLEX_SPACER),
+                WidgetInstance::new(widget_ids::MODEL),
+                WidgetInstance::new(widget_ids::CONTEXT_BAR),
+                WidgetInstance::new(widget_ids::SESSION_CLOCK),
+            ],
+            extra: BTreeMap::new(),
+        }],
+        title: Some(TitleConfig::default()),
+        visual_globals: VisualGlobals {
+            default_separator: Some(" \u{e0b1} ".to_owned()),
+            ..VisualGlobals::default()
+        },
+    }
+}
+
 fn builtin_nerd_font() -> Preset {
     let mut git_widget = widget_with_options(widget_ids::GIT_STATUS, [("icon", json!("\u{e0a0}"))]);
     git_widget.hide_when = vec![HideCondition::NoVcs];
@@ -793,7 +844,7 @@ fn builtin_nerd_font() -> Preset {
         description: "Single-line layout enriched with Nerd Font glyphs and Powerline separators."
             .to_owned(),
         tags: vec!["1-line".to_owned(), "nerd-font".to_owned()],
-        kind: ThemeKind::Compound,
+        kind: ThemeKind::Layout,
         source: PresetSource::BuiltIn,
         lines: vec![LineConfig {
             widgets: vec![
@@ -814,6 +865,62 @@ fn builtin_nerd_font() -> Preset {
             ..VisualGlobals::default()
         },
     }
+}
+
+fn builtin_kanagawa_powerline() -> Preset {
+    let mut preset = builtin_powerline();
+    preset.id = "kanagawa-powerline".to_owned();
+    preset.name = "Kanagawa Powerline".to_owned();
+    preset.description =
+        "Single-line Powerline layout paired with the dark Kanagawa Wave palette.".to_owned();
+    preset.tags = vec![
+        "1-line".to_owned(),
+        "compound".to_owned(),
+        "dark".to_owned(),
+        "kanagawa".to_owned(),
+        "powerline".to_owned(),
+        "nerd-font".to_owned(),
+    ];
+    preset.kind = ThemeKind::Compound;
+    preset.visual_globals.palette = Some(palette_kanagawa_wave());
+    preset
+}
+
+fn builtin_tokyo_night_detailed() -> Preset {
+    let mut preset = builtin_detailed();
+    preset.id = "tokyo-night-detailed".to_owned();
+    preset.name = "Tokyo Night Detailed".to_owned();
+    preset.description =
+        "Two-line detailed layout paired with the dark Tokyo Night palette.".to_owned();
+    preset.tags = vec![
+        "2-line".to_owned(),
+        "compound".to_owned(),
+        "dark".to_owned(),
+        "tokyo-night".to_owned(),
+        "detailed".to_owned(),
+    ];
+    preset.kind = ThemeKind::Compound;
+    preset.visual_globals.palette = Some(palette_tokyo_night());
+    preset
+}
+
+fn builtin_catppuccin_compact() -> Preset {
+    let mut preset = builtin_compact();
+    preset.id = "catppuccin-compact".to_owned();
+    preset.name = "Catppuccin Compact".to_owned();
+    preset.description =
+        "Narrow-terminal compact layout paired with the dark Catppuccin Mocha palette.".to_owned();
+    preset.tags = vec![
+        "1-line".to_owned(),
+        "compound".to_owned(),
+        "dark".to_owned(),
+        "catppuccin".to_owned(),
+        "compact".to_owned(),
+        "narrow".to_owned(),
+    ];
+    preset.kind = ThemeKind::Compound;
+    preset.visual_globals.palette = Some(palette_catppuccin_mocha());
+    preset
 }
 
 #[cfg(test)]
@@ -837,25 +944,67 @@ mod tests {
         dir
     }
 
+    const EXPECTED_BUILTIN_IDS: [&str; 26] = [
+        "default",
+        "minimal",
+        "compact",
+        "detailed",
+        "powerline",
+        "nerd-font",
+        "kanagawa-wave",
+        "kanagawa-dragon",
+        "kanagawa-lotus",
+        "catppuccin-mocha",
+        "catppuccin-macchiato",
+        "catppuccin-latte",
+        "tokyo-night",
+        "tokyo-night-storm",
+        "gruvbox-dark",
+        "gruvbox-light",
+        "rose-pine",
+        "rose-pine-moon",
+        "nord",
+        "dracula",
+        "everforest-dark",
+        "one-dark",
+        "high-contrast",
+        "kanagawa-powerline",
+        "tokyo-night-detailed",
+        "catppuccin-compact",
+    ];
+
     #[test]
-    fn six_builtin_presets_are_valid_canonical_and_ordered() {
+    fn builtin_26_presets_are_valid_canonical_and_ordered() {
         let presets = builtin_presets();
+        assert_eq!(presets.len(), 26);
         let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec![
-                "default",
-                "minimal",
-                "compact",
-                "detailed",
-                "high-contrast",
-                "nerd-font",
-            ]
-        );
+        assert_eq!(ids, EXPECTED_BUILTIN_IDS);
 
         for preset in &presets {
             assert_eq!(preset.source, PresetSource::BuiltIn);
-            assert!(!preset.lines.is_empty());
+            if preset.kind == ThemeKind::Color {
+                assert!(
+                    preset.lines.is_empty(),
+                    "color preset '{}' must have empty lines",
+                    preset.id
+                );
+                assert!(
+                    preset.title.is_none(),
+                    "color preset '{}' must have no title",
+                    preset.id
+                );
+                assert!(
+                    preset.visual_globals.palette.is_some(),
+                    "color preset '{}' must carry a palette",
+                    preset.id
+                );
+            } else {
+                assert!(
+                    !preset.lines.is_empty(),
+                    "non-color preset '{}' must define lines",
+                    preset.id
+                );
+            }
             for widget in preset
                 .lines
                 .iter()
@@ -871,8 +1020,8 @@ mod tests {
             }
         }
 
-        // First five must remain ASCII-safe in separators and options.
-        for preset in &presets[..5] {
+        // First four layouts must remain ASCII-safe in separators and untagged with "nerd-font".
+        for preset in &presets[..4] {
             if let Some(sep) = &preset.visual_globals.default_separator {
                 assert!(sep.is_ascii(), "preset '{}' separator not ASCII", preset.id);
             }
@@ -888,25 +1037,84 @@ mod tests {
             VisualGlobals::from(&default_cfg.globals)
         );
 
-        // Detailed preset is 2-line; high-contrast avoids dim styling.
+        // Detailed preset is 2-line.
         assert_eq!(presets[3].lines.len(), 2);
-        assert!(presets[4].visual_globals.global_bold);
+
+        // Powerline layout uses \u{e0b1} separator with zero hardcoded options.icon.
+        let powerline = &presets[4];
+        assert_eq!(powerline.id, "powerline");
+        assert_eq!(powerline.kind, ThemeKind::Layout);
+        assert!(powerline.tags.iter().any(|t| t == "powerline"));
+        assert!(powerline.tags.iter().any(|t| t == "nerd-font"));
+        assert_eq!(
+            powerline.visual_globals.default_separator.as_deref(),
+            Some(" \u{e0b1} ")
+        );
         assert!(
-            presets[4]
+            powerline
+                .lines
+                .iter()
+                .flat_map(|l| l.widgets.iter())
+                .all(|w| !w.options.contains_key("icon"))
+        );
+
+        // Nerd-font layout preserves legacy ID, tag, separator, and explicit glyph options.
+        let nerd_font = &presets[5];
+        assert_eq!(nerd_font.id, "nerd-font");
+        assert_eq!(nerd_font.kind, ThemeKind::Layout);
+        assert!(nerd_font.tags.iter().any(|t| t == "nerd-font"));
+        assert_eq!(
+            nerd_font.visual_globals.default_separator.as_deref(),
+            Some(" \u{e0b1} ")
+        );
+        assert!(
+            nerd_font
+                .lines
+                .iter()
+                .flat_map(|l| l.widgets.iter())
+                .any(|w| w.options.contains_key("icon"))
+        );
+
+        // High-contrast compound avoids dim styling and stays ASCII-safe.
+        let high_contrast = &presets[22];
+        assert_eq!(high_contrast.id, "high-contrast");
+        assert_eq!(high_contrast.kind, ThemeKind::Compound);
+        assert!(high_contrast.visual_globals.global_bold);
+        assert!(!high_contrast.tags.iter().any(|t| t == "nerd-font"));
+        assert!(
+            high_contrast
                 .lines
                 .iter()
                 .flat_map(|l| l.widgets.iter())
                 .all(|w| w.dim != Some(true))
         );
 
-        // Nerd-font preset is explicitly tagged and carries Nerd Font glyphs.
-        assert!(presets[5].tags.iter().any(|t| t == "nerd-font"));
-        assert!(
-            presets[5]
-                .visual_globals
-                .default_separator
-                .as_deref()
-                .is_some_and(|sep| !sep.is_ascii())
+        // Curated Compound showcases stay aligned with their constituent layouts and palettes.
+        let kanagawa_pl = &presets[23];
+        assert_eq!(kanagawa_pl.id, "kanagawa-powerline");
+        assert_eq!(kanagawa_pl.kind, ThemeKind::Compound);
+        assert_eq!(kanagawa_pl.lines, powerline.lines);
+        assert_eq!(
+            kanagawa_pl.visual_globals.palette,
+            Some(palette_kanagawa_wave())
+        );
+
+        let tokyo_det = &presets[24];
+        assert_eq!(tokyo_det.id, "tokyo-night-detailed");
+        assert_eq!(tokyo_det.kind, ThemeKind::Compound);
+        assert_eq!(tokyo_det.lines, presets[3].lines);
+        assert_eq!(
+            tokyo_det.visual_globals.palette,
+            Some(palette_tokyo_night())
+        );
+
+        let cat_compact = &presets[25];
+        assert_eq!(cat_compact.id, "catppuccin-compact");
+        assert_eq!(cat_compact.kind, ThemeKind::Compound);
+        assert_eq!(cat_compact.lines, presets[2].lines);
+        assert_eq!(
+            cat_compact.visual_globals.palette,
+            Some(palette_catppuccin_mocha())
         );
     }
 
@@ -914,7 +1122,7 @@ mod tests {
     fn list_presets_handles_missing_dir_overrides_non_json_and_malformed_files() {
         let missing = std::env::temp_dir().join("agy_statusline_nonexistent_presets_dir_xyz");
         let missing_catalog = list_presets(Some(&missing));
-        assert_eq!(missing_catalog.presets.len(), 6);
+        assert_eq!(missing_catalog.presets.len(), 26);
         assert!(missing_catalog.diagnostics.is_empty());
 
         let dir = make_temp_dir("catalog");
@@ -935,8 +1143,19 @@ mod tests {
             r#"{
                 "id": "minimal",
                 "name": "User Minimal",
+                "kind": "layout",
                 "lines": [{ "widgets": [{ "type": "cwd" }] }]
             }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("kanagawa-wave.json"),
+            r##"{
+                "id": "kanagawa-wave",
+                "name": "User Kanagawa Wave",
+                "kind": "color",
+                "palette": { "fg": "#ffffff", "bg": "#000000" }
+            }"##,
         )
         .unwrap();
 
@@ -945,18 +1164,9 @@ mod tests {
         assert_eq!(catalog.diagnostics[0].path, dir.join("broken.json"));
 
         let ids: Vec<&str> = catalog.presets.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec![
-                "default",
-                "minimal",
-                "compact",
-                "detailed",
-                "high-contrast",
-                "nerd-font",
-                "my-theme",
-            ]
-        );
+        let mut expected_ids = EXPECTED_BUILTIN_IDS.to_vec();
+        expected_ids.push("my-theme");
+        assert_eq!(ids, expected_ids);
 
         assert_eq!(
             catalog.get("minimal").unwrap().source,
@@ -965,6 +1175,17 @@ mod tests {
             }
         );
         assert_eq!(catalog.get("minimal").unwrap().name, "User Minimal");
+        assert_eq!(
+            catalog.get("kanagawa-wave").unwrap().source,
+            PresetSource::User {
+                path: dir.join("kanagawa-wave.json")
+            }
+        );
+        assert_eq!(
+            catalog.get("kanagawa-wave").unwrap().name,
+            "User Kanagawa Wave"
+        );
+        assert_eq!(catalog.get("kanagawa-wave").unwrap().kind, ThemeKind::Color);
         assert_eq!(
             catalog.get("my-theme").unwrap().source,
             PresetSource::User {
@@ -1095,10 +1316,119 @@ mod tests {
 
         assert_eq!(
             layout_ids,
-            vec!["default", "minimal", "compact", "detailed"]
+            vec![
+                "default",
+                "minimal",
+                "compact",
+                "detailed",
+                "powerline",
+                "nerd-font",
+            ]
         );
-        assert_eq!(compound_ids, vec!["high-contrast", "nerd-font"]);
-        assert!(color_ids.is_empty());
+        assert_eq!(color_ids, &EXPECTED_BUILTIN_IDS[6..22]);
+        assert_eq!(
+            compound_ids,
+            vec![
+                "high-contrast",
+                "kanagawa-powerline",
+                "tokyo-night-detailed",
+                "catppuccin-compact",
+            ]
+        );
+    }
+
+    #[test]
+    fn orthogonal_powerline_nerd_font_and_compound_showcases_apply_cleanly() {
+        let catalog = list_presets(None);
+        let kanagawa = catalog.get("kanagawa-wave").unwrap();
+        let powerline = catalog.get("powerline").unwrap();
+        let nerd_font = catalog.get("nerd-font").unwrap();
+
+        let mut base = Config::default();
+        base.globals.use_theme_bg = true;
+        base.globals.nerd_font = NerdFontMode::On;
+        base.globals.color_level = ColorLevel::Truecolor;
+        base.globals.number_format = NumberFormatConfig {
+            mode: NumberFormatMode::Precise,
+            decimals: Some(2),
+        };
+        base.extra
+            .insert("_local".to_owned(), json!({ "keep": true }));
+
+        let after_color = apply_preset(&base, kanagawa, PresetApplyOptions::default());
+        assert_eq!(
+            after_color.config.globals.palette,
+            Some(palette_kanagawa_wave())
+        );
+
+        let after_powerline = apply_preset(
+            &after_color.config,
+            powerline,
+            PresetApplyOptions::default(),
+        );
+        assert_eq!(after_powerline.config.lines, powerline.lines);
+        assert_eq!(
+            after_powerline.config.globals.default_separator.as_deref(),
+            Some(" \u{e0b1} ")
+        );
+        assert_eq!(
+            after_powerline.config.globals.palette,
+            Some(palette_kanagawa_wave())
+        );
+        assert!(
+            after_powerline
+                .config
+                .lines
+                .iter()
+                .flat_map(|l| l.widgets.iter())
+                .all(|w| !w.options.contains_key("icon"))
+        );
+
+        let after_nerd_font = apply_preset(
+            &after_color.config,
+            nerd_font,
+            PresetApplyOptions::default(),
+        );
+        assert_eq!(after_nerd_font.config.lines, nerd_font.lines);
+        assert_eq!(
+            after_nerd_font.config.globals.palette,
+            Some(palette_kanagawa_wave())
+        );
+        assert!(
+            after_nerd_font
+                .config
+                .lines
+                .iter()
+                .flat_map(|l| l.widgets.iter())
+                .any(|w| w.options.contains_key("icon"))
+        );
+
+        for (compound_id, expected_palette) in [
+            ("kanagawa-powerline", palette_kanagawa_wave()),
+            ("tokyo-night-detailed", palette_tokyo_night()),
+            ("catppuccin-compact", palette_catppuccin_mocha()),
+        ] {
+            let compound = catalog.get(compound_id).unwrap();
+            let applied = apply_preset(&base, compound, PresetApplyOptions::default());
+            assert_eq!(applied.config.lines, compound.lines);
+            assert_eq!(
+                applied.config.globals.default_separator,
+                compound.visual_globals.default_separator
+            );
+            assert_eq!(
+                applied.config.globals.default_padding,
+                compound.visual_globals.default_padding
+            );
+            assert_eq!(applied.config.globals.palette, Some(expected_palette));
+            assert!(applied.config.globals.use_theme_bg);
+            assert_eq!(applied.config.globals.nerd_font, NerdFontMode::On);
+            assert_eq!(applied.config.globals.color_level, ColorLevel::Truecolor);
+            assert_eq!(
+                applied.config.globals.number_format,
+                base.globals.number_format
+            );
+            assert_eq!(applied.config.extra, base.extra);
+        }
     }
 
     #[test]
@@ -1335,7 +1665,8 @@ mod tests {
             .into_iter()
             .map(|p| p.id.as_str())
             .collect();
-        assert_eq!(color_ids, vec!["color-nested", "color-top"]);
+        assert_eq!(color_ids.len(), 18);
+        assert_eq!(&color_ids[16..], ["color-nested", "color-top"]);
 
         let _ = fs::remove_dir_all(&dir);
     }
