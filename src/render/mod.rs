@@ -2,6 +2,7 @@
 
 pub mod color;
 pub mod layout;
+pub mod nerd_font;
 pub mod pipeline;
 pub mod style;
 pub mod title;
@@ -19,6 +20,10 @@ pub use color::{
     write_osc8_open, write_sgr_open,
 };
 pub use layout::{render_status_line, render_status_line_with_hooks};
+pub use nerd_font::{
+    NERD_FONT_ENV_KEY, default_os_font_dirs, detect_nerd_font_cached, detect_nerd_font_in_dirs,
+    is_nerd_font_filename, parse_nerd_font_env,
+};
 pub use pipeline::{
     NoopPostProcessor, RenderOptions, RenderPostProcessor, RenderedLine, RenderedStatusLine,
     ResolvedSeparator, SeparatorRenderer, SeparatorSlotContext, StandardSeparatorRenderer,

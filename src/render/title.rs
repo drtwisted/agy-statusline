@@ -95,6 +95,7 @@ pub fn render_title(
         let eval = RenderEvalOptions {
             merge_target_hidden: prev_hidden,
             home_dir: options.home_dir.clone(),
+            nerd_font: false,
         };
         let output = registry.render_widget(ctx, instance, &config.globals, eval);
 

@@ -120,6 +120,7 @@ pub fn render_title_bar(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
         let eval = crate::widgets::RenderEvalOptions {
             merge_target_hidden: prev_hidden,
             home_dir: app.render_options.home_dir.clone(),
+            nerd_font: false,
         };
         let out = app
             .registry

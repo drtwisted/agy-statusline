@@ -225,11 +225,13 @@ fn evaluate_line_widgets<'a>(
 ) -> Vec<EvaluatedToken<'a>> {
     let mut tokens = Vec::with_capacity(widgets.len());
     let mut prev_hidden = false;
+    let nerd_font = options.resolve_nerd_font(&config.globals);
 
     for (widget_index, instance) in widgets.iter().enumerate() {
         let eval = RenderEvalOptions {
             merge_target_hidden: prev_hidden,
             home_dir: options.home_dir.clone(),
+            nerd_font,
         };
         let category = registry
             .get(&instance.widget_type)

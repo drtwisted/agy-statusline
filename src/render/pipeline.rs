@@ -1,8 +1,9 @@
 //! Structured render IR, injectable options, and minimal v2 extension seams.
 
-use crate::config::{ColorLevel, ColorSpec, Config, GlobalConfig, WidgetInstance};
+use crate::config::{ColorLevel, ColorSpec, Config, GlobalConfig, NerdFontMode, WidgetInstance};
 use crate::ingest::RenderContext;
 use crate::render::color::{ColorEnv, ResolvedColorLevel, format_styled_text, resolve_color_level};
+use crate::render::nerd_font::detect_nerd_font_cached;
 use crate::render::style::{
     InheritedColors, ResolvedStyle, resolve_separator_style, resolve_span_style,
 };
@@ -26,11 +27,17 @@ pub struct RenderOptions {
     pub home_dir: Option<String>,
     /// Optional `COLUMNS` environment value used as lowest-precedence bounded width fallback.
     pub columns_env: Option<String>,
+    /// Explicit override forcing Nerd Font default widget icons on (`Some(true)`) or off
+    /// (`Some(false)`), superseding `globals.nerd_font`.
+    pub nerd_font_override: Option<bool>,
+    /// Host OS Nerd Font detection result used when `globals.nerd_font == NerdFontMode::Auto`.
+    /// `None` in [`RenderOptions::default()`] (resolving `Auto` to `false` deterministically).
+    pub nerd_font_detected: Option<bool>,
 }
 
 impl RenderOptions {
-    /// Snapshots `NO_COLOR`, `COLORTERM`, `TERM`, `COLUMNS`, and `HOME`/`USERPROFILE` from the
-    /// current process environment.
+    /// Snapshots `NO_COLOR`, `COLORTERM`, `TERM`, `COLUMNS`, `HOME`/`USERPROFILE`, and cached host
+    /// Nerd Font availability from the current process environment.
     #[must_use]
     pub fn from_env() -> Self {
         let home_dir = read_non_empty_env("HOME").or_else(|| read_non_empty_env("USERPROFILE"));
@@ -40,6 +47,8 @@ impl RenderOptions {
             color_env: Some(ColorEnv::from_env()),
             home_dir,
             columns_env: std::env::var("COLUMNS").ok(),
+            nerd_font_override: None,
+            nerd_font_detected: Some(detect_nerd_font_cached()),
         }
     }
 
@@ -78,6 +87,20 @@ impl RenderOptions {
         self
     }
 
+    /// Sets an explicit Nerd Font override, superseding `globals.nerd_font`.
+    #[must_use]
+    pub const fn with_nerd_font(mut self, enabled: bool) -> Self {
+        self.nerd_font_override = Some(enabled);
+        self
+    }
+
+    /// Injects the host Nerd Font detection result used by [`NerdFontMode::Auto`].
+    #[must_use]
+    pub const fn with_nerd_font_detected(mut self, detected: bool) -> Self {
+        self.nerd_font_detected = Some(detected);
+        self
+    }
+
     /// Resolves effective terminal width in precedence order:
     /// `terminal_width_override` -> `ctx.payload.terminal_width` -> positive `columns_env` -> `None`.
     #[must_use]
@@ -95,6 +118,25 @@ impl RenderOptions {
         match self.color_env.as_ref() {
             Some(env) => resolve_color_level(requested, env),
             None => resolve_color_level(requested, &ColorEnv::default()),
+        }
+    }
+
+    /// Resolves whether default Nerd Font widget icons should be emitted for `globals`.
+    ///
+    /// Precedence: `nerd_font_override` -> `globals.nerd_font` (`On => true`, `Off => false`,
+    /// `Auto => nerd_font_detected.unwrap_or(false)`).
+    #[must_use]
+    pub const fn resolve_nerd_font(&self, globals: &GlobalConfig) -> bool {
+        if let Some(override_val) = self.nerd_font_override {
+            return override_val;
+        }
+        match globals.nerd_font {
+            NerdFontMode::On => true,
+            NerdFontMode::Off => false,
+            NerdFontMode::Auto => match self.nerd_font_detected {
+                Some(detected) => detected,
+                None => false,
+            },
         }
     }
 }
@@ -478,12 +520,15 @@ mod tests {
         assert_eq!(opts.color_env, None);
         assert_eq!(opts.home_dir, None);
         assert_eq!(opts.columns_env, None);
+        assert_eq!(opts.nerd_font_override, None);
+        assert_eq!(opts.nerd_font_detected, None);
 
         let globals = GlobalConfig::default();
         assert_eq!(
             opts.resolve_color_level(&globals),
             ResolvedColorLevel::Basic16
         );
+        assert!(!opts.resolve_nerd_font(&globals));
 
         let mut ctx = RenderContext::new(
             StdinPayload::default(),
@@ -521,6 +566,44 @@ mod tests {
             truecolor_opts.resolve_color_level(&globals),
             ResolvedColorLevel::Ansi256
         );
+    }
+
+    #[test]
+    fn render_options_resolve_nerd_font_precedence() {
+        let auto_cfg = GlobalConfig {
+            nerd_font: NerdFontMode::Auto,
+            ..GlobalConfig::default()
+        };
+        let on_cfg = GlobalConfig {
+            nerd_font: NerdFontMode::On,
+            ..GlobalConfig::default()
+        };
+        let off_cfg = GlobalConfig {
+            nerd_font: NerdFontMode::Off,
+            ..GlobalConfig::default()
+        };
+
+        let pure = RenderOptions::default();
+        assert!(!pure.resolve_nerd_font(&auto_cfg));
+        assert!(pure.resolve_nerd_font(&on_cfg));
+        assert!(!pure.resolve_nerd_font(&off_cfg));
+
+        let detected = RenderOptions::default().with_nerd_font_detected(true);
+        assert!(detected.resolve_nerd_font(&auto_cfg));
+        assert!(detected.resolve_nerd_font(&on_cfg));
+        assert!(!detected.resolve_nerd_font(&off_cfg));
+
+        let force_off = detected.clone().with_nerd_font(false);
+        assert!(!force_off.resolve_nerd_font(&auto_cfg));
+        assert!(!force_off.resolve_nerd_font(&on_cfg));
+        assert!(!force_off.resolve_nerd_font(&off_cfg));
+
+        let force_on = RenderOptions::default()
+            .with_nerd_font_detected(false)
+            .with_nerd_font(true);
+        assert!(force_on.resolve_nerd_font(&auto_cfg));
+        assert!(force_on.resolve_nerd_font(&on_cfg));
+        assert!(force_on.resolve_nerd_font(&off_cfg));
     }
 
     #[test]

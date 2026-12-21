@@ -28,7 +28,9 @@ use crate::config::{
 };
 use crate::host::{CommandEnv, HostPathError, resolve_host_settings_path_with_env};
 use crate::ingest::resolve_cache_dir_with_env;
-use crate::render::{ColorEnv, RenderOptions};
+use crate::render::{
+    ColorEnv, NERD_FONT_ENV_KEY, RenderOptions, detect_nerd_font_cached, parse_nerd_font_env,
+};
 
 use self::doctor::DoctorArgs;
 use self::host_cmd::{InstallArgs, UninstallArgs};
@@ -36,9 +38,10 @@ use self::piped::{DEFAULT_PIPED_DEADLINE, PipedMode, run_piped_borrowed, run_pip
 use self::preview::PreviewArgs;
 use self::transfer_cmd::{ExportArgs, ImportArgs};
 
-const PROCESS_ENV_KEYS: [&str; 15] = [
+const PROCESS_ENV_KEYS: [&str; 16] = [
     "AGY_STATUSLINE_CONFIG",
     "AGY_SETTINGS_PATH",
+    "AGY_STATUSLINE_NERD_FONT",
     "XDG_CONFIG_HOME",
     "HOME",
     "APPDATA",
@@ -313,6 +316,8 @@ pub struct CliEnv {
     pub now_epoch_ms: Option<u64>,
     /// Optional path to the current `agy-statusline` executable.
     pub current_exe: Option<PathBuf>,
+    /// Optional cached Nerd Font detection snapshot (`None` in `Default`, `Some(...)` in `from_process`).
+    pub nerd_font_detected: Option<bool>,
 }
 
 impl Default for CliEnv {
@@ -326,6 +331,7 @@ impl Default for CliEnv {
             cache_dir_override: None,
             now_epoch_ms: None,
             current_exe: None,
+            nerd_font_detected: None,
         }
     }
 }
@@ -351,6 +357,7 @@ impl CliEnv {
             cache_dir_override: None,
             now_epoch_ms: None,
             current_exe: std::env::current_exe().ok(),
+            nerd_font_detected: Some(detect_nerd_font_cached()),
         }
     }
 
@@ -394,6 +401,13 @@ impl CliEnv {
     #[must_use]
     pub fn with_current_exe(mut self, exe: impl Into<PathBuf>) -> Self {
         self.current_exe = Some(exe.into());
+        self
+    }
+
+    /// Sets the cached host Nerd Font detection state for [`NerdFontMode::Auto`].
+    #[must_use]
+    pub const fn with_nerd_font_detected(mut self, detected: bool) -> Self {
+        self.nerd_font_detected = Some(detected);
         self
     }
 
@@ -475,6 +489,10 @@ impl CliEnv {
         let home_dir = self
             .non_blank_env_string("HOME")
             .or_else(|| self.non_blank_env_string("USERPROFILE"));
+        let env_override = self
+            .get_env_string(NERD_FONT_ENV_KEY)
+            .as_deref()
+            .and_then(parse_nerd_font_env);
 
         RenderOptions {
             terminal_width_override: None,
@@ -486,6 +504,8 @@ impl CliEnv {
             }),
             home_dir,
             columns_env: self.get_env_string("COLUMNS"),
+            nerd_font_override: None,
+            nerd_font_detected: env_override.or(self.nerd_font_detected),
         }
     }
 }
@@ -1385,5 +1405,32 @@ mod tests {
             Some(PathBuf::from("/opt/bin/agy-statusline"))
         );
         assert_eq!(cmd_env.is_windows, env.is_windows);
+    }
+
+    #[test]
+    fn cli_env_to_render_options_resolves_nerd_font_env_and_detection_precedence() {
+        let base = CliEnv::default();
+        assert_eq!(base.nerd_font_detected, None);
+        assert_eq!(base.to_render_options().nerd_font_detected, None);
+
+        let detected = CliEnv::default().with_nerd_font_detected(true);
+        assert_eq!(detected.to_render_options().nerd_font_detected, Some(true));
+
+        let env_false = detected.clone().with_var(NERD_FONT_ENV_KEY, "off");
+        assert_eq!(
+            env_false.to_render_options().nerd_font_detected,
+            Some(false)
+        );
+
+        let env_invalid = detected.with_var(NERD_FONT_ENV_KEY, "bogus");
+        assert_eq!(
+            env_invalid.to_render_options().nerd_font_detected,
+            Some(true)
+        );
+
+        let env_true = CliEnv::default()
+            .with_nerd_font_detected(false)
+            .with_var(NERD_FONT_ENV_KEY, "1");
+        assert_eq!(env_true.to_render_options().nerd_font_detected, Some(true));
     }
 }
