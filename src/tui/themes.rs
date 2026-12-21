@@ -1,4 +1,5 @@
-//! `[Themes]` tab (`F4`) powered by `PresetCatalog` with non-destructive live preview.
+//! `[Themes]` tab (`F4`) powered by `PresetCatalog` with kind filters, 5-dot swatches, live
+//! `Theme BG` toggle, and non-destructive live preview.
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
@@ -8,10 +9,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::config::{
-    LOCAL_METADATA_KEY, Preset, PresetApplyResult, PresetSource, apply_preset, list_presets,
+    ColorSpec, LOCAL_METADATA_KEY, Preset, PresetApplyResult, PresetNotice, PresetSource,
+    ThemeKind, ThemePalette, apply_preset, list_presets, widget_ids,
 };
-use crate::tui::app::{ThemeApplyMode, WorkbenchApp};
+use crate::render::ResolvedColorLevel;
+use crate::tui::app::{ThemeApplyMode, ThemeFilterKind, WorkbenchApp};
+use crate::tui::icons::TuiIcons;
 use crate::tui::interaction::rect_contains;
+use crate::tui::render_bridge::color_spec_to_ratatui;
 
 /// Applies `preset` onto `current` using `mode` while preserving `_local` metadata.
 #[must_use]
@@ -21,6 +26,11 @@ pub fn apply_preset_preserving_local(
     mode: ThemeApplyMode,
 ) -> PresetApplyResult {
     let mut result = apply_preset(current, preset, mode.to_options());
+    if preset.kind == ThemeKind::Color {
+        result
+            .notices
+            .retain(|n| !matches!(n, PresetNotice::TitlePreserved { .. }));
+    }
     if let Some(local) = current.extra.get(LOCAL_METADATA_KEY) {
         result
             .config
@@ -30,16 +40,46 @@ pub fn apply_preset_preserving_local(
     result
 }
 
-/// Reloads the preset catalog from `app.presets_dir` and clamps selection.
-pub fn reload_themes_catalog(app: &mut WorkbenchApp) {
-    app.themes.catalog = list_presets(app.presets_dir.as_deref());
-    let len = app.themes.catalog.presets.len();
-    if len == 0 {
+/// Returns canonical `app.themes.catalog.presets` indices matching `app.themes.filter_kind`.
+#[must_use]
+pub fn filtered_preset_indices(app: &WorkbenchApp) -> Vec<usize> {
+    app.themes
+        .catalog
+        .presets
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, preset)| app.themes.filter_kind.matches(preset.kind).then_some(idx))
+        .collect()
+}
+
+fn count_for_filter(app: &WorkbenchApp, filter: ThemeFilterKind) -> usize {
+    app.themes
+        .catalog
+        .presets
+        .iter()
+        .filter(|preset| filter.matches(preset.kind))
+        .count()
+}
+
+fn ensure_filtered_selection(app: &mut WorkbenchApp) {
+    let filtered = filtered_preset_indices(app);
+    if filtered.is_empty() {
         app.themes.selected_preset = 0;
         app.themes.scroll_offset = 0;
+        return;
+    }
+    if !filtered.contains(&app.themes.selected_preset) {
+        app.themes.selected_preset = filtered[0];
+    }
+    ensure_theme_visible(app);
+}
+
+/// Reloads the preset catalog from `app.presets_dir` and clamps selection within the active filter.
+pub fn reload_themes_catalog(app: &mut WorkbenchApp) {
+    app.themes.catalog = list_presets(app.presets_dir.as_deref());
+    ensure_filtered_selection(app);
+    if filtered_preset_indices(app).is_empty() {
         app.themes.staged_preview = None;
-    } else if app.themes.selected_preset >= len {
-        app.themes.selected_preset = len - 1;
     }
 }
 
@@ -49,8 +89,51 @@ pub fn stage_theme_preview(app: &mut WorkbenchApp, preset_idx: usize) {
         app.themes.staged_preview = None;
         return;
     };
-    let result = apply_preset_preserving_local(&app.config, &preset, app.themes.apply_mode);
+    let mut result = apply_preset_preserving_local(&app.config, &preset, app.themes.apply_mode);
+    result.config.globals.use_theme_bg = app.config.globals.use_theme_bg;
     app.themes.staged_preview = Some((preset.name, result.config));
+}
+
+/// Sets `app.themes.filter_kind`, clamps selection to matching presets, and refreshes preview.
+pub fn set_theme_filter(app: &mut WorkbenchApp, filter: ThemeFilterKind) {
+    app.themes.filter_kind = filter;
+    app.themes.hovered_preset = None;
+    ensure_filtered_selection(app);
+    if filtered_preset_indices(app).is_empty() {
+        app.themes.staged_preview = None;
+    } else {
+        stage_theme_preview(app, app.themes.selected_preset);
+    }
+}
+
+/// Cycles `app.themes.filter_kind` forward (`delta >= 0`) or backward (`delta < 0`).
+pub fn cycle_theme_filter(app: &mut WorkbenchApp, delta: isize) {
+    let next = if delta < 0 {
+        app.themes.filter_kind.prev()
+    } else {
+        app.themes.filter_kind.next()
+    };
+    set_theme_filter(app, next);
+}
+
+/// Toggles `app.config.globals.use_theme_bg` via undoable `mutate_config` and refreshes any
+/// active staged theme preview immediately.
+pub fn toggle_theme_bg(app: &mut WorkbenchApp) -> bool {
+    let changed = app.mutate_config(|cfg| {
+        cfg.globals.use_theme_bg = !cfg.globals.use_theme_bg;
+    });
+    if changed {
+        let mode_label = if app.config.globals.use_theme_bg {
+            "Solid"
+        } else {
+            "Transparent"
+        };
+        app.status_message = Some(format!("Theme BG: {mode_label} (undoable with Ctrl+Z)"));
+        if app.themes.staged_preview.is_some() {
+            stage_theme_preview(app, app.themes.selected_preset);
+        }
+    }
+    changed
 }
 
 /// Commits the highlighted preset onto `app.config` via undoable `mutate_config`, clears the
@@ -96,37 +179,48 @@ pub fn revert_theme_preview(app: &mut WorkbenchApp) {
     app.status_message = Some("Reverted staged theme preview.".to_owned());
 }
 
-/// Moves the highlighted preset selection by `delta` and stages its live preview.
+/// Moves the highlighted preset selection by `delta` within the filtered list and stages preview.
 pub fn move_theme_selection(app: &mut WorkbenchApp, delta: isize) {
-    let len = app.themes.catalog.presets.len();
-    if len == 0 {
+    let filtered = filtered_preset_indices(app);
+    if filtered.is_empty() {
         app.themes.selected_preset = 0;
         app.themes.scroll_offset = 0;
         app.themes.staged_preview = None;
         return;
     }
-    let cur = app.themes.selected_preset.min(len - 1);
-    let next = if delta >= 0 {
-        cur.saturating_add(delta.unsigned_abs()).min(len - 1)
+    let cur_pos = filtered
+        .iter()
+        .position(|&idx| idx == app.themes.selected_preset)
+        .unwrap_or(0);
+    let next_pos = if delta >= 0 {
+        cur_pos
+            .saturating_add(delta.unsigned_abs())
+            .min(filtered.len() - 1)
     } else {
-        cur.saturating_sub(delta.unsigned_abs())
+        cur_pos.saturating_sub(delta.unsigned_abs())
     };
+    let next = filtered[next_pos];
     app.themes.selected_preset = next;
     ensure_theme_visible(app);
     stage_theme_preview(app, next);
 }
 
 fn ensure_theme_visible(app: &mut WorkbenchApp) {
-    let total = app.themes.catalog.presets.len();
+    let filtered = filtered_preset_indices(app);
+    let total = filtered.len();
     let vis = app.themes.last_visible_rows.max(1);
     if total == 0 {
         app.themes.scroll_offset = 0;
         return;
     }
-    if app.themes.selected_preset < app.themes.scroll_offset {
-        app.themes.scroll_offset = app.themes.selected_preset;
-    } else if app.themes.selected_preset >= app.themes.scroll_offset + vis {
-        app.themes.scroll_offset = app.themes.selected_preset + 1 - vis;
+    let pos = filtered
+        .iter()
+        .position(|&idx| idx == app.themes.selected_preset)
+        .unwrap_or(0);
+    if pos < app.themes.scroll_offset {
+        app.themes.scroll_offset = pos;
+    } else if pos >= app.themes.scroll_offset + vis {
+        app.themes.scroll_offset = pos + 1 - vis;
     }
     let max_scroll = total.saturating_sub(vis);
     if app.themes.scroll_offset > max_scroll {
@@ -150,18 +244,26 @@ pub fn handle_themes_key(app: &mut WorkbenchApp, code: KeyCode) {
         KeyCode::Up | KeyCode::Char('k') => move_theme_selection(app, -1),
         KeyCode::Down | KeyCode::Char('j') => move_theme_selection(app, 1),
         KeyCode::Home | KeyCode::Char('g') => {
-            app.themes.selected_preset = 0;
-            app.themes.scroll_offset = 0;
-            stage_theme_preview(app, 0);
+            if let Some(&first) = filtered_preset_indices(app).first() {
+                app.themes.selected_preset = first;
+                app.themes.scroll_offset = 0;
+                stage_theme_preview(app, first);
+            }
         }
         KeyCode::End | KeyCode::Char('G') => {
-            let last = app.themes.catalog.presets.len().saturating_sub(1);
-            app.themes.selected_preset = last;
-            ensure_theme_visible(app);
-            stage_theme_preview(app, last);
+            if let Some(&last) = filtered_preset_indices(app).last() {
+                app.themes.selected_preset = last;
+                ensure_theme_visible(app);
+                stage_theme_preview(app, last);
+            }
         }
         KeyCode::Left | KeyCode::Char('h') => cycle_theme_apply_mode(app, -1),
         KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('s') => cycle_theme_apply_mode(app, 1),
+        KeyCode::Char('f') => cycle_theme_filter(app, 1),
+        KeyCode::Char('F') => cycle_theme_filter(app, -1),
+        KeyCode::Char('b') => {
+            toggle_theme_bg(app);
+        }
         KeyCode::Enter | KeyCode::Char('a') => {
             apply_selected_theme(app);
         }
@@ -197,6 +299,12 @@ pub fn handle_themes_hover(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
 
 /// Handles left mouse clicks inside the `[Themes]` main pane.
 pub fn handle_themes_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
+    for &(filter, rect) in &app.themes.filter_rects {
+        if rect_contains(rect, col, row) {
+            set_theme_filter(app, filter);
+            return true;
+        }
+    }
     for &(mode, rect) in &app.themes.scope_rects {
         if rect_contains(rect, col, row) {
             app.themes.apply_mode = mode;
@@ -217,6 +325,10 @@ pub fn handle_themes_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
         stage_theme_preview(app, app.themes.selected_preset);
         return true;
     }
+    if rect_contains(app.themes.bg_toggle_rect, col, row) {
+        toggle_theme_bg(app);
+        return true;
+    }
     if let Some((idx, _)) = app
         .themes
         .preset_rects
@@ -233,36 +345,58 @@ pub fn handle_themes_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
 
 /// Renders the `[Themes]` preset browser inside `[2] Main Pane`.
 pub fn render_themes_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect) {
+    app.themes.filter_rects.clear();
     app.themes.preset_rects.clear();
     app.themes.scope_rects.clear();
     app.themes.apply_button_rect = Rect::default();
     app.themes.revert_button_rect = Rect::default();
     app.themes.reload_button_rect = Rect::default();
+    app.themes.bg_toggle_rect = Rect::default();
 
-    if area.width < 8 || area.height < 3 {
+    if area.width < 8 || area.height < 1 {
         return;
     }
 
-    // Row 0: Scope selector
-    let scope_row = Rect {
+    // Row 0: Kind filter tabs
+    let filter_row = Rect {
         x: area.x,
         y: area.y,
         width: area.width,
         height: 1,
     };
-    render_scope_row(frame, app, scope_row);
+    render_filter_row(frame, app, filter_row);
 
-    // Row 1: Action buttons
-    let action_row = Rect {
+    if area.height < 2 {
+        return;
+    }
+
+    // Row 1: Scope selector
+    let scope_row = Rect {
         x: area.x,
         y: area.y.saturating_add(1),
         width: area.width,
         height: 1,
     };
+    render_scope_row(frame, app, scope_row);
+
+    if area.height < 3 {
+        return;
+    }
+
+    // Row 2: Action buttons + live Theme BG toggle pill
+    let action_row = Rect {
+        x: area.x,
+        y: area.y.saturating_add(2),
+        width: area.width,
+        height: 1,
+    };
     render_action_row(frame, app, action_row);
 
-    let mut next_y = area.y.saturating_add(2);
-    let mut remaining_h = area.height.saturating_sub(2);
+    let mut next_y = area.y.saturating_add(3);
+    let mut remaining_h = area.height.saturating_sub(3);
+    if remaining_h == 0 {
+        return;
+    }
 
     // Optional PresetDiagnostic warning strip (when user presets contain malformed JSON).
     let icons = app.icons();
@@ -306,68 +440,58 @@ pub fn render_themes_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: R
     app.themes.last_visible_rows = list_h;
     ensure_theme_visible(app);
 
-    let presets = &app.themes.catalog.presets;
-    let start = app.themes.scroll_offset;
-    let end = (start + list_h).min(presets.len());
+    let filtered = filtered_preset_indices(app);
+    let color_level = app.resolved_color_level();
+    let use_theme_bg = app.effective_preview_config().globals.use_theme_bg;
 
-    for (offset, idx) in (start..end).enumerate() {
-        let row_y = next_y.saturating_add(u16::try_from(offset).unwrap_or(0));
-        let row_rect = Rect {
-            x: area.x,
-            y: row_y,
-            width: area.width,
-            height: 1,
-        };
-        app.themes.preset_rects.push((idx, row_rect));
-
-        let preset = &presets[idx];
-        let selected = idx == app.themes.selected_preset;
-        let hovered = app.themes.hovered_preset == Some(idx);
-        let source_tag = match preset.source {
-            PresetSource::BuiltIn => "Built-in",
-            PresetSource::User { .. } => "User",
-        };
-        let prefix = icons.row_prefix(selected);
-        let tags = if preset.tags.is_empty() {
-            String::new()
-        } else {
-            format!(" [{}]", preset.tags.join(", "))
-        };
-        let line = Line::from(vec![
-            Span::styled(
-                prefix.to_owned(),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("[{source_tag}] "),
-                Style::default().fg(match preset.source {
-                    PresetSource::BuiltIn => Color::DarkGray,
-                    PresetSource::User { .. } => Color::Yellow,
-                }),
-            ),
-            Span::styled(
-                preset.name.clone(),
-                Style::default().fg(Color::White).add_modifier(if selected {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-            ),
-            Span::styled(
-                format!(" ({}){tags}", preset.id),
+    if filtered.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "No presets match the active kind filter.",
                 Style::default().fg(Color::Gray),
-            ),
-        ]);
-        let style = if selected {
-            Style::default().bg(Color::DarkGray)
-        } else if hovered {
-            Style::default().bg(Color::Black)
-        } else {
-            Style::default()
-        };
-        frame.render_widget(Paragraph::new(line).style(style), row_rect);
+            )),
+            Rect {
+                x: area.x,
+                y: next_y,
+                width: area.width,
+                height: 1,
+            },
+        );
+    } else {
+        let presets = &app.themes.catalog.presets;
+        let start = app.themes.scroll_offset;
+        let end = (start + list_h).min(filtered.len());
+
+        for (offset, &idx) in filtered[start..end].iter().enumerate() {
+            let row_y = next_y.saturating_add(u16::try_from(offset).unwrap_or(0));
+            let row_rect = Rect {
+                x: area.x,
+                y: row_y,
+                width: area.width,
+                height: 1,
+            };
+            app.themes.preset_rects.push((idx, row_rect));
+
+            let preset = &presets[idx];
+            let selected = idx == app.themes.selected_preset;
+            let hovered = app.themes.hovered_preset == Some(idx);
+            let line = format_preset_row(
+                preset,
+                selected,
+                icons,
+                color_level,
+                use_theme_bg,
+                area.width,
+            );
+            let style = if selected {
+                Style::default().bg(Color::DarkGray)
+            } else if hovered {
+                Style::default().bg(Color::Black)
+            } else {
+                Style::default()
+            };
+            frame.render_widget(Paragraph::new(line).style(style), row_rect);
+        }
     }
 
     if reserve_info > 0 {
@@ -380,7 +504,7 @@ pub fn render_themes_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: R
         };
         let info_text = if let Some(ref notice) = app.themes.last_notice {
             format!("Notice: {notice}")
-        } else if let Some(preset) = presets.get(app.themes.selected_preset) {
+        } else if let Some(preset) = app.themes.catalog.presets.get(app.themes.selected_preset) {
             preset.description.clone()
         } else {
             "No presets available.".to_owned()
@@ -389,6 +513,214 @@ pub fn render_themes_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: R
             Paragraph::new(Span::styled(info_text, Style::default().fg(Color::Gray))),
             info_rect,
         );
+    }
+}
+
+fn theme_kind_label(kind: ThemeKind) -> &'static str {
+    match kind {
+        ThemeKind::Layout => "Layout",
+        ThemeKind::Color => "Color",
+        ThemeKind::Compound => "Compound",
+    }
+}
+
+fn theme_kind_color(kind: ThemeKind) -> Color {
+    match kind {
+        ThemeKind::Layout => Color::Blue,
+        ThemeKind::Color => Color::Magenta,
+        ThemeKind::Compound => Color::Green,
+    }
+}
+
+fn palette_swatch_colors(preset: &Preset) -> Option<([Option<ColorSpec>; 5], Option<ColorSpec>)> {
+    let palette = preset.visual_globals.palette.as_ref()?;
+    let dots = [
+        palette.fg.or(preset.visual_globals.fg),
+        palette
+            .widgets
+            .get(widget_ids::CWD)
+            .copied()
+            .or(palette.info),
+        palette
+            .widgets
+            .get(widget_ids::GIT_STATUS)
+            .copied()
+            .or(palette.success),
+        palette
+            .widgets
+            .get(widget_ids::MODEL)
+            .copied()
+            .or(palette.warning),
+        palette
+            .widgets
+            .get(widget_ids::QUOTA)
+            .copied()
+            .or(palette.critical),
+    ];
+    Some((dots, palette.bg.or(preset.visual_globals.bg)))
+}
+
+fn build_five_dot_swatch_spans(
+    dots: [Option<ColorSpec>; 5],
+    bg: Option<ColorSpec>,
+    icons: TuiIcons,
+    level: ResolvedColorLevel,
+    use_theme_bg: bool,
+    spaced: bool,
+) -> Vec<Span<'static>> {
+    let swatch_bg = if use_theme_bg {
+        bg.and_then(|c| color_spec_to_ratatui(c, level))
+    } else {
+        None
+    };
+    let mut spans = Vec::with_capacity(if spaced { 10 } else { 6 });
+    spans.push(Span::raw(" "));
+    let pad_style = swatch_bg.map_or_else(Style::default, |b| Style::default().bg(b));
+    if swatch_bg.is_some() {
+        spans.push(Span::styled(" ", pad_style));
+    }
+    for (idx, color_opt) in dots.iter().enumerate() {
+        if idx > 0 && spaced {
+            spans.push(Span::styled(" ", pad_style));
+        }
+        let mut style = pad_style;
+        if let Some(fg) = color_opt.and_then(|c| color_spec_to_ratatui(c, level)) {
+            style = style.fg(fg);
+        }
+        spans.push(Span::styled(icons.swatch_dot.to_owned(), style));
+    }
+    if swatch_bg.is_some() {
+        spans.push(Span::styled(" ", pad_style));
+    }
+    spans
+}
+
+fn format_preset_row(
+    preset: &Preset,
+    selected: bool,
+    icons: TuiIcons,
+    level: ResolvedColorLevel,
+    use_theme_bg: bool,
+    row_width: u16,
+) -> Line<'static> {
+    let prefix = icons.row_prefix(selected);
+    let mut spans = vec![
+        Span::styled(
+            prefix.to_owned(),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("[{}] ", theme_kind_label(preset.kind)),
+            Style::default().fg(theme_kind_color(preset.kind)),
+        ),
+    ];
+    if matches!(preset.source, PresetSource::User { .. }) {
+        spans.push(Span::styled("[User] ", Style::default().fg(Color::Yellow)));
+    }
+    spans.push(Span::styled(
+        preset.name.clone(),
+        Style::default().fg(Color::White).add_modifier(if selected {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        }),
+    ));
+
+    if let Some((dots, bg)) = palette_swatch_colors(preset) {
+        let spaced = row_width >= 56;
+        spans.extend(build_five_dot_swatch_spans(
+            dots,
+            bg,
+            icons,
+            level,
+            use_theme_bg,
+            spaced,
+        ));
+    }
+
+    if row_width >= 72 {
+        let tags = if preset.tags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", preset.tags.join(", "))
+        };
+        spans.push(Span::styled(
+            format!(" ({}){tags}", preset.id),
+            Style::default().fg(Color::Gray),
+        ));
+    }
+
+    Line::from(spans)
+}
+
+fn render_filter_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
+    let counts: [usize; 4] = [
+        count_for_filter(app, ThemeFilterKind::All),
+        count_for_filter(app, ThemeFilterKind::Layout),
+        count_for_filter(app, ThemeFilterKind::Color),
+        count_for_filter(app, ThemeFilterKind::Compound),
+    ];
+    let full_labels: [String; 4] = [
+        format!("[{} ({})]", ThemeFilterKind::All.label(), counts[0]),
+        format!("[{} ({})]", ThemeFilterKind::Layout.label(), counts[1]),
+        format!("[{} ({})]", ThemeFilterKind::Color.label(), counts[2]),
+        format!("[{} ({})]", ThemeFilterKind::Compound.label(), counts[3]),
+    ];
+    let no_count_labels: [String; 4] = [
+        format!("[{}]", ThemeFilterKind::All.label()),
+        format!("[{}]", ThemeFilterKind::Layout.label()),
+        format!("[{}]", ThemeFilterKind::Color.label()),
+        format!("[{}]", ThemeFilterKind::Compound.label()),
+    ];
+    let short_labels: [String; 4] = [
+        format!("[{}]", ThemeFilterKind::All.short_label()),
+        format!("[{}]", ThemeFilterKind::Layout.short_label()),
+        format!("[{}]", ThemeFilterKind::Color.short_label()),
+        format!("[{}]", ThemeFilterKind::Compound.short_label()),
+    ];
+
+    let total_width = |labels: &[String; 4]| -> usize {
+        labels.iter().map(String::len).sum::<usize>() + labels.len().saturating_sub(1)
+    };
+    let row_w = usize::from(row.width);
+    let chosen: &[String; 4] = if total_width(&full_labels) <= row_w {
+        &full_labels
+    } else if total_width(&no_count_labels) <= row_w {
+        &no_count_labels
+    } else {
+        &short_labels
+    };
+
+    let mut cursor = row.x;
+    let right = row.right();
+    for (idx, &kind) in ThemeFilterKind::ALL.iter().enumerate() {
+        let label = &chosen[idx];
+        let btn_w = u16::try_from(label.len())
+            .unwrap_or(0)
+            .min(right.saturating_sub(cursor));
+        if btn_w == 0 {
+            break;
+        }
+        let rect = Rect {
+            x: cursor,
+            y: row.y,
+            width: btn_w,
+            height: 1,
+        };
+        app.themes.filter_rects.push((kind, rect));
+        let active = kind == app.themes.filter_kind;
+        let style = if active {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        frame.render_widget(Paragraph::new(Span::styled(label.clone(), style)), rect);
+        cursor = cursor.saturating_add(btn_w).saturating_add(1).min(right);
     }
 }
 
@@ -438,14 +770,34 @@ fn render_scope_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
 }
 
 fn render_action_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
+    let use_theme_bg = app.effective_preview_config().globals.use_theme_bg;
+    let bg_label = if use_theme_bg {
+        "[BG: Solid]"
+    } else {
+        "[BG: Transparent]"
+    };
+    let buttons: [(&str, Color, usize); 3] = if row.width >= 60 {
+        [
+            ("[Apply (Enter)]", Color::Green, 0),
+            ("[Revert (r)]", Color::Yellow, 1),
+            ("[Reload (R)]", Color::Cyan, 2),
+        ]
+    } else if row.width >= 44 {
+        [
+            ("[Apply]", Color::Green, 0),
+            ("[Revert]", Color::Yellow, 1),
+            ("[Reload]", Color::Cyan, 2),
+        ]
+    } else {
+        [
+            ("[App]", Color::Green, 0),
+            ("[Rev]", Color::Yellow, 1),
+            ("[Rel]", Color::Cyan, 2),
+        ]
+    };
+
     let mut cursor = row.x;
     let right = row.right();
-    let buttons = [
-        ("[Apply (Enter)]", Color::Green, 0usize),
-        ("[Revert (r)]", Color::Yellow, 1usize),
-        ("[Reload (R)]", Color::Cyan, 2usize),
-    ];
-
     for (label, color, kind) in buttons {
         let w = u16::try_from(label.len())
             .unwrap_or(0)
@@ -473,6 +825,88 @@ fn render_action_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
         );
         cursor = cursor.saturating_add(w).saturating_add(1).min(right);
     }
+
+    let bg_avail = right.saturating_sub(cursor);
+    if bg_avail > 0 {
+        let bg_w = u16::try_from(bg_label.len()).unwrap_or(0).min(bg_avail);
+        let bg_x = right.saturating_sub(bg_w).max(cursor);
+        let bg_rect = Rect {
+            x: bg_x,
+            y: row.y,
+            width: bg_w,
+            height: 1,
+        };
+        app.themes.bg_toggle_rect = bg_rect;
+        let bg_style = if use_theme_bg {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        };
+        frame.render_widget(Paragraph::new(Span::styled(bg_label, bg_style)), bg_rect);
+    }
+}
+
+fn push_labeled_palette_swatch(
+    spans: &mut Vec<Span<'static>>,
+    label: &str,
+    color: Option<ColorSpec>,
+    swatch_bg: Option<Color>,
+    icons: TuiIcons,
+    level: ResolvedColorLevel,
+) {
+    if !spans.is_empty() {
+        spans.push(Span::raw("  "));
+    }
+    spans.push(Span::styled(
+        format!("{label}: "),
+        Style::default().fg(Color::Gray),
+    ));
+    let mut dot_style = Style::default();
+    if let Some(bg) = swatch_bg {
+        dot_style = dot_style.bg(bg);
+    }
+    if let Some(fg) = color.and_then(|c| color_spec_to_ratatui(c, level)) {
+        dot_style = dot_style.fg(fg);
+    }
+    spans.push(Span::styled(icons.swatch_dot.to_owned(), dot_style));
+}
+
+fn append_palette_details(
+    lines: &mut Vec<Line<'static>>,
+    palette: &ThemePalette,
+    icons: TuiIcons,
+    level: ResolvedColorLevel,
+    use_theme_bg: bool,
+) {
+    lines.push(Line::from(String::new()));
+    lines.push(Line::from(Span::styled(
+        "Palette Swatches:",
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )));
+    let swatch_bg = if use_theme_bg {
+        palette.bg.and_then(|c| color_spec_to_ratatui(c, level))
+    } else {
+        None
+    };
+
+    let mut row1 = Vec::new();
+    push_labeled_palette_swatch(&mut row1, "FG", palette.fg, swatch_bg, icons, level);
+    push_labeled_palette_swatch(&mut row1, "BG", palette.bg, None, icons, level);
+    push_labeled_palette_swatch(&mut row1, "Info", palette.info, swatch_bg, icons, level);
+    lines.push(Line::from(row1));
+
+    let mut row2 = Vec::new();
+    push_labeled_palette_swatch(&mut row2, "Ok", palette.success, swatch_bg, icons, level);
+    push_labeled_palette_swatch(&mut row2, "Warn", palette.warning, swatch_bg, icons, level);
+    push_labeled_palette_swatch(&mut row2, "Crit", palette.critical, swatch_bg, icons, level);
+    lines.push(Line::from(row2));
 }
 
 /// Renders detailed metadata and `PresetDiagnostic` warnings in the `[3]` side pane when split.
@@ -480,6 +914,9 @@ pub fn render_themes_details(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Re
     if area.width == 0 || area.height == 0 {
         return;
     }
+    let icons = app.icons();
+    let level = app.resolved_color_level();
+    let use_theme_bg = app.effective_preview_config().globals.use_theme_bg;
     let mut lines = Vec::new();
     if let Some(preset) = app.themes.catalog.presets.get(app.themes.selected_preset) {
         lines.push(Line::from(Span::styled(
@@ -488,11 +925,18 @@ pub fn render_themes_details(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Re
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )));
+        lines.push(Line::from(format!(
+            "Kind: {}",
+            theme_kind_label(preset.kind)
+        )));
         let src_str = match &preset.source {
             PresetSource::BuiltIn => "Built-in".to_owned(),
             PresetSource::User { path } => format!("User ({})", path.display()),
         };
         lines.push(Line::from(format!("Source: {src_str}")));
+        if !preset.tags.is_empty() {
+            lines.push(Line::from(format!("Tags: {}", preset.tags.join(", "))));
+        }
         lines.push(Line::from(format!("Lines: {}", preset.lines.len())));
         lines.push(Line::from(format!(
             "Paired Title: {}",
@@ -502,6 +946,13 @@ pub fn render_themes_details(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Re
             "Scope: {}",
             app.themes.apply_mode.label()
         )));
+        lines.push(Line::from(format!(
+            "Theme BG: {}",
+            if use_theme_bg { "Solid" } else { "Transparent" }
+        )));
+        if let Some(ref palette) = preset.visual_globals.palette {
+            append_palette_details(&mut lines, palette, icons, level, use_theme_bg);
+        }
         lines.push(Line::from(String::new()));
         lines.push(Line::from(preset.description.clone()));
     } else {

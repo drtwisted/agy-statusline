@@ -598,6 +598,80 @@ impl ThemeApplyMode {
     }
 }
 
+/// Kind filter tabs for the `[Themes]` preset browser (`All`, `Layout`, `Color`, `Compound`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeFilterKind {
+    /// Show all presets regardless of [`crate::config::ThemeKind`].
+    #[default]
+    All,
+    /// Show only [`crate::config::ThemeKind::Layout`] presets.
+    Layout,
+    /// Show only [`crate::config::ThemeKind::Color`] presets.
+    Color,
+    /// Show only [`crate::config::ThemeKind::Compound`] presets.
+    Compound,
+}
+
+impl ThemeFilterKind {
+    /// Ordered kind filter tabs rendered in `[Themes]`.
+    pub const ALL: [Self; 4] = [Self::All, Self::Layout, Self::Color, Self::Compound];
+
+    /// Display label for this filter tab.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Layout => "Layout",
+            Self::Color => "Color",
+            Self::Compound => "Compound",
+        }
+    }
+
+    /// Compact display label for narrow viewports.
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Layout => "Lay",
+            Self::Color => "Col",
+            Self::Compound => "Cmp",
+        }
+    }
+
+    /// Returns `true` when `kind` matches this filter.
+    #[must_use]
+    pub const fn matches(self, kind: crate::config::ThemeKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Layout => matches!(kind, crate::config::ThemeKind::Layout),
+            Self::Color => matches!(kind, crate::config::ThemeKind::Color),
+            Self::Compound => matches!(kind, crate::config::ThemeKind::Compound),
+        }
+    }
+
+    /// Cycles to the next [`ThemeFilterKind`].
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Layout,
+            Self::Layout => Self::Color,
+            Self::Color => Self::Compound,
+            Self::Compound => Self::All,
+        }
+    }
+
+    /// Cycles to the previous [`ThemeFilterKind`].
+    #[must_use]
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Compound,
+            Self::Layout => Self::All,
+            Self::Color => Self::Layout,
+            Self::Compound => Self::Color,
+        }
+    }
+}
+
 /// Interactive state for the first-run Welcome startup window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WelcomeState {
@@ -607,8 +681,10 @@ pub struct WelcomeState {
     pub selected_row: usize,
     /// Vertical scroll offset inside the Welcome modal.
     pub scroll_offset: usize,
-    /// Selected starter preset index (`0` = Keep Current, `1..` = `builtin_presets()`).
+    /// Selected starter preset index (`0` = Keep Current, `1..` = built-in `Layout` presets).
     pub selected_preset_idx: usize,
+    /// Selected starter color palette index (`0` = Keep Current, `1..` = `builtin_color_presets()`).
+    pub selected_color_idx: usize,
     /// Non-destructive live preview staged behind the Welcome window.
     pub staged_preview: Option<(String, Config)>,
     /// Draft checkbox state for experimental drag-and-drop (`_local.workbench.drag_and_drop`).
@@ -640,6 +716,7 @@ impl Default for WelcomeState {
             selected_row: 2,
             scroll_offset: 0,
             selected_preset_idx: 0,
+            selected_color_idx: 0,
             staged_preview: None,
             drag_and_drop: false,
             dont_show_again: false,
@@ -673,6 +750,8 @@ impl WelcomeState {
 pub struct ThemesState {
     /// Loaded built-in and user preset catalog plus non-fatal diagnostics.
     pub catalog: PresetCatalog,
+    /// Active kind filter (`All`, `Layout`, `Color`, `Compound`).
+    pub filter_kind: ThemeFilterKind,
     /// Index of the currently highlighted preset inside `catalog.presets`.
     pub selected_preset: usize,
     /// Index of the preset currently hovered by the mouse pointer, if any.
@@ -681,10 +760,12 @@ pub struct ThemesState {
     pub apply_mode: ThemeApplyMode,
     /// Non-destructive live preview staged onto the Top Title & Bottom Status Line.
     pub staged_preview: Option<(String, Config)>,
-    /// Vertical scroll offset for the preset list.
+    /// Vertical scroll offset for the filtered preset list.
     pub scroll_offset: usize,
     /// Last non-fatal notice returned by `apply_preset`.
     pub last_notice: Option<String>,
+    /// Last rendered kind filter tab hit rectangles `(ThemeFilterKind, Rect)`.
+    pub filter_rects: Vec<(ThemeFilterKind, Rect)>,
     /// Last rendered preset row hit rectangles `(preset_index, Rect)`.
     pub preset_rects: Vec<(usize, Rect)>,
     /// Last rendered scope button hit rectangles `(ThemeApplyMode, Rect)`.
@@ -695,6 +776,8 @@ pub struct ThemesState {
     pub revert_button_rect: Rect,
     /// Hit rectangle for `[Reload]`.
     pub reload_button_rect: Rect,
+    /// Hit rectangle for `[BG: Transparent]` / `[BG: Solid]` live toggle.
+    pub bg_toggle_rect: Rect,
     /// Cached visible preset list rows from the last draw.
     pub last_visible_rows: usize,
 }
@@ -706,17 +789,20 @@ impl Default for ThemesState {
                 presets: builtin_presets(),
                 diagnostics: Vec::new(),
             },
+            filter_kind: ThemeFilterKind::All,
             selected_preset: 0,
             hovered_preset: None,
             apply_mode: ThemeApplyMode::LinesOnly,
             staged_preview: None,
             scroll_offset: 0,
             last_notice: None,
+            filter_rects: Vec::new(),
             preset_rects: Vec::new(),
             scope_rects: Vec::new(),
             apply_button_rect: Rect::default(),
             revert_button_rect: Rect::default(),
             reload_button_rect: Rect::default(),
+            bg_toggle_rect: Rect::default(),
             last_visible_rows: 1,
         }
     }
@@ -1406,6 +1492,7 @@ impl WorkbenchApp {
     pub fn undo(&mut self) -> bool {
         if self.history.undo(&mut self.config) {
             self.clamp_selected_line();
+            self.sync_staged_theme_preview_if_active();
             true
         } else {
             false
@@ -1416,9 +1503,16 @@ impl WorkbenchApp {
     pub fn redo(&mut self) -> bool {
         if self.history.redo(&mut self.config) {
             self.clamp_selected_line();
+            self.sync_staged_theme_preview_if_active();
             true
         } else {
             false
+        }
+    }
+
+    fn sync_staged_theme_preview_if_active(&mut self) {
+        if self.active_tab == WorkbenchTab::Themes && self.themes.staged_preview.is_some() {
+            crate::tui::themes::stage_theme_preview(self, self.themes.selected_preset);
         }
     }
 

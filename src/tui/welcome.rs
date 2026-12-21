@@ -7,8 +7,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use crate::config::{
-    ConfigStatus, LOCAL_METADATA_KEY, NerdFontMode, PresetApplyOptions, PresetApplyScope,
-    SaveOptions, apply_preset, builtin_presets, save_config,
+    ConfigStatus, LOCAL_METADATA_KEY, NerdFontMode, Preset, PresetApplyOptions, PresetApplyScope,
+    SaveOptions, ThemeKind, apply_preset, builtin_color_presets, builtin_presets, save_config,
+    widget_ids,
 };
 use crate::host::{
     CommandEnv, CommandFormatError, CommandFormatOptions, CommandStrategy, HookError, HookKind,
@@ -20,6 +21,7 @@ use crate::tui::app::{
 };
 use crate::tui::icons::TuiIcons;
 use crate::tui::interaction::rect_contains;
+use crate::tui::render_bridge::color_spec_to_ratatui;
 
 const NERD_FONT_MODES: &[NerdFontMode] = &[NerdFontMode::Auto, NerdFontMode::On, NerdFontMode::Off];
 
@@ -30,8 +32,10 @@ pub enum WelcomeRow {
     IntroHeader(&'static str),
     /// Non-interactive explanatory copy.
     IntroNote(&'static str),
-    /// Starter preset quick-pick (`Keep Current` + built-in presets, live-previewed behind).
+    /// Starter layout preset quick-pick (`Keep Current` + built-in `Layout` presets).
     StarterPreset,
+    /// Starter color palette quick-pick (`Keep Current` + built-in `Color` presets).
+    StarterColor,
     /// `config.globals.nerd_font` quick selector (`Auto | On | Off`).
     NerdFont,
     /// Opt-in experimental mouse drag-and-drop checkbox.
@@ -68,6 +72,7 @@ pub fn build_welcome_rows() -> Vec<WelcomeRow> {
             "Build your status line and window title live. Previews update behind this window.",
         ),
         WelcomeRow::StarterPreset,
+        WelcomeRow::StarterColor,
         WelcomeRow::NerdFont,
         WelcomeRow::DragAndDrop,
         WelcomeRow::DragCaveat("Note: May be flaky in some terminals, tmux, or SSH."),
@@ -162,6 +167,10 @@ pub fn apply_welcome_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) {
             let step = if delta < 0 { -1isize } else { 1isize };
             cycle_starter_preset(app, step);
         }
+        WelcomeRow::StarterColor => {
+            let step = if delta < 0 { -1isize } else { 1isize };
+            cycle_starter_color(app, step);
+        }
         WelcomeRow::NerdFont => {
             let step = if delta < 0 { -1isize } else { 1isize };
             cycle_welcome_nerd_font(app, step);
@@ -184,32 +193,92 @@ pub fn apply_welcome_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) {
     }
 }
 
-fn cycle_starter_preset(app: &mut WorkbenchApp, delta: isize) {
-    let builtins = builtin_presets();
-    let total_choices = builtins.len() + 1; // 0 = Keep Current
-    let cur = app.welcome.selected_preset_idx.min(builtins.len()) as isize;
-    let next = (cur + delta).rem_euclid(total_choices as isize) as usize;
-    app.welcome.selected_preset_idx = next;
+fn welcome_layout_presets() -> Vec<Preset> {
+    builtin_presets()
+        .into_iter()
+        .filter(|preset| preset.kind == ThemeKind::Layout)
+        .collect()
+}
 
-    if next == 0 {
-        app.welcome.staged_preview = None;
-    } else if let Some(preset) = builtins.get(next - 1) {
-        let mut applied = apply_preset(
-            &app.config,
-            preset,
+fn compose_welcome_config(
+    base: &crate::config::Config,
+    layout: Option<&Preset>,
+    color: Option<&Preset>,
+) -> Option<(String, crate::config::Config)> {
+    if layout.is_none() && color.is_none() {
+        return None;
+    }
+    let mut working = base.clone();
+    if let Some(layout_preset) = layout {
+        working = apply_preset(
+            &working,
+            layout_preset,
             PresetApplyOptions {
                 scope: PresetApplyScope::LayoutAndVisual,
                 include_title: true,
             },
-        );
-        if let Some(local) = app.config.extra.get(LOCAL_METADATA_KEY) {
-            applied
-                .config
-                .extra
-                .insert(LOCAL_METADATA_KEY.to_owned(), local.clone());
-        }
-        app.welcome.staged_preview = Some((preset.name.clone(), applied.config));
+        )
+        .config;
     }
+    if let Some(color_preset) = color {
+        working = apply_preset(
+            &working,
+            color_preset,
+            PresetApplyOptions {
+                scope: PresetApplyScope::LayoutAndVisual,
+                include_title: false,
+            },
+        )
+        .config;
+    }
+    if let Some(local) = base.extra.get(LOCAL_METADATA_KEY) {
+        working
+            .extra
+            .insert(LOCAL_METADATA_KEY.to_owned(), local.clone());
+    }
+    let name = match (layout, color) {
+        (Some(l), Some(c)) => format!("{} + {}", l.name, c.name),
+        (Some(l), None) => l.name.clone(),
+        (None, Some(c)) => c.name.clone(),
+        (None, None) => unreachable!(),
+    };
+    Some((name, working))
+}
+
+/// Composes the selected Welcome starter layout and starter color onto a staged live preview
+/// without mutating `app.config`.
+pub fn stage_welcome_preview(app: &mut WorkbenchApp) {
+    let layouts = welcome_layout_presets();
+    let colors = builtin_color_presets();
+    let chosen_layout = app
+        .welcome
+        .selected_preset_idx
+        .checked_sub(1)
+        .and_then(|idx| layouts.get(idx));
+    let chosen_color = app
+        .welcome
+        .selected_color_idx
+        .checked_sub(1)
+        .and_then(|idx| colors.get(idx));
+    app.welcome.staged_preview = compose_welcome_config(&app.config, chosen_layout, chosen_color);
+}
+
+fn cycle_starter_preset(app: &mut WorkbenchApp, delta: isize) {
+    let layouts = welcome_layout_presets();
+    let total_choices = layouts.len() + 1; // 0 = Keep Current
+    let cur = app.welcome.selected_preset_idx.min(layouts.len()) as isize;
+    let next = (cur + delta).rem_euclid(total_choices as isize) as usize;
+    app.welcome.selected_preset_idx = next;
+    stage_welcome_preview(app);
+}
+
+fn cycle_starter_color(app: &mut WorkbenchApp, delta: isize) {
+    let colors = builtin_color_presets();
+    let total_choices = colors.len() + 1; // 0 = Keep Current
+    let cur = app.welcome.selected_color_idx.min(colors.len()) as isize;
+    let next = (cur + delta).rem_euclid(total_choices as isize) as usize;
+    app.welcome.selected_color_idx = next;
+    stage_welcome_preview(app);
 }
 
 fn cycle_welcome_nerd_font(app: &mut WorkbenchApp, delta: isize) {
@@ -221,9 +290,7 @@ fn cycle_welcome_nerd_font(app: &mut WorkbenchApp, delta: isize) {
     let next_mode =
         NERD_FONT_MODES[(pos as isize + delta).rem_euclid(NERD_FONT_MODES.len() as isize) as usize];
     app.mutate_config(|cfg| cfg.globals.nerd_font = next_mode);
-    if let Some((_, ref mut staged)) = app.welcome.staged_preview {
-        staged.globals.nerd_font = next_mode;
-    }
+    stage_welcome_preview(app);
 }
 
 fn toggle_welcome_hook(app: &mut WorkbenchApp, hook: HookKind) {
@@ -338,14 +405,21 @@ pub(crate) fn format_hook_command_with_fallback(
     }
 }
 
-/// Dismisses the Welcome modal, committing any chosen starter preset and `_local.workbench` prefs.
+/// Dismisses the Welcome modal, committing any chosen starter layout/color and `_local.workbench` prefs.
 pub fn dismiss_welcome(app: &mut WorkbenchApp) {
-    let builtins = builtin_presets();
-    let chosen_preset = app
+    let layouts = welcome_layout_presets();
+    let colors = builtin_color_presets();
+    let chosen_layout = app
         .welcome
         .selected_preset_idx
         .checked_sub(1)
-        .and_then(|idx| builtins.get(idx))
+        .and_then(|idx| layouts.get(idx))
+        .cloned();
+    let chosen_color = app
+        .welcome
+        .selected_color_idx
+        .checked_sub(1)
+        .and_then(|idx| colors.get(idx))
         .cloned();
 
     let prev_prefs = app.prefs();
@@ -355,28 +429,20 @@ pub fn dismiss_welcome(app: &mut WorkbenchApp) {
         hover_feedback: prev_prefs.hover_feedback,
     };
 
-    if let Some(preset) = chosen_preset.as_ref() {
-        // Apply `_local.workbench` preferences first so `Ctrl+Z` undoes the starter preset
-        // back to the prior layout while preserving `_local.workbench`.
+    if let Some((label, composed)) =
+        compose_welcome_config(&app.config, chosen_layout.as_ref(), chosen_color.as_ref())
+    {
+        // Apply `_local.workbench` preferences first so `Ctrl+Z` undoes the starter choices
+        // back to the prior layout/colors while preserving `_local.workbench`.
         if new_prefs != prev_prefs {
             new_prefs.write_to_config(&mut app.config);
         }
-        let mut applied = apply_preset(
-            &app.config,
-            preset,
-            PresetApplyOptions {
-                scope: PresetApplyScope::LayoutAndVisual,
-                include_title: true,
-            },
-        );
-        if let Some(local) = app.config.extra.get(LOCAL_METADATA_KEY) {
-            applied
-                .config
-                .extra
-                .insert(LOCAL_METADATA_KEY.to_owned(), local.clone());
+        let mut final_cfg = composed;
+        if new_prefs != prev_prefs {
+            new_prefs.write_to_config(&mut final_cfg);
         }
-        app.mutate_config(|cfg| *cfg = applied.config);
-        app.status_message = Some(format!("Starter preset '{}' applied.", preset.name));
+        app.mutate_config(|cfg| *cfg = final_cfg);
+        app.status_message = Some(format!("Starter preset '{label}' applied."));
     } else if new_prefs != prev_prefs {
         app.mutate_config(|cfg| new_prefs.write_to_config(cfg));
     }
@@ -388,7 +454,7 @@ pub fn dismiss_welcome(app: &mut WorkbenchApp) {
         let mut saved_with_prefs = app.saved_config.clone();
         let mut saved_prefs = WorkbenchPrefs::from_config(&saved_with_prefs);
         saved_prefs.welcome_dismissed = true;
-        if chosen_preset.is_none() {
+        if chosen_layout.is_none() && chosen_color.is_none() {
             saved_prefs.drag_and_drop = app.welcome.drag_and_drop;
         }
         saved_prefs.write_to_config(&mut saved_with_prefs);
@@ -433,7 +499,7 @@ pub fn handle_welcome_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool 
     let rows = build_welcome_rows();
     let delta = if matches!(
         rows.get(row_idx),
-        Some(WelcomeRow::StarterPreset | WelcomeRow::NerdFont)
+        Some(WelcomeRow::StarterPreset | WelcomeRow::StarterColor | WelcomeRow::NerdFont)
     ) {
         let mid = rect.x + rect.width / 2;
         if col < mid { -1 } else { 1 }
@@ -531,7 +597,8 @@ pub fn render_welcome_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, midd
     app.welcome.last_visible_rows = vis_rows;
     ensure_welcome_visible(app, rows.len());
 
-    let builtins = builtin_presets();
+    let layouts = welcome_layout_presets();
+    let colors = builtin_color_presets();
     let start = app.welcome.scroll_offset;
     let end = (start + vis_rows).min(rows.len());
 
@@ -549,7 +616,7 @@ pub fn render_welcome_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, midd
         }
 
         let selected = row_idx == app.welcome.selected_row;
-        let line = format_welcome_row(row, app, &builtins, selected);
+        let line = format_welcome_row(row, app, &layouts, &colors, selected);
         let style = if selected {
             Style::default().bg(Color::DarkGray)
         } else {
@@ -583,7 +650,8 @@ pub fn render_welcome_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, midd
 fn format_welcome_row(
     row: &WelcomeRow,
     app: &WorkbenchApp,
-    builtins: &[crate::config::Preset],
+    layouts: &[Preset],
+    colors: &[Preset],
     selected: bool,
 ) -> Line<'static> {
     let icons = app.icons();
@@ -608,7 +676,7 @@ fn format_welcome_row(
             let preset_label = if app.welcome.selected_preset_idx == 0 {
                 "Keep Current".to_owned()
             } else {
-                builtins
+                layouts
                     .get(app.welcome.selected_preset_idx - 1)
                     .map_or_else(|| "Keep Current".to_owned(), |p| p.name.clone())
             };
@@ -616,6 +684,52 @@ fn format_welcome_row(
                 Span::styled(format!("{prefix}Starter Preset: "), key_style),
                 Span::styled(format!("< {preset_label} >"), val_style),
             ])
+        }
+        WelcomeRow::StarterColor => {
+            let chosen = app
+                .welcome
+                .selected_color_idx
+                .checked_sub(1)
+                .and_then(|idx| colors.get(idx));
+            let color_label = chosen.map_or_else(|| "Keep Current".to_owned(), |p| p.name.clone());
+            let mut spans = vec![
+                Span::styled(format!("{prefix}Starter Color: "), key_style),
+                Span::styled(format!("< {color_label} >"), val_style),
+            ];
+            if let Some(palette) = chosen.and_then(|p| p.visual_globals.palette.as_ref()) {
+                let level = app.resolved_color_level();
+                let dots = [
+                    palette.fg,
+                    palette
+                        .widgets
+                        .get(widget_ids::CWD)
+                        .copied()
+                        .or(palette.info),
+                    palette
+                        .widgets
+                        .get(widget_ids::GIT_STATUS)
+                        .copied()
+                        .or(palette.success),
+                    palette
+                        .widgets
+                        .get(widget_ids::MODEL)
+                        .copied()
+                        .or(palette.warning),
+                    palette
+                        .widgets
+                        .get(widget_ids::QUOTA)
+                        .copied()
+                        .or(palette.critical),
+                ];
+                spans.push(Span::raw(" "));
+                for color_opt in dots {
+                    let style = color_opt
+                        .and_then(|c| color_spec_to_ratatui(c, level))
+                        .map_or_else(Style::default, |fg| Style::default().fg(fg));
+                    spans.push(Span::styled(icons.swatch_dot.to_owned(), style));
+                }
+            }
+            Line::from(spans)
         }
         WelcomeRow::NerdFont => {
             let mode = match app.effective_preview_config().globals.nerd_font {

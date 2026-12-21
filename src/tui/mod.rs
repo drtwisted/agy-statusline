@@ -41,8 +41,8 @@ pub use app::{
     ActiveDialog, CorruptOverwriteDialog, DialogState, GlobalColorSlot, HISTORY_LIMIT, HelpDialog,
     HistoryStack, HostConflictAction, HostForceOverwriteDialog, HostTabState, ImportExportDialog,
     LineAction, PendingImportConfirmation, QuitGuardDialog, SettingsState, TextCapture,
-    ThemeApplyMode, ThemesState, TransferDialogMode, WelcomeState, WorkbenchApp, WorkbenchPrefs,
-    WorkbenchSection, WorkbenchTab,
+    ThemeApplyMode, ThemeFilterKind, ThemesState, TransferDialogMode, WelcomeState, WorkbenchApp,
+    WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
 };
 pub use gallery::GalleryState;
 pub use icons::TuiIcons;

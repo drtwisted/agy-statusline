@@ -1082,11 +1082,12 @@ fn render_help_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rec
         "Global Shortcuts:",
         "  - Ctrl+S: Safe save | Ctrl+Z / Ctrl+Y: Undo / Redo",
         "  - F4: Themes | F6 / I / E: Import / Export | F7: Host: agy | F8: Corrupt recovery",
+        "  - [Themes]: f / F: Filter kind | h / l / s: Apply scope | b: Theme BG | Enter: Apply",
         "  - , : Settings | m / M: Cycle mock scenario | ? : Toggle Help | q: Quit",
     ];
 
     dlg.last_row_count = help_lines.len();
-    let window_rect = centered_modal_rect(bounds, 88, 18);
+    let window_rect = centered_modal_rect(bounds, 88, 19);
     dlg.window_rect = window_rect;
     frame.render_widget(Clear, window_rect);
 
