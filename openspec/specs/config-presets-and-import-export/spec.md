@@ -21,14 +21,18 @@ The preset catalog loader SHALL scan `<config-dir>/presets/*.json` on demand alo
 - **THEN** the catalog includes `my-theme` and the overridden `minimal` with `PresetSource::User`, ignores `notes.txt`, keeps all other built-in presets intact, and records one non-fatal diagnostic for `bad.json`
 
 ### Requirement: Non-destructive preset application with default title preservation notice
-`apply_preset` SHALL transform a configuration purely in memory without touching disk, updating `lines` (for layout scopes) and visual `globals` while preserving `color_level`, `number_format`, and unrelated `extra` (unless `FullReset`), and SHALL preserve `title` by default unless `include_title` is explicitly enabled, emitting a user-facing `TitlePreserved` notice whenever a preset's paired title strip was skipped.
+`apply_preset` SHALL transform a configuration purely in memory using `PresetApplyScope` and `Preset.kind` (`layout` updates lines and layout globals while keeping active colors; `color` updates palette and color globals while keeping lines, title, and layout globals; `compound` updates both), preserving `color_level`, `number_format`, `nerd_font`, `use_theme_bg`, and `extra` unless `FullReset`, and keeping `title` by default with a `TitlePreserved` notice when a paired title strip is skipped.
 
 #### Scenario: Applying a preset with default options preserves window title and emits notice
-- **WHEN** `apply_preset` applies `detailed` to a config with custom `title`, `color_level`, and `number_format` using default options (`include_title: false`)
-- **THEN** `lines` and visual `globals` match `detailed`, `title`, `color_level`, and `number_format` stay unchanged, and `notices` contains a `TitlePreserved` notice explaining that the preset's window title strip was skipped unless requested
+- **WHEN** `apply_preset` applies `detailed` (`ThemeKind::Layout`) to a config with an active `globals.palette`, custom `title`, `color_level`, `number_format`, `use_theme_bg`, and `nerd_font` using default options (`include_title: false`)
+- **THEN** `lines` and structural layout globals match `detailed`, `globals.palette`, `globals.fg`, `globals.bg`, `globals.use_theme_bg`, `globals.nerd_font`, `title`, `color_level`, and `number_format` stay unchanged, and `notices` contains a `TitlePreserved` notice explaining that the preset's window title strip was skipped unless requested
+
+#### Scenario: Applying a color preset preserves widget lines and title without skip notice
+- **WHEN** `apply_preset` applies a `color` preset (carrying `palette` and `title: None`) to a config with custom `lines`, `title`, `default_separator`, and `default_padding` using default options
+- **THEN** `globals.palette` and color globals update from the preset, `lines`, `title`, structural globals, `use_theme_bg`, `nerd_font`, `color_level`, and `number_format` remain unchanged, and `notices` is empty
 
 #### Scenario: Applying a preset with explicit title inclusion replaces title without skip notice
-- **WHEN** `apply_preset` applies `detailed` with `include_title: true`
+- **WHEN** `apply_preset` applies a `layout` or `compound` preset carrying a paired `title` with `include_title: true`
 - **THEN** `title` is replaced by the preset's paired title strip and no `TitlePreserved` notice is emitted
 
 ### Requirement: Portable configuration JSON export
@@ -55,3 +59,10 @@ The import subsystem SHALL inspect parsed JSON payloads for future v2 `custom_co
 #### Scenario: Detecting custom_command widgets in an imported payload
 - **WHEN** an imported JSON payload contains a widget with `"type": "custom_command"` inside `lines` or `title.widgets` (or a top-level `"custom_commands"` entry)
 - **THEN** `inspect_import_safety` and `import_config` surface structured `ImportSafetyWarning` entries locating each executable entry
+
+### Requirement: ThemeKind discriminator and color-only user presets
+`Preset` SHALL carry a `kind: ThemeKind` (`layout`, `color`, or `compound`) field and `PresetCatalog` SHALL support filtering by `ThemeKind`. User preset files in `<config-dir>/presets/*.json` SHALL default omitted `"kind"` to `compound`, allow `"kind": "color"` presets to omit `"lines"`, and accept `"palette"` either at top level or nested under `"visual_globals"`/`"globals"`.
+
+#### Scenario: Loading legacy compound user presets and color-only user presets
+- **WHEN** `<config-dir>/presets/` contains a legacy `legacy.json` with `"lines"` and no `"kind"` alongside a `my-colors.json` with `"kind": "color"`, top-level `"palette"`, and no `"lines"`
+- **THEN** `legacy` loads as `ThemeKind::Compound`, `my-colors` loads as `ThemeKind::Color` with its `ThemePalette` populated, and `PresetCatalog::by_kind(ThemeKind::Color)` includes `my-colors`
