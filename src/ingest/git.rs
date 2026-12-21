@@ -15,6 +15,7 @@ pub const DEFAULT_GIT_TIMEOUT_MS: u64 = 400;
 pub const MAX_COMMAND_OUTPUT_BYTES: usize = 512 * 1024;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
+const MAX_ETXTBSY_RETRIES: usize = 25;
 
 const GIT_PREFIX_ARGS: [&str; 5] = [
     "--no-optional-locks",
@@ -131,8 +132,8 @@ pub fn run_command_with_timeout(
         cmd.env(key, value);
     }
 
-    let mut child = cmd
-        .spawn()
+    let deadline = Instant::now() + timeout;
+    let mut child = spawn_with_etxtbsy_retry(|| cmd.spawn(), deadline)
         .map_err(|err| CommandError::SpawnFailed(err.to_string()))?;
 
     let stdout_pipe = child.stdout.take();
@@ -142,7 +143,6 @@ pub fn run_command_with_timeout(
     let stderr_handle =
         std::thread::spawn(move || read_stream_capped(stderr_pipe, MAX_COMMAND_OUTPUT_BYTES));
 
-    let deadline = Instant::now() + timeout;
     let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
 
     let status = loop {
@@ -186,6 +186,30 @@ pub fn run_command_with_timeout(
         stdout_truncated,
         stderr_truncated,
     })
+}
+
+fn spawn_with_etxtbsy_retry<T, F>(mut spawn: F, deadline: Instant) -> std::io::Result<T>
+where
+    F: FnMut() -> std::io::Result<T>,
+{
+    let mut retries = 0usize;
+    loop {
+        match spawn() {
+            Ok(child) => return Ok(child),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && retries < MAX_ETXTBSY_RETRIES =>
+            {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(err);
+                }
+                retries += 1;
+                std::thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(now)));
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 /// Runs `git_program` with lock-avoidance flags, non-interactive env vars, and `timeout`.
@@ -1075,5 +1099,41 @@ remote.upstream.url https://github.com/org/agy.git
                 "ENV:0:0:C",
             ]
         );
+    }
+
+    #[test]
+    fn spawn_with_etxtbsy_retry_recovers_from_transient_busy_and_fails_fast_on_other_errors() {
+        let mut attempts = 0usize;
+        let result = spawn_with_etxtbsy_retry(
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::ExecutableFileBusy,
+                        "Text file busy",
+                    ))
+                } else {
+                    Ok("spawned")
+                }
+            },
+            Instant::now() + Duration::from_secs(1),
+        );
+        assert_eq!(result.expect("should succeed after retries"), "spawned");
+        assert_eq!(attempts, 3);
+
+        let mut non_retry_attempts = 0usize;
+        let err = spawn_with_etxtbsy_retry::<(), _>(
+            || {
+                non_retry_attempts += 1;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "missing binary",
+                ))
+            },
+            Instant::now() + Duration::from_secs(1),
+        )
+        .expect_err("NotFound must not retry");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(non_retry_attempts, 1);
     }
 }
