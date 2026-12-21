@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use agy_statusline::host::{
+    CommandEnv, CommandFormatOptions, CommandStrategy, HookKind, format_hook_command,
+};
 use serde_json::{Value, json};
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -159,12 +162,25 @@ fn install_all_partial_update_forward_config_and_uninstall_preserve_siblings() {
     assert_eq!(forward.status.code(), Some(0));
     assert!(forward.stderr.is_empty());
 
+    let expected_forward_cmd = format_hook_command(
+        HookKind::StatusLine,
+        &CommandFormatOptions {
+            strategy: CommandStrategy::BareName,
+            config_path: Some(custom_cfg.clone()),
+        },
+        &CommandEnv {
+            path_env: None,
+            current_exe: None,
+            is_windows: cfg!(windows),
+        },
+    )
+    .unwrap();
     let doc2 = read_json(&agy_settings);
     assert_eq!(
         doc2["statusLine"],
         json!({
             "type": "command",
-            "command": format!("agy-statusline --config {cfg_str}"),
+            "command": expected_forward_cmd,
             "enabled": true,
             "padding": 2,
             "stack_with_default": true

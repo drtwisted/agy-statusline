@@ -691,6 +691,7 @@ mod tests {
         let cfg_path = dir.join("settings.json");
         let env = CliEnv::default()
             .with_var("HOME", dir.to_string_lossy().as_ref())
+            .with_var("USERPROFILE", dir.to_string_lossy().as_ref())
             .with_var("TERM", "xterm-256color");
 
         let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
@@ -787,6 +788,7 @@ mod tests {
 
         let env = CliEnv::default()
             .with_var("HOME", dir.to_string_lossy().as_ref())
+            .with_var("USERPROFILE", dir.to_string_lossy().as_ref())
             .with_var("TERM", "xterm-256color");
 
         let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);

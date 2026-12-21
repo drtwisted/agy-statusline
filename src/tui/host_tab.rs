@@ -1068,8 +1068,13 @@ mod tests {
         let new_dir = dir.join("new_bin");
         fs::create_dir_all(&old_dir).unwrap();
         fs::create_dir_all(&new_dir).unwrap();
-        let old_bin = old_dir.join("agy-statusline");
-        let new_bin = new_dir.join("agy-statusline");
+        let binary_name = if cfg!(windows) {
+            "agy-statusline.exe"
+        } else {
+            "agy-statusline"
+        };
+        let old_bin = old_dir.join(binary_name);
+        let new_bin = new_dir.join(binary_name);
         fs::write(&old_bin, b"#!/bin/sh\n").unwrap();
         fs::write(&new_bin, b"#!/bin/sh\n# newer build\n").unwrap();
         #[cfg(unix)]
@@ -1083,7 +1088,7 @@ mod tests {
         app.command_env = CommandEnv {
             path_env: Some(std::env::join_paths([&old_dir]).unwrap()),
             current_exe: Some(new_bin.clone()),
-            is_windows: false,
+            is_windows: cfg!(windows),
         };
 
         fs::write(

@@ -790,16 +790,22 @@ mod tests {
         dir
     }
 
-    #[cfg(unix)]
-    fn write_executable_stub(path: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
+    fn write_executable_stub(bin_dir: &Path, name: &str) {
+        fs::create_dir_all(bin_dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = bin_dir.join(name);
+            fs::write(&path, "#!/bin/sh\necho 'git version 2.47.0-stub'\n").unwrap();
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&path, perms).unwrap();
         }
-        fs::write(path, "#!/bin/sh\necho 'git version 2.47.0-stub'\n").unwrap();
-        let mut perms = fs::metadata(path).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(path, perms).unwrap();
+        #[cfg(not(unix))]
+        {
+            let path = bin_dir.join(format!("{name}.cmd"));
+            fs::write(&path, "@echo git version 2.47.0-stub\r\n").unwrap();
+        }
     }
 
     #[test]
@@ -810,8 +816,7 @@ mod tests {
         let bin_dir = dir.join("bin");
         fs::create_dir_all(agy_settings.parent().unwrap()).unwrap();
         fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        write_executable_stub(&bin_dir.join("git"));
+        write_executable_stub(&bin_dir, "git");
 
         let raw_host = serde_json::to_vec_pretty(&json!({
             "statusLine": true,
@@ -874,11 +879,8 @@ mod tests {
         let bin_dir = dir.join("bin");
         fs::create_dir_all(agy_settings.parent().unwrap()).unwrap();
         fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        {
-            write_executable_stub(&bin_dir.join("git"));
-            write_executable_stub(&bin_dir.join("agy-statusline"));
-        }
+        write_executable_stub(&bin_dir, "git");
+        write_executable_stub(&bin_dir, "agy-statusline");
 
         fs::write(
             &agy_settings,
@@ -993,8 +995,7 @@ mod tests {
         let bin_dir = dir.join("bin");
         fs::create_dir_all(agy_settings.parent().unwrap()).unwrap();
         fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        write_executable_stub(&bin_dir.join("agy-statusline"));
+        write_executable_stub(&bin_dir, "agy-statusline");
 
         fs::write(
             &agy_settings,

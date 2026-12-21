@@ -59,6 +59,11 @@ impl Drop for TempDirGuard {
 }
 
 fn isolated_env(home_dir: &Path) -> CliEnv {
+    let exe_name = if cfg!(windows) {
+        "agy-statusline.exe"
+    } else {
+        "agy-statusline"
+    };
     CliEnv::default()
         .with_var("HOME", home_dir.to_string_lossy().as_ref())
         .with_var("USERPROFILE", home_dir.to_string_lossy().as_ref())
@@ -73,7 +78,7 @@ fn isolated_env(home_dir: &Path) -> CliEnv {
         .with_var("COLORTERM", "truecolor")
         .with_var("TERM", "xterm-256color")
         .with_var("PATH", "")
-        .with_current_exe(PathBuf::from("/usr/local/bin/agy-statusline"))
+        .with_current_exe(home_dir.join("bin").join(exe_name))
 }
 
 const fn key(code: KeyCode) -> Event {

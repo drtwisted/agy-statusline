@@ -559,12 +559,30 @@ mod tests {
         assert!(out.contains("title: installed"));
 
         let initial = read_json(&agy_settings);
-        let expected_cfg = statusline_cfg.to_str().unwrap();
+        let cmd_env = env.to_command_env();
+        let expected_status_cmd = format_hook_command(
+            HookKind::StatusLine,
+            &CommandFormatOptions {
+                strategy: CommandStrategy::BareName,
+                config_path: Some(statusline_cfg.clone()),
+            },
+            &cmd_env,
+        )
+        .unwrap();
+        let expected_title_cmd = format_hook_command(
+            HookKind::Title,
+            &CommandFormatOptions {
+                strategy: CommandStrategy::BareName,
+                config_path: Some(statusline_cfg.clone()),
+            },
+            &cmd_env,
+        )
+        .unwrap();
         assert_eq!(
             initial["statusLine"],
             json!({
                 "type": "command",
-                "command": format!("agy-statusline --config {expected_cfg}"),
+                "command": expected_status_cmd,
                 "enabled": true,
                 "padding": 1,
                 "stack_with_default": true
@@ -574,7 +592,7 @@ mod tests {
             initial["title"],
             json!({
                 "type": "command",
-                "command": format!("agy-statusline --title --config {expected_cfg}"),
+                "command": expected_title_cmd,
                 "enabled": true
             })
         );
