@@ -8,9 +8,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::host::{
-    DiagnosticSeverity, HookError, HookKind, HookState, InstallHookRequest, StatusLineOptions,
-    StatusLinePatch, UninstallHookRequest, configure_status_line, diagnose_host, inspect_hooks,
-    install_hook, toggle_hook, uninstall_hook,
+    CommandFormatError, CommandFormatOptions, CommandStrategy, DiagnosticSeverity, HookError,
+    HookKind, HookState, InstallHookRequest, StatusLineOptions, StatusLinePatch,
+    UninstallHookRequest, configure_status_line, diagnose_host, diagnostic_codes,
+    format_hook_command, inspect_hooks, install_hook, toggle_hook, uninstall_hook,
 };
 use crate::tui::app::{ActiveDialog, HostConflictAction, HostForceOverwriteDialog, WorkbenchApp};
 use crate::tui::interaction::rect_contains;
@@ -127,6 +128,36 @@ pub fn refresh_host_tab(app: &mut WorkbenchApp) {
     ));
 }
 
+/// Returns `true` when the latest doctor report detected `hook.command_stale` on `hook`.
+#[must_use]
+pub fn hook_is_stale(app: &WorkbenchApp, hook: HookKind) -> bool {
+    app.host_tab.report.as_ref().is_some_and(|report| {
+        report.diagnostics.iter().any(|diag| {
+            diag.code == diagnostic_codes::HOOK_COMMAND_STALE && diag.hook == Some(hook)
+        })
+    })
+}
+
+/// Formats the hook command used when installing or refreshing `hook` from `[Host: agy]`.
+///
+/// When `hook` is currently flagged as `hook.command_stale` and `current_exe` is known, forces
+/// `CommandStrategy::AbsolutePath(current_exe)` so refreshing bypasses any stale `PATH` binary.
+pub fn format_host_tab_hook_command(
+    app: &WorkbenchApp,
+    hook: HookKind,
+) -> Result<String, CommandFormatError> {
+    if hook_is_stale(app, hook)
+        && let Some(ref cur) = app.command_env.current_exe
+    {
+        let opts = CommandFormatOptions {
+            strategy: CommandStrategy::AbsolutePath(cur.clone()),
+            config_path: app.cli_config_override.clone(),
+        };
+        return format_hook_command(hook, &opts, &app.command_env);
+    }
+    format_hook_command_with_fallback(hook, app.cli_config_override.as_deref(), &app.command_env)
+}
+
 /// Installs or updates `hook` in Antigravity CLI `settings.json` via Wave 4 [`install_hook`].
 pub fn install_host_hook(app: &mut WorkbenchApp, hook: HookKind, force: bool) -> bool {
     let (Some(settings_path), Some(sidecar_path)) =
@@ -136,11 +167,7 @@ pub fn install_host_hook(app: &mut WorkbenchApp, hook: HookKind, force: bool) ->
         return false;
     };
 
-    let command = match format_hook_command_with_fallback(
-        hook,
-        app.cli_config_override.as_deref(),
-        &app.command_env,
-    ) {
+    let command = match format_host_tab_hook_command(app, hook) {
         Ok(cmd) => cmd,
         Err(err) => {
             app.host_tab.last_error = Some(err.to_string());
@@ -671,12 +698,17 @@ fn format_host_row(row: &HostTabRow, app: &WorkbenchApp) -> Line<'static> {
             let summary = hook_summary_text(app.host_tab.inspection.as_ref().map(|i| &i.title));
             Line::from(Span::styled(format!("  title: {summary}"), key_style))
         }
-        HostTabRow::StatusLineInstall => Line::from(Span::styled(
-            "  [Install / Update statusLine Hook]",
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        )),
+        HostTabRow::StatusLineInstall => {
+            let (label, color) = if hook_is_stale(app, HookKind::StatusLine) {
+                ("  [Point statusLine Hook to Current Binary]", Color::Yellow)
+            } else {
+                ("  [Install / Update statusLine Hook]", Color::Green)
+            };
+            Line::from(Span::styled(
+                label,
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ))
+        }
         HostTabRow::StatusLineToggleEnabled => Line::from(Span::styled(
             "  [Toggle statusLine Enabled/Disabled]",
             val_style,
@@ -720,12 +752,17 @@ fn format_host_row(row: &HostTabRow, app: &WorkbenchApp) -> Line<'static> {
             };
             Line::from(Span::styled(suffix, style))
         }
-        HostTabRow::TitleInstall => Line::from(Span::styled(
-            "  [Install / Update title Hook]",
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        )),
+        HostTabRow::TitleInstall => {
+            let (label, color) = if hook_is_stale(app, HookKind::Title) {
+                ("  [Point title Hook to Current Binary]", Color::Yellow)
+            } else {
+                ("  [Install / Update title Hook]", Color::Green)
+            };
+            Line::from(Span::styled(
+                label,
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ))
+        }
         HostTabRow::TitleToggleEnabled => {
             Line::from(Span::styled("  [Toggle title Enabled/Disabled]", val_style))
         }
@@ -835,18 +872,10 @@ pub fn render_host_details(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect
     lines.push(Line::from(format!("settings.json: {host_p}")));
     lines.push(Line::from(format!("sidecar: {sidecar_p}")));
 
-    if let Ok(sl_cmd) = format_hook_command_with_fallback(
-        HookKind::StatusLine,
-        app.cli_config_override.as_deref(),
-        &app.command_env,
-    ) {
+    if let Ok(sl_cmd) = format_host_tab_hook_command(app, HookKind::StatusLine) {
         lines.push(Line::from(format!("statusLine cmd: {sl_cmd}")));
     }
-    if let Ok(title_cmd) = format_hook_command_with_fallback(
-        HookKind::Title,
-        app.cli_config_override.as_deref(),
-        &app.command_env,
-    ) {
+    if let Ok(title_cmd) = format_host_tab_hook_command(app, HookKind::Title) {
         lines.push(Line::from(format!("title cmd: {title_cmd}")));
     }
 
@@ -1028,6 +1057,80 @@ mod tests {
         let restored: Value =
             serde_json::from_str(&fs::read_to_string(&host_settings).unwrap()).unwrap();
         assert_eq!(restored["statusLine"], original_block);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_hook_shows_repoint_row_and_rewrites_to_current_exe_absolute_path() {
+        let dir = temp_dir("stale-repoint");
+        let old_dir = dir.join("old_bin");
+        let new_dir = dir.join("new_bin");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+        let old_bin = old_dir.join("agy-statusline");
+        let new_bin = new_dir.join("agy-statusline");
+        fs::write(&old_bin, b"#!/bin/sh\n").unwrap();
+        fs::write(&new_bin, b"#!/bin/sh\n# newer build\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&old_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let (mut app, host_settings, _sidecar) = host_test_app(&dir);
+        app.command_env = CommandEnv {
+            path_env: Some(std::env::join_paths([&old_dir]).unwrap()),
+            current_exe: Some(new_bin.clone()),
+            is_windows: false,
+        };
+
+        fs::write(
+            &host_settings,
+            serde_json::to_string_pretty(&json!({
+                "statusLine": {
+                    "type": "command",
+                    "command": "agy-statusline",
+                    "enabled": true
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        refresh_host_tab(&mut app);
+        assert!(hook_is_stale(&app, HookKind::StatusLine));
+        assert!(!hook_is_stale(&app, HookKind::Title));
+
+        let stale_row = format_host_row(&HostTabRow::StatusLineInstall, &app);
+        let stale_text: String = stale_row.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(stale_text, "  [Point statusLine Hook to Current Binary]");
+        assert_eq!(stale_row.spans[0].style.fg, Some(Color::Yellow));
+
+        let preview_cmd = format_host_tab_hook_command(&app, HookKind::StatusLine).unwrap();
+        assert!(preview_cmd.contains(&new_bin.display().to_string()));
+
+        // Activating StatusLineInstall rewrites hook to `current_exe` absolute path and clears stale warning.
+        assert!(install_host_hook(&mut app, HookKind::StatusLine, false));
+        assert!(!hook_is_stale(&app, HookKind::StatusLine));
+        let disk: Value =
+            serde_json::from_str(&fs::read_to_string(&host_settings).unwrap()).unwrap();
+        assert!(
+            disk["statusLine"]["command"]
+                .as_str()
+                .unwrap()
+                .contains(&new_bin.display().to_string())
+        );
+
+        let healthy_row = format_host_row(&HostTabRow::StatusLineInstall, &app);
+        let healthy_text: String = healthy_row
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(healthy_text, "  [Install / Update statusLine Hook]");
+        assert_eq!(healthy_row.spans[0].style.fg, Some(Color::Green));
 
         let _ = fs::remove_dir_all(&dir);
     }

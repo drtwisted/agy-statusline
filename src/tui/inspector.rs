@@ -14,8 +14,8 @@ use crate::config::{
 };
 use crate::tui::app::{TextCapture, WorkbenchApp, WorkbenchSection, WorkbenchTab};
 use crate::tui::interaction::{
-    place_gallery_widget_on_bar, place_gallery_widget_on_title, remove_bar_widget,
-    remove_title_widget,
+    duplicate_bar_widget, duplicate_title_widget, place_gallery_widget_on_bar,
+    place_gallery_widget_on_title, remove_bar_widget, remove_title_widget,
 };
 use crate::tui::render_bridge::{color_spec_to_ratatui, rendered_line_to_ratatui_line};
 use crate::widgets::{
@@ -144,8 +144,10 @@ pub enum InspectorRow {
     ActionAddToLine,
     /// Add staged gallery widget to `config.title.widgets`.
     ActionAddToTitle,
-    /// Confirm/apply live widget edits.
-    ActionApply,
+    /// Duplicate the inspected status bar widget right after itself.
+    ActionDuplicateBarWidget,
+    /// Duplicate the inspected Window Title widget right after itself.
+    ActionDuplicateTitleWidget,
     /// Remove the inspected widget from `config.lines`.
     ActionRemoveBarWidget,
     /// Remove the inspected widget from `config.title.widgets`.
@@ -506,11 +508,11 @@ pub fn build_inspector_rows(app: &WorkbenchApp) -> Vec<InspectorRow> {
             }
         }
         InspectorTarget::StatusLineWidget { .. } => {
-            rows.push(InspectorRow::ActionApply);
+            rows.push(InspectorRow::ActionDuplicateBarWidget);
             rows.push(InspectorRow::ActionRemoveBarWidget);
         }
         InspectorTarget::TitleWidget { .. } => {
-            rows.push(InspectorRow::ActionApply);
+            rows.push(InspectorRow::ActionDuplicateTitleWidget);
             rows.push(InspectorRow::ActionRemoveTitleWidget);
         }
         InspectorTarget::TitleSettings => {}
@@ -758,8 +760,20 @@ pub fn apply_inspector_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize)
             }
             false
         }
-        InspectorRow::ActionApply => {
-            app.status_message = Some("Applied widget properties".to_owned());
+        InspectorRow::ActionDuplicateBarWidget => {
+            if let Some(InspectorTarget::StatusLineWidget {
+                line_index,
+                widget_index,
+            }) = app.inspector.target
+            {
+                return duplicate_bar_widget(app, line_index, widget_index);
+            }
+            false
+        }
+        InspectorRow::ActionDuplicateTitleWidget => {
+            if let Some(InspectorTarget::TitleWidget { widget_index }) = app.inspector.target {
+                return duplicate_title_widget(app, widget_index);
+            }
             false
         }
         InspectorRow::ActionRemoveBarWidget => {
@@ -1200,9 +1214,14 @@ pub fn inspector_row_hint(
         InspectorRow::ActionAddToTitle => {
             Some("Add this widget to the Window Title bar.".to_owned())
         }
-        InspectorRow::ActionApply => {
-            Some("Edits apply live to the config (Ctrl+Z to undo).".to_owned())
-        }
+        InspectorRow::ActionDuplicateBarWidget => Some(
+            "Duplicate this widget right after its current slot on the status line (Ctrl+Z to undo)."
+                .to_owned(),
+        ),
+        InspectorRow::ActionDuplicateTitleWidget => Some(
+            "Duplicate this widget right after its current slot in the Window Title (Ctrl+Z to undo)."
+                .to_owned(),
+        ),
         InspectorRow::ActionRemoveBarWidget => {
             Some("Remove this widget from the selected status line.".to_owned())
         }
@@ -1468,26 +1487,32 @@ fn render_inspector_preview(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rec
                 .registry
                 .descriptor(widget_type)
                 .map_or(widget_type.as_str(), |d| d.display_name);
-            format!("Preview: {name} (Gallery)")
+            format!("Draft: {name} (Gallery)")
         }
         Some(InspectorTarget::StatusLineWidget {
             line_index,
             widget_index,
         }) => {
-            let wt = resolve_inspected_instance(&app.inspector, &app.config)
-                .map_or("?", |w| w.widget_type.as_str());
+            let name = resolve_inspected_instance(&app.inspector, &app.config).map_or("?", |w| {
+                app.registry
+                    .descriptor(&w.widget_type)
+                    .map_or(w.widget_type.as_str(), |d| d.display_name)
+            });
             format!(
-                "Preview: {wt} (Line {} #{})",
+                "Placed: {name} (Line {} #{})",
                 line_index + 1,
                 widget_index + 1
             )
         }
         Some(InspectorTarget::TitleWidget { widget_index }) => {
-            let wt = resolve_inspected_instance(&app.inspector, &app.config)
-                .map_or("?", |w| w.widget_type.as_str());
-            format!("Preview: {wt} (Title #{})", widget_index + 1)
+            let name = resolve_inspected_instance(&app.inspector, &app.config).map_or("?", |w| {
+                app.registry
+                    .descriptor(&w.widget_type)
+                    .map_or(w.widget_type.as_str(), |d| d.display_name)
+            });
+            format!("Placed: {name} (Title #{})", widget_index + 1)
         }
-        Some(InspectorTarget::TitleSettings) => "Preview: Window Title".to_owned(),
+        Some(InspectorTarget::TitleSettings) => "Settings: Window Title".to_owned(),
         None => "Inspector (select a widget)".to_owned(),
     };
 
@@ -1585,12 +1610,14 @@ fn format_inspector_row(
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         )),
-        InspectorRow::ActionApply => Line::from(Span::styled(
-            format!("{prefix}[Apply]"),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )),
+        InspectorRow::ActionDuplicateBarWidget | InspectorRow::ActionDuplicateTitleWidget => {
+            Line::from(Span::styled(
+                format!("{prefix}[+ Duplicate]"),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        }
         InspectorRow::ActionRemoveBarWidget | InspectorRow::ActionRemoveTitleWidget => {
             Line::from(Span::styled(
                 format!("{prefix}[Remove]"),
@@ -3118,5 +3145,119 @@ mod tests {
         // Minimal pane (46x3, <4): preview_h=1, footer_h=0, vis_rows=2.
         let _tiny_buf = render_at(&mut app, 46, 3);
         assert_eq!(app.inspector.last_visible_rows, 2);
+    }
+
+    #[test]
+    fn inspector_draft_vs_placed_headers_and_duplicate_action_with_undo() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Buffer;
+
+        fn buffer_text(buf: &Buffer) -> String {
+            let mut out = String::new();
+            for y in buf.area.top()..buf.area.bottom() {
+                let mut row = String::new();
+                for x in buf.area.left()..buf.area.right() {
+                    row.push_str(buf[(x, y)].symbol());
+                }
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(row.trim_end());
+            }
+            out
+        }
+
+        let render_inspector_text = |app: &mut WorkbenchApp| -> String {
+            let mut terminal = Terminal::new(TestBackend::new(50, 14)).expect("test terminal");
+            terminal
+                .draw(|frame| render_inspector(frame, app, Rect::new(0, 0, 50, 14)))
+                .expect("draw inspector");
+            buffer_text(terminal.backend().buffer())
+        };
+
+        let mut app = test_app();
+
+        // 1. Gallery draft header: `Draft: Quota (Gallery)`
+        app.inspector
+            .inspect_gallery_widget(widget_ids::QUOTA.to_owned());
+        assert!(render_inspector_text(&mut app).contains("Draft: Quota (Gallery)"));
+
+        // 2. Placed bar widget header: `Placed: Quota (Line 1 #2)` + `[+ Duplicate]` action
+        let mut custom_quota = WidgetInstance::new(widget_ids::QUOTA);
+        custom_quota.label = Some("5hQ".to_owned());
+        app.config.lines[0].widgets = vec![
+            WidgetInstance::new(widget_ids::AGENT_STATE),
+            custom_quota,
+            WidgetInstance::new(widget_ids::MODEL),
+        ];
+        app.select_line(0);
+        app.selected_bar_widget = Some((0, 1));
+        app.inspector.inspect_bar_widget(0, 1);
+
+        let bar_text = render_inspector_text(&mut app);
+        assert!(bar_text.contains("Placed: Quota (Line 1 #2)"));
+        assert!(bar_text.contains("[+ Duplicate]"));
+        assert!(!bar_text.contains("[Apply]"));
+
+        let bar_rows = build_inspector_rows(&app);
+        let dup_bar_idx = bar_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::ActionDuplicateBarWidget))
+            .expect("ActionDuplicateBarWidget row");
+        let bar_hint = inspector_row_hint(&bar_rows[dup_bar_idx], None, None).unwrap();
+        assert!(bar_hint.contains("Duplicate this widget"));
+
+        assert!(apply_inspector_row(&mut app, dup_bar_idx, 0));
+        assert_eq!(app.config.lines[0].widgets.len(), 4);
+        assert_eq!(
+            app.config.lines[0].widgets[2].widget_type,
+            widget_ids::QUOTA
+        );
+        assert_eq!(app.config.lines[0].widgets[2].label.as_deref(), Some("5hQ"));
+        assert_eq!(app.selected_bar_widget, Some((0, 2)));
+        assert_eq!(
+            app.inspector.target,
+            Some(InspectorTarget::StatusLineWidget {
+                line_index: 0,
+                widget_index: 2,
+            })
+        );
+        assert!(render_inspector_text(&mut app).contains("Placed: Quota (Line 1 #3)"));
+
+        // Undo / redo bar duplication
+        assert!(app.undo());
+        assert_eq!(app.config.lines[0].widgets.len(), 3);
+        assert!(app.redo());
+        assert_eq!(app.config.lines[0].widgets.len(), 4);
+
+        // 3. Placed title widget header: `Placed: Model (Title #1)` + `[+ Duplicate]`
+        app.config.title.widgets = vec![WidgetInstance::new(widget_ids::MODEL)];
+        app.selected_title_widget = Some(0);
+        app.inspector.inspect_title_widget(0);
+
+        let title_text = render_inspector_text(&mut app);
+        assert!(title_text.contains("Placed: Model (Title #1)"));
+        assert!(title_text.contains("[+ Duplicate]"));
+        let title_rows = build_inspector_rows(&app);
+        let dup_title_idx = title_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::ActionDuplicateTitleWidget))
+            .expect("ActionDuplicateTitleWidget row");
+        assert!(apply_inspector_row(&mut app, dup_title_idx, 0));
+        assert_eq!(app.config.title.widgets.len(), 2);
+        assert_eq!(app.selected_title_widget, Some(1));
+        assert_eq!(
+            app.inspector.target,
+            Some(InspectorTarget::TitleWidget { widget_index: 1 })
+        );
+        assert!(render_inspector_text(&mut app).contains("Placed: Model (Title #2)"));
+
+        assert!(app.undo());
+        assert_eq!(app.config.title.widgets.len(), 1);
+
+        // 4. TitleSettings header: `Settings: Window Title`
+        app.inspector.inspect_title_settings();
+        assert!(render_inspector_text(&mut app).contains("Settings: Window Title"));
     }
 }

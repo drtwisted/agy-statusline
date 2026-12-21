@@ -758,6 +758,70 @@ pub fn reorder_title_widget_by_delta(
     }
 }
 
+/// Duplicates a placed status bar widget at `widget_index + 1` via an undoable mutation,
+/// advancing bar selection and Inspector focus to the new copy.
+pub fn duplicate_bar_widget(
+    app: &mut WorkbenchApp,
+    line_index: usize,
+    widget_index: usize,
+) -> bool {
+    let Some(cloned) = app
+        .config
+        .lines
+        .get(line_index)
+        .and_then(|line| line.widgets.get(widget_index))
+        .cloned()
+    else {
+        return false;
+    };
+    let widget_type = cloned.widget_type.clone();
+    let insert_idx = widget_index + 1;
+    let changed = app.mutate_config(|cfg| {
+        if let Some(line) = cfg.lines.get_mut(line_index)
+            && widget_index < line.widgets.len()
+        {
+            line.widgets.insert(insert_idx, cloned);
+        }
+    });
+    if changed {
+        app.select_line(line_index);
+        app.selected_bar_widget = Some((line_index, insert_idx));
+        app.inspector.inspect_bar_widget(line_index, insert_idx);
+        app.interaction.clear_active();
+        app.status_message = Some(format!(
+            "Duplicated '{widget_type}' to line {} slot {}",
+            line_index + 1,
+            insert_idx + 1
+        ));
+    }
+    changed
+}
+
+/// Duplicates a placed Window Title widget at `widget_index + 1` via an undoable mutation,
+/// advancing title selection and Inspector focus to the new copy.
+pub fn duplicate_title_widget(app: &mut WorkbenchApp, widget_index: usize) -> bool {
+    let Some(cloned) = app.config.title.widgets.get(widget_index).cloned() else {
+        return false;
+    };
+    let widget_type = cloned.widget_type.clone();
+    let insert_idx = widget_index + 1;
+    let changed = app.mutate_config(|cfg| {
+        if widget_index < cfg.title.widgets.len() {
+            cfg.title.widgets.insert(insert_idx, cloned);
+        }
+    });
+    if changed {
+        app.selected_title_widget = Some(insert_idx);
+        app.inspector.inspect_title_widget(insert_idx);
+        app.interaction.clear_active();
+        app.status_message = Some(format!(
+            "Duplicated '{widget_type}' in Window Title slot {}",
+            insert_idx + 1
+        ));
+    }
+    changed
+}
+
 /// Removes a status bar widget via an undoable mutation.
 pub fn remove_bar_widget(app: &mut WorkbenchApp, line_index: usize, widget_index: usize) -> bool {
     let changed = app.mutate_config(|cfg| {

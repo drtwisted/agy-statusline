@@ -4,6 +4,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
@@ -63,6 +64,8 @@ pub mod diagnostic_codes {
     pub const HOOK_COMMAND_NOT_FOUND: &str = "hook.command_not_found";
     /// The hook's leading executable target exists but is not executable (or is not a file).
     pub const HOOK_COMMAND_NOT_EXECUTABLE: &str = "hook.command_not_executable";
+    /// The owned hook resolves to a different executable file than the active `agy-statusline` binary.
+    pub const HOOK_COMMAND_STALE: &str = "hook.command_stale";
     /// Recovery hint explaining Antigravity CLI's 30-consecutive-failure session circuit breaker.
     pub const HOOK_CIRCUIT_BREAKER_HINT: &str = "hook.circuit_breaker_hint";
 }
@@ -711,13 +714,110 @@ fn diagnose_hook_object(
         HookState::NotInstalled | HookState::InvalidShape { .. } => {}
     }
 
-    if let Some(command) = command_str
-        && check_command_executability(hook, command, env, diagnostics)
-    {
-        has_error = true;
+    if let Some(command) = command_str {
+        let (cmd_error, resolved_exe) =
+            check_command_executability(hook, command, env, diagnostics);
+        if cmd_error {
+            has_error = true;
+        }
+        if let Some(hook_exe) = resolved_exe
+            && matches!(
+                state,
+                HookState::Installed(_) | HookState::InstalledDisabled(_)
+            )
+            && let Some(cur_exe) = env.current_exe.as_deref()
+        {
+            check_stale_hook_binary(hook, &hook_exe, cur_exe, diagnostics);
+        }
     }
 
     has_error
+}
+
+fn check_stale_hook_binary(
+    hook: HookKind,
+    hook_exe: &Path,
+    cur_exe: &Path,
+    diagnostics: &mut Vec<HostDiagnostic>,
+) {
+    let (Ok(canon_hook), Ok(canon_cur)) = (fs::canonicalize(hook_exe), fs::canonicalize(cur_exe))
+    else {
+        return;
+    };
+    if canon_hook == canon_cur {
+        return;
+    }
+
+    let key = hook.settings_key();
+    let cli_cmd = match hook {
+        HookKind::StatusLine => "agy-statusline install --command-strategy absolute",
+        HookKind::Title => "agy-statusline install --title --command-strategy absolute",
+    };
+    let note_suffix = format_binary_comparison_note(&canon_hook, &canon_cur)
+        .map_or_else(String::new, |note| format!(" ({note})"));
+    diagnostics.push(HostDiagnostic {
+        severity: DiagnosticSeverity::Warn,
+        code: diagnostic_codes::HOOK_COMMAND_STALE,
+        hook: Some(hook),
+        message: format!(
+            "{key} hook points to `{}` instead of the active binary `{}`{note_suffix}.",
+            canon_hook.display(),
+            canon_cur.display(),
+        ),
+        remediation: Some(format!(
+            "Refresh the {key} hook in `[Host: agy]` or run `{cli_cmd}` to point `{key}` at `{}`.",
+            canon_cur.display(),
+        )),
+    });
+}
+
+fn format_binary_comparison_note(hook_path: &Path, cur_path: &Path) -> Option<String> {
+    let hook_meta = fs::metadata(hook_path).ok()?;
+    let cur_meta = fs::metadata(cur_path).ok()?;
+    let mut parts = Vec::new();
+
+    if let (Ok(hook_mtime), Ok(cur_mtime)) = (hook_meta.modified(), cur_meta.modified()) {
+        if let Ok(delta) = cur_mtime.duration_since(hook_mtime) {
+            if delta.as_secs() > 0 {
+                parts.push(format!(
+                    "hook binary is {} older than current binary",
+                    format_duration_concise(delta)
+                ));
+            }
+        } else if let Ok(delta) = hook_mtime.duration_since(cur_mtime)
+            && delta.as_secs() > 0
+        {
+            parts.push(format!(
+                "hook binary is {} newer than current binary",
+                format_duration_concise(delta)
+            ));
+        }
+    }
+
+    let hook_len = hook_meta.len();
+    let cur_len = cur_meta.len();
+    if hook_len != cur_len {
+        parts.push(format!("size {hook_len} B vs {cur_len} B"));
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(", "))
+    }
+}
+
+fn format_duration_concise(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    if secs >= 86_400 {
+        format!("{}d", secs / 86_400)
+    } else if secs >= 3_600 {
+        format!("{}h", secs / 3_600)
+    } else if secs >= 60 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
 }
 
 fn check_command_executability(
@@ -725,7 +825,7 @@ fn check_command_executability(
     command: &str,
     env: &CommandEnv,
     diagnostics: &mut Vec<HostDiagnostic>,
-) -> bool {
+) -> (bool, Option<PathBuf>) {
     let key = hook.settings_key();
     let Some(token) = parse_leading_executable_token(command) else {
         diagnostics.push(HostDiagnostic {
@@ -737,7 +837,7 @@ fn check_command_executability(
                 "Update `{key}.command` to start with a valid executable path or binary name."
             )),
         });
-        return true;
+        return (true, None);
     };
 
     if is_path_token(&token, env.is_windows) {
@@ -765,7 +865,7 @@ fn check_explicit_path_executable(
     token: &str,
     is_windows: bool,
     diagnostics: &mut Vec<HostDiagnostic>,
-) -> bool {
+) -> (bool, Option<PathBuf>) {
     let key = hook.settings_key();
     let candidate = Path::new(token);
     let is_tilde = token == "~" || token.starts_with("~/") || token.starts_with("~\\");
@@ -788,7 +888,7 @@ fn check_explicit_path_executable(
                 ),
                 remediation: None,
             });
-            false
+            (false, Some(resolved_candidate))
         }
         ExplicitCandidateStatus::NotExecutableFile(path) => {
             diagnostics.push(HostDiagnostic {
@@ -804,7 +904,7 @@ fn check_explicit_path_executable(
                     path.display()
                 )),
             });
-            true
+            (true, None)
         }
         ExplicitCandidateStatus::NotRegularFile(path) => {
             diagnostics.push(HostDiagnostic {
@@ -819,7 +919,7 @@ fn check_explicit_path_executable(
                     "Point `{key}.command` to an executable binary file."
                 )),
             });
-            true
+            (true, None)
         }
         ExplicitCandidateStatus::NotFound => {
             let remediation = if is_tilde {
@@ -842,7 +942,7 @@ fn check_explicit_path_executable(
                 message: format!("{key} executable `{token}` was not found on disk."),
                 remediation: Some(remediation),
             });
-            true
+            (true, None)
         }
         ExplicitCandidateStatus::IoError(err) => {
             diagnostics.push(HostDiagnostic {
@@ -854,7 +954,7 @@ fn check_explicit_path_executable(
                     "Check directory permissions for `{token}` or run `agy-statusline install`."
                 )),
             });
-            true
+            (true, None)
         }
     }
 }
@@ -899,7 +999,7 @@ fn check_path_env_executable(
     token: &str,
     env: &CommandEnv,
     diagnostics: &mut Vec<HostDiagnostic>,
-) -> bool {
+) -> (bool, Option<PathBuf>) {
     let key = hook.settings_key();
     let Some(path_env) = env.path_env.as_deref() else {
         diagnostics.push(HostDiagnostic {
@@ -913,7 +1013,7 @@ fn check_path_env_executable(
                 "Add `{token}` to PATH or run `agy-statusline install` to record an absolute binary path."
             )),
         });
-        return true;
+        return (true, None);
     };
 
     let candidate_names: Vec<String> = if env.is_windows && Path::new(token).extension().is_none() {
@@ -945,7 +1045,7 @@ fn check_path_env_executable(
                         ),
                         remediation: None,
                     });
-                    return false;
+                    return (false, Some(candidate));
                 }
                 if non_executable_candidate.is_none() {
                     non_executable_candidate = Some(candidate);
@@ -968,7 +1068,7 @@ fn check_path_env_executable(
                 found.display()
             )),
         });
-        return true;
+        return (true, None);
     }
 
     diagnostics.push(HostDiagnostic {
@@ -980,7 +1080,7 @@ fn check_path_env_executable(
             "Install `{token}` onto PATH or run `agy-statusline install` to write an absolute executable path."
         )),
     });
-    true
+    (true, None)
 }
 
 fn is_metadata_executable(meta: &fs::Metadata, is_windows: bool) -> bool {
@@ -1679,6 +1779,212 @@ mod tests {
                 .as_deref()
                 .is_some_and(|r| r.contains("Relative path"))
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_hook_binary_warns_without_spawning_and_ignores_matching_none_or_external() {
+        let dir = temp_dir("stale_hook_binary");
+        let old_dir = dir.join("old_bin");
+        let new_dir = dir.join("new_bin");
+        fs::create_dir_all(&old_dir).expect("create old_bin");
+        fs::create_dir_all(&new_dir).expect("create new_bin");
+
+        let marker = dir.join("executed.marker");
+        let old_bin = old_dir.join("agy-statusline");
+        let new_bin = new_dir.join("agy-statusline");
+
+        // If diagnose_host ever executed old_bin or new_bin, it would create `marker`.
+        let old_script = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display());
+        let new_script = format!(
+            "#!/bin/sh\n# active binary with extra bytes for size delta\ntouch '{}'\nexit 0\n",
+            marker.display()
+        );
+        fs::write(&old_bin, &old_script).expect("write old bin");
+        fs::write(&new_bin, &new_script).expect("write new bin");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&old_bin, fs::Permissions::from_mode(0o755))
+                .expect("chmod old bin");
+            fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755))
+                .expect("chmod new bin");
+        }
+
+        let settings = dir.join("settings.json");
+        let sidecar = dir.join("host-displaced-hooks.json");
+
+        // 1. Owned statusLine on PATH (`old_bin`) and disabled owned title (`old_bin`) while `current_exe` is `new_bin` -> Warn.
+        fs::write(
+            &settings,
+            serde_json::to_vec_pretty(&json!({
+                "statusLine": {
+                    "type": "command",
+                    "command": "agy-statusline",
+                    "enabled": true
+                },
+                "title": {
+                    "type": "command",
+                    "command": format!("'{}' --title", old_bin.display()),
+                    "enabled": false
+                }
+            }))
+            .expect("serialize stale hooks"),
+        )
+        .expect("write stale hooks");
+
+        let stale_env = CommandEnv {
+            path_env: Some(std::env::join_paths([&old_dir]).expect("join PATH")),
+            current_exe: Some(new_bin.clone()),
+            is_windows: false,
+        };
+        let stale_report = diagnose_host(&settings, &sidecar, &stale_env);
+        assert!(
+            !marker.exists(),
+            "diagnose_host must execute zero subprocesses"
+        );
+        assert!(!stale_report.has_errors());
+        assert!(stale_report.has_warnings());
+        assert_eq!(stale_report.overall_severity(), DiagnosticSeverity::Warn);
+
+        let canon_old = fs::canonicalize(&old_bin).expect("canon old");
+        let canon_new = fs::canonicalize(&new_bin).expect("canon new");
+
+        for hook in [HookKind::StatusLine, HookKind::Title] {
+            let diag = stale_report
+                .diagnostics
+                .iter()
+                .find(|d| d.code == diagnostic_codes::HOOK_COMMAND_STALE && d.hook == Some(hook))
+                .expect("stale warning for owned hook");
+            assert_eq!(diag.severity, DiagnosticSeverity::Warn);
+            assert!(
+                diag.message.contains(&canon_old.display().to_string()),
+                "message should name resolved hook binary: {}",
+                diag.message
+            );
+            assert!(
+                diag.message.contains(&canon_new.display().to_string()),
+                "message should name current_exe binary: {}",
+                diag.message
+            );
+            assert!(
+                diag.message.contains("size "),
+                "message should include byte size comparison when sizes differ: {}",
+                diag.message
+            );
+            let expected_cli = match hook {
+                HookKind::StatusLine => "agy-statusline install --command-strategy absolute",
+                HookKind::Title => "agy-statusline install --title --command-strategy absolute",
+            };
+            assert!(
+                diag.remediation
+                    .as_deref()
+                    .is_some_and(|r| r.contains(expected_cli)),
+                "remediation should give exact per-hook refresh command `{expected_cli}`: {:?}",
+                diag.remediation
+            );
+        }
+
+        // 2. Same canonical executable (including Unix symlink) -> zero stale warnings.
+        #[cfg(unix)]
+        {
+            let link_dir = dir.join("link_bin");
+            fs::create_dir_all(&link_dir).expect("create link_bin");
+            let link_bin = link_dir.join("agy-statusline");
+            std::os::unix::fs::symlink(&new_bin, &link_bin).expect("symlink to new_bin");
+
+            let same_canon_env = CommandEnv {
+                path_env: Some(std::env::join_paths([&link_dir]).expect("join PATH")),
+                current_exe: Some(new_bin.clone()),
+                is_windows: false,
+            };
+            fs::write(
+                &settings,
+                serde_json::to_vec_pretty(&json!({
+                    "statusLine": {
+                        "type": "command",
+                        "command": "agy-statusline",
+                        "enabled": true
+                    }
+                }))
+                .expect("serialize"),
+            )
+            .expect("write");
+            let same_report = diagnose_host(&settings, &sidecar, &same_canon_env);
+            assert!(!has_code(
+                &same_report,
+                diagnostic_codes::HOOK_COMMAND_STALE,
+                Some(HookKind::StatusLine)
+            ));
+            assert_eq!(same_report.overall_severity(), DiagnosticSeverity::Ok);
+        }
+
+        // 3. `current_exe: None` and synthetic non-existent `current_exe` -> zero stale warnings.
+        fs::write(
+            &settings,
+            serde_json::to_vec_pretty(&json!({
+                "statusLine": {
+                    "type": "command",
+                    "command": "agy-statusline",
+                    "enabled": true
+                }
+            }))
+            .expect("serialize"),
+        )
+        .expect("write");
+
+        let none_report = diagnose_host(
+            &settings,
+            &sidecar,
+            &CommandEnv {
+                path_env: Some(std::env::join_paths([&old_dir]).expect("join PATH")),
+                current_exe: None,
+                is_windows: false,
+            },
+        );
+        assert!(!has_code(
+            &none_report,
+            diagnostic_codes::HOOK_COMMAND_STALE,
+            Some(HookKind::StatusLine)
+        ));
+
+        let synthetic_report = diagnose_host(
+            &settings,
+            &sidecar,
+            &CommandEnv {
+                path_env: Some(std::env::join_paths([&old_dir]).expect("join PATH")),
+                current_exe: Some(dir.join("does-not-exist/agy-statusline")),
+                is_windows: false,
+            },
+        );
+        assert!(!has_code(
+            &synthetic_report,
+            diagnostic_codes::HOOK_COMMAND_STALE,
+            Some(HookKind::StatusLine)
+        ));
+
+        // 4. External non-`agy-statusline` hook -> zero stale warnings even when `current_exe` exists.
+        let ext_bin = create_binary(&old_dir, "custom-status", true);
+        fs::write(
+            &settings,
+            serde_json::to_vec_pretty(&json!({
+                "statusLine": {
+                    "type": "command",
+                    "command": format!("'{}' --json", ext_bin.display()),
+                    "enabled": true
+                }
+            }))
+            .expect("serialize external"),
+        )
+        .expect("write external");
+        let ext_report = diagnose_host(&settings, &sidecar, &stale_env);
+        assert!(!has_code(
+            &ext_report,
+            diagnostic_codes::HOOK_COMMAND_STALE,
+            Some(HookKind::StatusLine)
+        ));
+        assert!(!marker.exists(), "diagnose_host must never spawn hooks");
 
         let _ = fs::remove_dir_all(&dir);
     }
