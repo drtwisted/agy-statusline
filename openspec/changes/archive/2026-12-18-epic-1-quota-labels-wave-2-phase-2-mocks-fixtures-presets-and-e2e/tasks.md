@@ -1,0 +1,16 @@
+# Tasks
+
+## 1. Real-Shape 4-Bucket Mocks and 12th Live Replay Fixture
+
+- [x] 1.1 Update `src/widgets/mocks.rs` (`mock_quota` and all five `MockScenario` builders: `Idle`, `Working`, `ToolConfirm`, `HighContext`, `Error`) to populate realistic 4-bucket Antigravity quota maps (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) with state-appropriate remaining fractions and 5h vs weekly reset timers (keeping `Working`'s `3p-5h` at `0.68` / `4h30m`), and add unit/integration coverage in `src/widgets/mocks.rs` and `tests/widget_contract_and_mocks.rs` verifying all 5 scenarios expose the 4 buckets and resolve Gemini (`Idle`, `ToolConfirm`) vs 3P (`Working`, `HighContext`, `Error`) buckets; verify with `cargo test --lib widgets::mocks` and `cargo test --test widget_contract_and_mocks`.
+- [x] 1.2 Add the sanitized 12th canonical replay fixture `tests/fixtures/payloads/antigravity_live_quota.json` modeled on `agy-stdin.json` while preserving all 11 legacy fixtures untouched, register it in `tests/harness/mod.rs`, add `tests/snapshots/replay_smoke/antigravity_live_quota.{status_line,title}.snap`, update the fixture-count assertions (`11 -> 12`) and `antigravity_live_quota.json` assertions across `tests/replay_smoke.rs`, `tests/ingest_payload_and_demand.rs`, `tests/render_engine_integration.rs`, `tests/widgets_agent_session_env.rs`, `tests/widgets_model_budget.rs`, and `tests/widgets_git_layout_and_catalog.rs`, and confirm `tests/snapshots/render_engine/preset_detailed_working_100.snap` stays green; verify with `cargo test --test replay_smoke --test render_engine_integration --test ingest_payload_and_demand`.
+
+## 2. Property Inspector Option Notice Footer and E2E Verification
+
+- [x] 2.1 Implement the adaptive compact dimmed option description/notice footer in `src/tui/inspector.rs` (`inspector_row_hint` + `render_inspector` footer reservation when `area.height >= 6`, falling back cleanly to 0 footer rows on ultra-short viewports without disrupting `row_rects` hit-testing or scroll bounds) and add unit tests in `src/tui/inspector.rs` verifying `quota.window` notice rendering, Common Styling `label` guidance, dynamic `quota` default label badges (`5h` / `7d` / `quota` / `(none)`), and short-viewport rendering; verify with `cargo test --lib tui::inspector`.
+- [x] 2.2 Add end-to-end tests in `tests/tui_gallery_inspector_and_interaction.rs`, `tests/tui_e2e_workbench.rs`, and `tests/cli_e2e.rs` verifying TUI Property Inspector hint footer rendering, dynamic `quota` `(default)` label transitions across `window`/`selection`, and piped CLI statusline rendering against `tests/fixtures/payloads/antigravity_live_quota.json` (`5h`, `weekly`, `any`, `all` + `label: ""`), then run full quality gates (`cargo fmt --check`, `cargo clippy --all-targets`, `cargo test --test tui_gallery_inspector_and_interaction --test tui_e2e_workbench --test cli_e2e`, and full `cargo test`).
+
+## Workflow follow-up
+
+- Run independent higher-tier Step 2 verification before syncing specs and archiving `epic-1-quota-labels-wave-2-phase-2-mocks-fixtures-presets-and-e2e`.
+- Mark task `2.2` complete in `openspec/changes/epic-1-quota-labels-wave-2-quota-modes/tasks.md`, then validate, sync specs, sync decisions, and archive parent wave `epic-1-quota-labels-wave-2-quota-modes`.
