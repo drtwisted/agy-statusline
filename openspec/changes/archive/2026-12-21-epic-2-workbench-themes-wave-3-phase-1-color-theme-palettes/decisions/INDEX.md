@@ -1,0 +1,9 @@
+# Decisions Index
+
+Scope: `change:epic-2-workbench-themes-wave-3-phase-1-color-theme-palettes`
+
+| ID | Mode | Actor | Stage | Status | Title |
+| --- | --- | --- | --- | --- | --- |
+| [D-001](D-001-auto-proceed-step-0-planning-for-wave-3-phase-1.md) | unattended | agent | planning | active | Auto-proceed Step 0 planning for Wave 3 Phase 1 |
+| [D-002](D-002-auto-dispatch-single-flash-implementer-for-wave-3-phase-1.md) | unattended | agent | dispatch | active | Auto-dispatch single flash implementer for Wave 3 Phase 1 |
+| [D-003](D-003-catppuccin-latte-official-darker-accents-for-3-0-1-wcag-cont.md) | unattended | agent | implementation | active | Catppuccin Latte official darker accents for >= 3.0:1 WCAG contrast |
