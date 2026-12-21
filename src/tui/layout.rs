@@ -2,7 +2,9 @@
 
 use ratatui::layout::Rect;
 
+use crate::render::display_width_plain;
 use crate::tui::app::{LineAction, WorkbenchTab};
+use crate::tui::icons::TuiIcons;
 
 /// Minimum supported terminal width before the resize guard activates.
 pub const MIN_VIEWPORT_WIDTH: u16 = 40;
@@ -93,6 +95,8 @@ pub struct WorkbenchLayout {
     pub gallery_columns: usize,
     /// Single-row `[1]` top navigation strip (`y = area.y, height = 1`).
     pub top_strip: Rect,
+    /// Whether Nerd Font tab/`[Settings]` icon prefixes fit on `top_strip`.
+    pub show_tab_icons: bool,
     /// Clickable tab hit targets `(WorkbenchTab, Rect)`.
     pub tab_rects: Vec<(WorkbenchTab, Rect)>,
     /// Clickable `[Settings]` button rect.
@@ -155,6 +159,27 @@ impl WorkbenchLayout {
         inspector_overlay_open: bool,
         status_line_count: usize,
         show_title_preview: bool,
+    ) -> Self {
+        Self::compute_for_frame(
+            area,
+            is_degraded,
+            inspector_overlay_open,
+            status_line_count,
+            show_title_preview,
+            false,
+        )
+    }
+
+    /// Computes deterministic, non-overlapping layout regions for `area` with explicit control over
+    /// adaptive `Title:` preview row visibility and Nerd Font top-bar icon prefixes.
+    #[must_use]
+    pub fn compute_for_frame(
+        area: Rect,
+        is_degraded: bool,
+        inspector_overlay_open: bool,
+        status_line_count: usize,
+        show_title_preview: bool,
+        nerd_font: bool,
     ) -> Self {
         let mode = LayoutMode::from_size(area.width, area.height);
         if mode == LayoutMode::TooSmall {
@@ -253,7 +278,9 @@ impl WorkbenchLayout {
         let (main_pane, inspector_pane) =
             compute_middle_panes(middle_area, mode, inspector_overlay_open);
 
-        let (tab_rects, settings_button_rect) = compute_top_strip_hit_rects(top_strip);
+        let show_tab_icons = nerd_font && top_strip.width >= 76;
+        let (tab_rects, settings_button_rect) =
+            compute_top_strip_hit_rects(top_strip, show_tab_icons);
         let line_action_rects = compute_line_action_rects(bottom_header);
         let (mock_prev_rect, mock_badge_rect, mock_next_rect) =
             compute_bottom_mock_rects(bottom_header, &line_action_rects);
@@ -263,6 +290,7 @@ impl WorkbenchLayout {
             mode,
             gallery_columns: mode.gallery_columns(),
             top_strip,
+            show_tab_icons,
             tab_rects,
             settings_button_rect,
             degraded_banner,
@@ -444,14 +472,20 @@ fn compute_middle_panes(
     }
 }
 
-fn compute_top_strip_hit_rects(row: Rect) -> (Vec<(WorkbenchTab, Rect)>, Rect) {
+fn compute_top_strip_hit_rects(
+    row: Rect,
+    show_tab_icons: bool,
+) -> (Vec<(WorkbenchTab, Rect)>, Rect) {
+    let icons = TuiIcons::for_nerd_font(show_tab_icons);
     // Prefix "[1] " is 4 columns.
     let mut cursor = row.x.saturating_add(4);
     let right = row.right();
     let mut tabs = Vec::with_capacity(WorkbenchTab::ALL.len());
 
     for &tab in WorkbenchTab::ALL {
-        let len = u16::try_from(tab.label().len().saturating_add(2)).unwrap_or(0);
+        let prefix_w = display_width_plain(icons.tab_prefix(tab));
+        let len = u16::try_from(prefix_w.saturating_add(tab.label().len()).saturating_add(2))
+            .unwrap_or(0);
         let available = right.saturating_sub(cursor);
         let width = len.min(available);
         tabs.push((
@@ -466,7 +500,12 @@ fn compute_top_strip_hit_rects(row: Rect) -> (Vec<(WorkbenchTab, Rect)>, Rect) {
         cursor = cursor.saturating_add(len).saturating_add(1).min(right);
     }
 
-    let settings_w = 10u16; // "[Settings]"
+    let settings_w = u16::try_from(
+        display_width_plain(icons.settings_prefix())
+            .saturating_add("Settings".len())
+            .saturating_add(2),
+    )
+    .unwrap_or(10); // "[Settings]" or "[<icon> Settings]"
     let settings_x = if right.saturating_sub(cursor) >= settings_w.saturating_add(2) {
         right.saturating_sub(settings_w)
     } else {
@@ -812,6 +851,47 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn nerd_font_top_strip_hit_rects_expand_without_overlap_and_collapse_below_76_cols() {
+        for width in [76u16, 80, 120, 160] {
+            let area = Rect::new(0, 0, width, 24);
+            let ascii = WorkbenchLayout::compute_for_frame(area, false, false, 1, true, false);
+            let nf = WorkbenchLayout::compute_for_frame(area, false, false, 1, true, true);
+            assert!(!ascii.show_tab_icons);
+            assert!(nf.show_tab_icons);
+            assert_eq!(nf.settings_button_rect.width, 12);
+            assert_eq!(ascii.settings_button_rect.width, 10);
+
+            for ((_, ar), (_, nr)) in ascii.tab_rects.iter().zip(nf.tab_rects.iter()) {
+                assert_eq!(nr.width, ar.width + 2);
+            }
+
+            let mut row1: Vec<Rect> = nf.tab_rects.iter().map(|(_, r)| *r).collect();
+            row1.push(nf.settings_button_rect);
+            for r in &row1 {
+                assert!(rect_within(*r, nf.top_strip));
+            }
+            for i in 0..row1.len() {
+                for j in (i + 1)..row1.len() {
+                    assert!(!rects_overlap(row1[i], row1[j]));
+                }
+            }
+        }
+
+        for width in [40u16, 60, 75] {
+            let area = Rect::new(0, 0, width, 20);
+            let ascii_narrow =
+                WorkbenchLayout::compute_for_frame(area, false, false, 1, true, false);
+            let nf_narrow = WorkbenchLayout::compute_for_frame(area, false, false, 1, true, true);
+            assert!(!nf_narrow.show_tab_icons);
+            assert_eq!(nf_narrow.tab_rects, ascii_narrow.tab_rects);
+            assert_eq!(
+                nf_narrow.settings_button_rect,
+                ascii_narrow.settings_button_rect
+            );
         }
     }
 }

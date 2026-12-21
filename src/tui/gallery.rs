@@ -535,6 +535,7 @@ pub fn render_gallery(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect,
 }
 
 fn render_search_bar(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
+    let icons = app.icons();
     let capturing = app.text_capture == TextCapture::GallerySearch;
     let total = app.registry.len();
     let matched = app.gallery.filtered(&app.registry).len();
@@ -568,8 +569,14 @@ fn render_search_bar(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
         )
     };
 
+    let search_prefix = if icons.enabled {
+        format!("{} Search (/): ", icons.search)
+    } else {
+        String::from("Search (/): ")
+    };
+
     let line = Line::from(vec![
-        Span::styled("Search (/): ", label_style),
+        Span::styled(search_prefix, label_style),
         query_span,
         Span::styled(
             format!("  ({matched}/{total})"),

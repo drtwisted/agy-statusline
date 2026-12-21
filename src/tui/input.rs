@@ -732,7 +732,8 @@ const fn settings_row_supports_stepper(row: Option<&SettingsRow>) -> bool {
     matches!(
         row,
         Some(
-            SettingsRow::GlobalPaddingLeft
+            SettingsRow::GlobalNerdFont
+                | SettingsRow::GlobalPaddingLeft
                 | SettingsRow::GlobalPaddingRight
                 | SettingsRow::GlobalDefaultSeparator
                 | SettingsRow::GlobalColorLevel

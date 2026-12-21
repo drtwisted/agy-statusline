@@ -6,9 +6,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use crate::config::{ColorLevel, ColorSpec, Config, NumberFormatMode};
+use crate::config::{ColorLevel, ColorSpec, Config, NerdFontMode, NumberFormatMode};
 use crate::render::ResolvedColorLevel;
-use crate::tui::app::{GlobalColorSlot, SettingsState, TextCapture, WorkbenchApp};
+use crate::tui::app::{GlobalColorSlot, SettingsState, TextCapture, WorkbenchApp, WorkbenchTab};
+use crate::tui::icons::TuiIcons;
 use crate::tui::inspector::{
     ColorPickerMode, format_color_display, format_color_for_hex_input, parse_hex_color,
     step_color_value,
@@ -33,6 +34,8 @@ const NUMBER_FORMAT_MODES: &[NumberFormatMode] = &[
     NumberFormatMode::Whole,
 ];
 
+const NERD_FONT_MODES: &[NerdFontMode] = &[NerdFontMode::Auto, NerdFontMode::On, NerdFontMode::Off];
+
 /// Single row inside the flat scrollable Settings window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsRow {
@@ -46,6 +49,10 @@ pub enum SettingsRow {
     PrefDragAndDrop,
     /// `_local.workbench.hover_feedback` checkbox.
     PrefHoverFeedback,
+    /// `config.globals.nerd_font` selector (`Auto | On | Off`).
+    GlobalNerdFont,
+    /// `config.globals.use_theme_bg` selector (`Transparent | Solid`).
+    GlobalUseThemeBg,
     /// `config.globals.default_padding.left` stepper (`0..=16`).
     GlobalPaddingLeft,
     /// `config.globals.default_padding.right` stepper (`0..=16`).
@@ -116,6 +123,8 @@ pub fn build_settings_rows() -> Vec<SettingsRow> {
         SettingsRow::InfoNote("Note: May be flaky in some terminals, tmux, or SSH.".to_owned()),
         SettingsRow::PrefHoverFeedback,
         SettingsRow::SectionHeader("Global Status Line Styling (E9)".to_owned()),
+        SettingsRow::GlobalNerdFont,
+        SettingsRow::GlobalUseThemeBg,
         SettingsRow::GlobalPaddingLeft,
         SettingsRow::GlobalPaddingRight,
         SettingsRow::GlobalDefaultSeparator,
@@ -257,6 +266,27 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
             let mut prefs = app.prefs();
             prefs.hover_feedback = !prefs.hover_feedback;
             app.set_prefs(prefs)
+        }
+        SettingsRow::GlobalNerdFont => {
+            let step = if delta < 0 { -1isize } else { 1isize };
+            let changed = app.mutate_config(|cfg| {
+                let pos = NERD_FONT_MODES
+                    .iter()
+                    .position(|&m| m == cfg.globals.nerd_font)
+                    .unwrap_or(0);
+                let next =
+                    (pos as isize + step).rem_euclid(NERD_FONT_MODES.len() as isize) as usize;
+                cfg.globals.nerd_font = NERD_FONT_MODES[next];
+            });
+            sync_staged_theme_preview_if_active(app, changed);
+            changed
+        }
+        SettingsRow::GlobalUseThemeBg => {
+            let changed = app.mutate_config(|cfg| {
+                cfg.globals.use_theme_bg = !cfg.globals.use_theme_bg;
+            });
+            sync_staged_theme_preview_if_active(app, changed);
+            changed
         }
         SettingsRow::GlobalPaddingLeft => {
             let step = if delta < 0 { -1i16 } else { 1i16 };
@@ -575,6 +605,12 @@ pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, mid
     }
 }
 
+fn sync_staged_theme_preview_if_active(app: &mut WorkbenchApp, changed: bool) {
+    if changed && app.active_tab == WorkbenchTab::Themes && app.themes.staged_preview.is_some() {
+        crate::tui::themes::stage_theme_preview(app, app.themes.selected_preset);
+    }
+}
+
 fn format_settings_row(
     row: &SettingsRow,
     row_idx: usize,
@@ -583,7 +619,8 @@ fn format_settings_row(
     level: ResolvedColorLevel,
     selected: bool,
 ) -> Line<'static> {
-    let prefix = if selected { "> " } else { "  " };
+    let icons = app.icons();
+    let prefix = icons.row_prefix(selected);
     let key_style = Style::default().fg(Color::Gray);
     let val_style = Style::default()
         .fg(Color::White)
@@ -604,6 +641,7 @@ fn format_settings_row(
         )),
         SettingsRow::PrefWelcomeDismissed => format_checkbox_row(
             prefix,
+            icons,
             prefs.welcome_dismissed,
             "Don't show welcome window on startup",
             key_style,
@@ -611,6 +649,7 @@ fn format_settings_row(
         ),
         SettingsRow::PrefDragAndDrop => format_checkbox_row(
             prefix,
+            icons,
             prefs.drag_and_drop,
             "Enable experimental mouse drag-and-drop",
             key_style,
@@ -618,11 +657,33 @@ fn format_settings_row(
         ),
         SettingsRow::PrefHoverFeedback => format_checkbox_row(
             prefix,
+            icons,
             prefs.hover_feedback,
             "Mouse hover feedback",
             key_style,
             val_style,
         ),
+        SettingsRow::GlobalNerdFont => Line::from(vec![
+            Span::styled(format!("{prefix}Nerd Font: "), key_style),
+            Span::styled(
+                format!("< {} >", format_nerd_font_mode(globals.nerd_font)),
+                val_style,
+            ),
+        ]),
+        SettingsRow::GlobalUseThemeBg => Line::from(vec![
+            Span::styled(format!("{prefix}Theme BG: "), key_style),
+            Span::styled(
+                format!(
+                    "< {} >",
+                    if globals.use_theme_bg {
+                        "Solid"
+                    } else {
+                        "Transparent"
+                    }
+                ),
+                val_style,
+            ),
+        ]),
         SettingsRow::GlobalPaddingLeft => Line::from(vec![
             Span::styled(format!("{prefix}Default Padding Left: "), key_style),
             Span::styled(format!("- {} +", globals.default_padding.left), val_style),
@@ -685,6 +746,7 @@ fn format_settings_row(
         }
         SettingsRow::GlobalBold => format_checkbox_row(
             prefix,
+            icons,
             globals.global_bold,
             "Global Bold",
             key_style,
@@ -692,6 +754,7 @@ fn format_settings_row(
         ),
         SettingsRow::GlobalMinimalist => format_checkbox_row(
             prefix,
+            icons,
             globals.minimalist,
             "Minimalist",
             key_style,
@@ -699,6 +762,7 @@ fn format_settings_row(
         ),
         SettingsRow::GlobalInheritColors => format_checkbox_row(
             prefix,
+            icons,
             globals.inherit_colors,
             "Inherit Colors",
             key_style,
@@ -723,24 +787,30 @@ fn format_settings_row(
             } else {
                 color.map_or_else(|| "none".to_owned(), format_color_display)
             };
-            let swatch_style = color
-                .and_then(|c| color_spec_to_ratatui(c, level))
-                .map_or(val_style, |c| {
-                    Style::default().fg(c).add_modifier(Modifier::BOLD)
-                });
-            let mut spans = vec![
-                Span::styled(format!("{prefix}{label}: "), key_style),
-                Span::styled(
-                    format!("[{display}]"),
-                    if editing_hex {
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        swatch_style
-                    },
-                ),
-            ];
+            let swatch = color.and_then(|c| color_spec_to_ratatui(c, level));
+            let swatch_style = swatch.map_or(val_style, |c| {
+                Style::default().fg(c).add_modifier(Modifier::BOLD)
+            });
+            let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
+            if icons.enabled
+                && !editing_hex
+                && let Some(c) = swatch
+            {
+                spans.push(Span::styled(
+                    format!("{} ", icons.swatch_dot),
+                    Style::default().fg(c),
+                ));
+            }
+            spans.push(Span::styled(
+                format!("[{display}]"),
+                if editing_hex {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    swatch_style
+                },
+            ));
             let show_error_here = row_idx == app.settings.selected_row
                 || !matches!(
                     rows.get(app.settings.selected_row),
@@ -782,16 +852,25 @@ fn format_settings_row(
 
 fn format_checkbox_row(
     prefix: &str,
+    icons: TuiIcons,
     checked: bool,
     label: &str,
     key_style: Style,
     val_style: Style,
 ) -> Line<'static> {
-    let mark = if checked { "[x]" } else { "[ ]" };
+    let mark = icons.checkbox(checked);
     Line::from(vec![
         Span::styled(format!("{prefix}{mark} "), val_style),
         Span::styled(label.to_owned(), key_style),
     ])
+}
+
+const fn format_nerd_font_mode(mode: NerdFontMode) -> &'static str {
+    match mode {
+        NerdFontMode::Auto => "Auto",
+        NerdFontMode::On => "On",
+        NerdFontMode::Off => "Off",
+    }
 }
 
 const fn get_global_color(config: &Config, slot: GlobalColorSlot) -> Option<ColorSpec> {

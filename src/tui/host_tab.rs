@@ -677,6 +677,7 @@ pub fn render_host_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
 }
 
 fn format_host_row(row: &HostTabRow, app: &WorkbenchApp) -> Line<'static> {
+    let icons = app.icons();
     let key_style = Style::default().fg(Color::Gray);
     let val_style = Style::default()
         .fg(Color::White)
@@ -718,11 +719,7 @@ fn format_host_row(row: &HostTabRow, app: &WorkbenchApp) -> Line<'static> {
             Span::styled(format!("- {} +", app.host_tab.padding_draft), val_style),
         ]),
         HostTabRow::StatusLineStackWithDefault => {
-            let box_str = if app.host_tab.stack_with_default_draft {
-                "[x]"
-            } else {
-                "[ ]"
-            };
+            let box_str = icons.checkbox(app.host_tab.stack_with_default_draft);
             Line::from(vec![
                 Span::styled(format!("  {box_str} "), val_style),
                 Span::styled("stack_with_default", key_style),
@@ -804,9 +801,9 @@ fn format_host_row(row: &HostTabRow, app: &WorkbenchApp) -> Line<'static> {
                 .and_then(|r| r.diagnostics.get(*idx))
             {
                 let (tag, color) = match diag.severity {
-                    DiagnosticSeverity::Ok => ("OK", Color::Green),
-                    DiagnosticSeverity::Warn => ("WARN", Color::Yellow),
-                    DiagnosticSeverity::Error => ("ERR", Color::LightRed),
+                    DiagnosticSeverity::Ok => (icons.status_ok, Color::Green),
+                    DiagnosticSeverity::Warn => (icons.status_warn, Color::Yellow),
+                    DiagnosticSeverity::Error => (icons.status_error, Color::LightRed),
                 };
                 let rem = diag
                     .remediation

@@ -22,6 +22,7 @@ use crate::render::{
     RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, ResolvedColorLevel,
 };
 use crate::tui::gallery::GalleryState;
+use crate::tui::icons::TuiIcons;
 use crate::tui::inspector::{ColorPickerMode, InspectorState, InspectorTarget};
 use crate::tui::interaction::{InteractionState, TitleHitSpan};
 use crate::tui::layout::WorkbenchLayout;
@@ -1358,6 +1359,19 @@ impl WorkbenchApp {
     pub fn resolved_color_level(&self) -> ResolvedColorLevel {
         self.render_options
             .resolve_color_level(&self.config.globals)
+    }
+
+    /// Returns whether Nerd Font chrome icons should render for the active preview configuration.
+    #[must_use]
+    pub fn resolved_nerd_font(&self) -> bool {
+        self.render_options
+            .resolve_nerd_font(&self.effective_preview_config().globals)
+    }
+
+    /// Returns the centralized [`TuiIcons`] glyph table for [`Self::resolved_nerd_font`].
+    #[must_use]
+    pub fn icons(&self) -> TuiIcons {
+        TuiIcons::for_nerd_font(self.resolved_nerd_font())
     }
 
     /// Reads [`WorkbenchPrefs`] from `self.config.extra["_local"]["workbench"]`.

@@ -7,8 +7,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use crate::config::{
-    ConfigStatus, LOCAL_METADATA_KEY, PresetApplyOptions, PresetApplyScope, SaveOptions,
-    apply_preset, builtin_presets, save_config,
+    ConfigStatus, LOCAL_METADATA_KEY, NerdFontMode, PresetApplyOptions, PresetApplyScope,
+    SaveOptions, apply_preset, builtin_presets, save_config,
 };
 use crate::host::{
     CommandEnv, CommandFormatError, CommandFormatOptions, CommandStrategy, HookError, HookKind,
@@ -18,7 +18,10 @@ use crate::host::{
 use crate::tui::app::{
     ActiveDialog, HostConflictAction, HostForceOverwriteDialog, WorkbenchApp, WorkbenchPrefs,
 };
+use crate::tui::icons::TuiIcons;
 use crate::tui::interaction::rect_contains;
+
+const NERD_FONT_MODES: &[NerdFontMode] = &[NerdFontMode::Auto, NerdFontMode::On, NerdFontMode::Off];
 
 /// Single row inside the Welcome startup modal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +32,8 @@ pub enum WelcomeRow {
     IntroNote(&'static str),
     /// Starter preset quick-pick (`Keep Current` + built-in presets, live-previewed behind).
     StarterPreset,
+    /// `config.globals.nerd_font` quick selector (`Auto | On | Off`).
+    NerdFont,
     /// Opt-in experimental mouse drag-and-drop checkbox.
     DragAndDrop,
     /// Explicit terminal/tmux/SSH flakiness caveat for drag-and-drop.
@@ -63,6 +68,7 @@ pub fn build_welcome_rows() -> Vec<WelcomeRow> {
             "Build your status line and window title live. Previews update behind this window.",
         ),
         WelcomeRow::StarterPreset,
+        WelcomeRow::NerdFont,
         WelcomeRow::DragAndDrop,
         WelcomeRow::DragCaveat("Note: May be flaky in some terminals, tmux, or SSH."),
         WelcomeRow::HookStatusLine,
@@ -156,6 +162,10 @@ pub fn apply_welcome_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) {
             let step = if delta < 0 { -1isize } else { 1isize };
             cycle_starter_preset(app, step);
         }
+        WelcomeRow::NerdFont => {
+            let step = if delta < 0 { -1isize } else { 1isize };
+            cycle_welcome_nerd_font(app, step);
+        }
         WelcomeRow::DragAndDrop => {
             app.welcome.drag_and_drop = !app.welcome.drag_and_drop;
         }
@@ -199,6 +209,20 @@ fn cycle_starter_preset(app: &mut WorkbenchApp, delta: isize) {
                 .insert(LOCAL_METADATA_KEY.to_owned(), local.clone());
         }
         app.welcome.staged_preview = Some((preset.name.clone(), applied.config));
+    }
+}
+
+fn cycle_welcome_nerd_font(app: &mut WorkbenchApp, delta: isize) {
+    let current = app.effective_preview_config().globals.nerd_font;
+    let pos = NERD_FONT_MODES
+        .iter()
+        .position(|&m| m == current)
+        .unwrap_or(0);
+    let next_mode =
+        NERD_FONT_MODES[(pos as isize + delta).rem_euclid(NERD_FONT_MODES.len() as isize) as usize];
+    app.mutate_config(|cfg| cfg.globals.nerd_font = next_mode);
+    if let Some((_, ref mut staged)) = app.welcome.staged_preview {
+        staged.globals.nerd_font = next_mode;
     }
 }
 
@@ -407,7 +431,10 @@ pub fn handle_welcome_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool 
 
     app.welcome.selected_row = row_idx;
     let rows = build_welcome_rows();
-    let delta = if matches!(rows.get(row_idx), Some(WelcomeRow::StarterPreset)) {
+    let delta = if matches!(
+        rows.get(row_idx),
+        Some(WelcomeRow::StarterPreset | WelcomeRow::NerdFont)
+    ) {
         let mid = rect.x + rect.width / 2;
         if col < mid { -1 } else { 1 }
     } else {
@@ -559,7 +586,8 @@ fn format_welcome_row(
     builtins: &[crate::config::Preset],
     selected: bool,
 ) -> Line<'static> {
-    let prefix = if selected { "> " } else { "  " };
+    let icons = app.icons();
+    let prefix = icons.row_prefix(selected);
     let key_style = Style::default().fg(Color::Gray);
     let val_style = Style::default()
         .fg(Color::White)
@@ -589,8 +617,20 @@ fn format_welcome_row(
                 Span::styled(format!("< {preset_label} >"), val_style),
             ])
         }
+        WelcomeRow::NerdFont => {
+            let mode = match app.effective_preview_config().globals.nerd_font {
+                NerdFontMode::Auto => "Auto",
+                NerdFontMode::On => "On",
+                NerdFontMode::Off => "Off",
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}Nerd Font: "), key_style),
+                Span::styled(format!("< {mode} >"), val_style),
+            ])
+        }
         WelcomeRow::DragAndDrop => format_checkbox(
             prefix,
+            icons,
             app.welcome.drag_and_drop,
             "Enable experimental mouse drag-and-drop",
             key_style,
@@ -603,6 +643,7 @@ fn format_welcome_row(
         WelcomeRow::HookStatusLine => {
             let suffix = hook_toggle_label(
                 prefix,
+                icons,
                 app.welcome.status_line_hook_installed,
                 "Install agy statusLine hook",
             );
@@ -611,6 +652,7 @@ fn format_welcome_row(
         WelcomeRow::HookTitle => {
             let suffix = hook_toggle_label(
                 prefix,
+                icons,
                 app.welcome.title_hook_installed,
                 "Install agy title hook",
             );
@@ -618,6 +660,7 @@ fn format_welcome_row(
         }
         WelcomeRow::DontShowAgain => format_checkbox(
             prefix,
+            icons,
             app.welcome.dont_show_again,
             "Don't show again",
             key_style,
@@ -632,22 +675,26 @@ fn format_welcome_row(
     }
 }
 
-fn hook_toggle_label(prefix: &str, state: Option<bool>, label: &str) -> String {
+fn hook_toggle_label(prefix: &str, icons: TuiIcons, state: Option<bool>, label: &str) -> String {
     match state {
-        Some(true) => format!("{prefix}[x] {label}"),
-        Some(false) => format!("{prefix}[ ] {label}"),
-        None => format!("{prefix}[ ] {label} (host path unavailable)"),
+        Some(true) => format!("{prefix}{} {label}", icons.checkbox(true)),
+        Some(false) => format!("{prefix}{} {label}", icons.checkbox(false)),
+        None => format!(
+            "{prefix}{} {label} (host path unavailable)",
+            icons.checkbox(false)
+        ),
     }
 }
 
 fn format_checkbox(
     prefix: &str,
+    icons: TuiIcons,
     checked: bool,
     label: &str,
     key_style: Style,
     val_style: Style,
 ) -> Line<'static> {
-    let box_str = if checked { "[x] " } else { "[ ] " };
+    let box_str = format!("{} ", icons.checkbox(checked));
     let box_style = if checked {
         Style::default()
             .fg(Color::Green)
@@ -657,7 +704,7 @@ fn format_checkbox(
     };
     Line::from(vec![
         Span::styled(prefix.to_owned(), key_style),
-        Span::styled(box_str.to_owned(), box_style),
+        Span::styled(box_str, box_style),
         Span::styled(label.to_owned(), key_style),
     ])
 }

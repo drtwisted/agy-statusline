@@ -15,6 +15,7 @@ use crate::tui::app::{LineAction, WorkbenchApp, WorkbenchSection, WorkbenchTab};
 use crate::tui::dialogs::render_active_dialog;
 use crate::tui::gallery::render_gallery;
 use crate::tui::host_tab::{render_host_details, render_host_pane};
+use crate::tui::icons::TuiIcons;
 use crate::tui::inspector::render_inspector;
 use crate::tui::interaction::{CellFeedback, TitleHitSpan};
 use crate::tui::layout::{
@@ -236,6 +237,7 @@ fn take_cols(s: &str, max_cols: usize) -> String {
 
 /// Renders the single-row `[1]` top navigation bar (`[1]`, tabs, dirty `*`, and `[Settings]`).
 pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &WorkbenchLayout) {
+    let icons = TuiIcons::for_nerd_font(layout.show_tab_icons);
     let top_focused = app.focused_section == WorkbenchSection::TopStrip;
     let badge_style = if top_focused {
         Style::default()
@@ -277,7 +279,10 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
         } else {
             Style::default().fg(Color::Gray)
         };
-        let label = take_cols(&format!("[{}]", tab.label()), usize::from(rect.width));
+        let label = take_cols(
+            &format!("[{}{}]", icons.tab_prefix(tab), tab.label()),
+            usize::from(rect.width),
+        );
         frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
     }
 
@@ -367,7 +372,10 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
         } else {
             Style::default().fg(Color::Yellow)
         };
-        let label = take_cols("[Settings]", usize::from(layout.settings_button_rect.width));
+        let label = take_cols(
+            &format!("[{}Settings]", icons.settings_prefix()),
+            usize::from(layout.settings_button_rect.width),
+        );
         frame.render_widget(
             Paragraph::new(Span::styled(label, settings_style)),
             layout.settings_button_rect,
@@ -1004,20 +1012,23 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 let show_title = area.height >= 16 || app.active_tab == WorkbenchTab::WindowTitle;
-                let prelim = WorkbenchLayout::compute_with_title(
+                let nerd_font = app.resolved_nerd_font();
+                let prelim = WorkbenchLayout::compute_for_frame(
                     area,
                     app.config_status.is_degraded(),
                     app.inspector_overlay_open,
                     app.config.lines.len().max(1),
                     show_title,
+                    nerd_font,
                 );
                 app.refresh_previews(prelim.preview_inner.width.max(1));
-                let layout = WorkbenchLayout::compute_with_title(
+                let layout = WorkbenchLayout::compute_for_frame(
                     area,
                     app.config_status.is_degraded(),
                     app.inspector_overlay_open,
                     app.last_rendered_status.lines.len().max(1),
                     show_title,
+                    nerd_font,
                 );
                 app.last_layout = Some(layout.clone());
                 render_chrome(f, app, &layout);

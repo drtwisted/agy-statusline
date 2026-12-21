@@ -265,6 +265,7 @@ pub fn render_themes_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: R
     let mut remaining_h = area.height.saturating_sub(2);
 
     // Optional PresetDiagnostic warning strip (when user presets contain malformed JSON).
+    let icons = app.icons();
     if !app.themes.catalog.diagnostics.is_empty() && remaining_h >= 2 {
         let diag_count = app.themes.catalog.diagnostics.len();
         let first = &app.themes.catalog.diagnostics[0];
@@ -281,7 +282,10 @@ pub fn render_themes_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: R
         };
         frame.render_widget(
             Paragraph::new(Span::styled(
-                format!("WARN ({diag_count} diagnostic): {name}: {}", first.message),
+                format!(
+                    "{} ({diag_count} diagnostic): {name}: {}",
+                    icons.status_warn, first.message
+                ),
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
@@ -323,7 +327,7 @@ pub fn render_themes_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: R
             PresetSource::BuiltIn => "Built-in",
             PresetSource::User { .. } => "User",
         };
-        let prefix = if selected { "> " } else { "  " };
+        let prefix = icons.row_prefix(selected);
         let tags = if preset.tags.is_empty() {
             String::new()
         } else {

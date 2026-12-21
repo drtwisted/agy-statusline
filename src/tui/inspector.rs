@@ -1585,7 +1585,8 @@ fn format_inspector_row(
     level: crate::render::ResolvedColorLevel,
     highlighted: bool,
 ) -> Line<'static> {
-    let prefix = if highlighted { "> " } else { "  " };
+    let icons = app.icons();
+    let prefix = icons.row_prefix(highlighted);
     let key_style = Style::default().fg(Color::Gray);
     let val_style = Style::default()
         .fg(Color::White)
@@ -1634,7 +1635,7 @@ fn format_inspector_row(
             let checked = instance
                 .map(|i| OptionBag::from_instance(i).get_bool(key, *default))
                 .unwrap_or(*default);
-            let box_str = if checked { "[x]" } else { "[ ]" };
+            let box_str = icons.checkbox(checked);
             Line::from(vec![
                 Span::styled(format!("{prefix}{box_str} "), val_style),
                 Span::styled((*label).to_owned(), key_style),
@@ -1671,7 +1672,7 @@ fn format_inspector_row(
                         .any(|v| v == variant_value)
                 })
                 .unwrap_or(false);
-            let mark = if selected { "[x]" } else { "[ ]" };
+            let mark = icons.checkbox(selected);
             Line::from(vec![
                 Span::styled(format!("{prefix}  {mark} "), val_style),
                 Span::styled((*variant_label).to_owned(), key_style),
@@ -1767,24 +1768,30 @@ fn format_inspector_row(
             } else {
                 color.map_or_else(|| "none".to_owned(), format_color_display)
             };
-            let swatch_style = color
-                .and_then(|c| color_spec_to_ratatui(c, level))
-                .map_or(val_style, |c| {
-                    Style::default().fg(c).add_modifier(Modifier::BOLD)
-                });
-            let mut spans = vec![
-                Span::styled(format!("{prefix}{label}: "), key_style),
-                Span::styled(
-                    format!("[{display}]"),
-                    if editing_hex {
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        swatch_style
-                    },
-                ),
-            ];
+            let swatch = color.and_then(|c| color_spec_to_ratatui(c, level));
+            let swatch_style = swatch.map_or(val_style, |c| {
+                Style::default().fg(c).add_modifier(Modifier::BOLD)
+            });
+            let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
+            if icons.enabled
+                && !editing_hex
+                && let Some(c) = swatch
+            {
+                spans.push(Span::styled(
+                    format!("{} ", icons.swatch_dot),
+                    Style::default().fg(c),
+                ));
+            }
+            spans.push(Span::styled(
+                format!("[{display}]"),
+                if editing_hex {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    swatch_style
+                },
+            ));
             if let Some(err) = &app.inspector.hex_error
                 && app.inspector.color_mode == ColorPickerMode::TruecolorHex
             {
@@ -1915,7 +1922,7 @@ fn format_inspector_row(
         }
         InspectorRow::HideConditionRow { condition } => {
             let active = instance.is_some_and(|i| i.hide_when.contains(condition));
-            let mark = if active { "[x]" } else { "[ ]" };
+            let mark = icons.checkbox(active);
             Line::from(vec![
                 Span::styled(format!("{prefix}{mark} "), val_style),
                 Span::styled(

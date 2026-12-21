@@ -8,6 +8,7 @@ pub mod chrome;
 pub mod dialogs;
 pub mod gallery;
 pub mod host_tab;
+pub mod icons;
 pub mod input;
 pub mod inspector;
 pub mod interaction;
@@ -44,6 +45,7 @@ pub use app::{
     WorkbenchSection, WorkbenchTab,
 };
 pub use gallery::GalleryState;
+pub use icons::TuiIcons;
 pub use inspector::{ColorPickerMode, ColorSlot, InspectorRow, InspectorState, InspectorTarget};
 pub use interaction::{ActiveItem, BarHit, CellFeedback, HoverTarget, InteractionState, TitleHit};
 pub use layout::{LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout};
@@ -210,20 +212,23 @@ pub fn run_workbench(config_override: Option<&Path>, env: &CliEnv) -> io::Result
 pub fn render_workbench_frame(frame: &mut Frame<'_>, app: &mut WorkbenchApp) {
     let area = frame.area();
     let show_title_preview = area.height >= 16 || app.active_tab == WorkbenchTab::WindowTitle;
-    let prelim = WorkbenchLayout::compute_with_title(
+    let nerd_font = app.resolved_nerd_font();
+    let prelim = WorkbenchLayout::compute_for_frame(
         area,
         app.config_status.is_degraded(),
         app.inspector_overlay_open,
         app.effective_preview_config().lines.len().max(1),
         show_title_preview,
+        nerd_font,
     );
     app.refresh_previews(prelim.preview_inner.width.max(1));
-    let layout = WorkbenchLayout::compute_with_title(
+    let layout = WorkbenchLayout::compute_for_frame(
         area,
         app.config_status.is_degraded(),
         app.inspector_overlay_open,
         app.last_rendered_status.lines.len().max(1),
         show_title_preview,
+        nerd_font,
     );
     app.last_layout = Some(layout.clone());
     chrome::render_chrome(frame, app, &layout);
