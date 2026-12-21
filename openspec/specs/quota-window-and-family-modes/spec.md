@@ -7,22 +7,22 @@ Defines orthogonal rate-limit window filtering (`5h`, `weekly`, `any`), active-m
 ## Requirements
 
 ### Requirement: Orthogonal quota window filtering with legacy fallback
-The `quota` widget SHALL expose an orthogonal `window` option supporting `"5h"` (default), `"weekly"`, and `"any"`; it SHALL classify case-insensitive `-5h` and `-weekly`/`-7d` suffixes, bypass window filtering for `selection: "specific"`, hide as `no_data` when a windowed payload lacks the requested window, and retain all buckets when no key carries a recognized window suffix.
+The `quota` widget SHALL expose `window` (`"5h"` default, `"weekly"`, `"any"`), classify case-insensitive `5h`/`5hr`/`5hour` and `weekly`/`7d`/`week` tokens across delimiters (`-`, `_`, `/`, `:`, space), bare keys, and optional bucket metadata (`window`/`period`/`interval`), bypass filtering for `selection: "specific"`, and prevent `window: "5h"` from selecting any bucket with `reset_in_seconds > 18_000`.
 
 #### Scenario: Filtering windowed payloads across 5h, weekly, any, and missing windows
-- **WHEN** `quota` evaluates a payload containing `gemini-5h`, `gemini-weekly`, `3p-5h`, and `3p-weekly` under `window: "5h"`, `window: "weekly"`, `window: "any"`, and evaluates a payload containing only `gemini-weekly` under `window: "5h"`
-- **THEN** `"5h"` restricts candidates to `*-5h`, `"weekly"` restricts candidates to `*-weekly`/`*-7d`, `"any"` includes all buckets, and the missing-5h windowed payload returns `Hidden` (`no_data`) instead of showing weekly quota under a `"5h"` label
+- **WHEN** `quota` evaluates a payload containing `gemini-5h`, `gemini-weekly`, `3p-5h`, and `3p-weekly` (or underscored/delimited/bare/metadata-tagged equivalents) under `window: "5h"`, `window: "weekly"`, `window: "any"`, and evaluates a payload containing only `gemini-weekly` under `window: "5h"`
+- **THEN** `"5h"` restricts candidates to 5-hour buckets whose `reset_in_seconds` is absent or `<= 18_000`, `"weekly"` restricts candidates to weekly buckets, `"any"` includes all buckets, and the missing-5h windowed payload returns `Hidden` (`no_data`) instead of showing weekly quota under a `"5h"` label
 
 #### Scenario: Preserving legacy windowless payloads and specific bucket lookup
-- **WHEN** `quota` renders a legacy payload with only exact-model-ID keys (such as `claude-opus-4-1`, `gemini-2.5-pro`) under default `window: "5h"`, or renders a windowed payload with `selection: "specific"` and `bucket: "gemini-weekly"` while `window: "5h"`
-- **THEN** the legacy payload retains all buckets without hiding, and `selection: "specific"` resolves `"gemini-weekly"` directly regardless of `window`
+- **WHEN** `quota` renders a legacy payload with only exact-model-ID keys (such as `claude-opus-4-1`, `gemini-2.5-pro` with `reset_in_seconds <= 18_000` or `None`) under default `window: "5h"`, renders a windowless payload containing a `reset_in_seconds: 432_000` bucket under `window: "5h"` vs. `"weekly"`, or renders `selection: "specific"` with `bucket: "gemini-weekly"` while `window: "5h"`
+- **THEN** legacy `<= 18_000s` (and `None`) buckets remain eligible without hiding, the `432_000s` bucket is excluded under `window: "5h"` (hiding as `no_data` if no `<= 18_000s` bucket exists) and preferred under `window: "weekly"`, and `selection: "specific"` resolves `"gemini-weekly"` directly regardless of `window`
 
 ### Requirement: Active-model family matching with deterministic fallback
-Under `selection: "active_model"`, the `quota` widget SHALL first match exact or case-insensitive `payload.model.id` keys within the candidate pool, then classify `model.id` (falling back to `model.display_name`) into the `"gemini"` family when it contains `"gemini"` (case-insensitive) or `"3p"` for any other non-empty model string, and finally fall back to the lowest-remaining non-disabled bucket deterministically.
+Under `selection: "active_model"`, `quota` SHALL match exact or case-insensitive `payload.model.id` keys first, then classify `model.id` (falling back to `model.display_name`) into `"gemini"` when containing `"gemini"`, `"neon"`, `"carbon"`, `"helium"`, or `"hydrogen"` (case-insensitive) or `"3p"` otherwise, matching family prefixes across `-`, `_`, `/`, and `:` delimiters before falling back to lowest remaining.
 
 #### Scenario: Resolving Gemini and 3P models against live Antigravity quota buckets
-- **WHEN** `quota` renders with `selection: "active_model"` and `window: "5h"` for `model.id: "Gemini 4 Hydrogen (Low)"` versus `model.id: "claude-opus-4-1"` against buckets `{gemini-5h, gemini-weekly, 3p-5h, 3p-weekly}`
-- **THEN** the Gemini model selects `gemini-5h` and the Claude model selects `3p-5h` cleanly without falling back to unrelated buckets
+- **WHEN** `quota` renders with `selection: "active_model"` and `window: "5h"` for `"Gemini 4 Hydrogen (Low)"`, `"Gemini Neon"`, `"carbon-medium"`, `"helium-pro"`, and `"claude-opus-4-1"` against hyphenated (`gemini-5h`, `3p-5h`) or underscored/delimited (`gemini_5h`, `3p_5h`) buckets
+- **THEN** every Gemini/Neon/Carbon/Helium/Hydrogen model selects the `gemini` 5h bucket and the Claude model selects the `3p` 5h bucket cleanly without falling back to unrelated buckets
 
 #### Scenario: Selecting the tightest active-family bucket under window any
 - **WHEN** `quota` renders with `selection: "active_model"` and `window: "any"` for a Gemini model with `gemini-5h` at `79.4%` and `gemini-weekly` at `75.7%`
