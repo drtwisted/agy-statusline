@@ -275,6 +275,34 @@ if command -v ruby >/dev/null 2>&1; then
     end
 
     raise "ci.yml missing jobs" unless ci.is_a?(Hash) && ci["jobs"].is_a?(Hash)
+
+    toolchain_toml = File.read("rust-toolchain.toml")
+    channel = toolchain_toml[/^\s*channel\s*=\s*"([^"]+)"/, 1]
+    raise "rust-toolchain.toml missing channel" if channel.nil? || channel.empty?
+
+    { "ci.yml" => ci, "release.yml" => release }.each do |wf_name, wf|
+      found_toolchain_step = false
+      wf["jobs"].each do |job_name, job_def|
+        (job_def["steps"] || []).each do |step_def|
+          uses = step_def["uses"].to_s
+          next unless uses.start_with?("dtolnay/rust-toolchain@")
+
+          found_toolchain_step = true
+          ref = uses.split("@", 2)[1]
+          explicit = step_def.dig("with", "toolchain").to_s.strip
+          if ref == "master"
+            if explicit.empty?
+              raise "#{wf_name} job #{job_name} uses dtolnay/rust-toolchain@master without required with.toolchain"
+            elsif explicit != channel
+              raise "#{wf_name} job #{job_name} pins toolchain #{explicit} != rust-toolchain.toml #{channel}"
+            end
+          elsif ref != channel
+            raise "#{wf_name} job #{job_name} uses dtolnay/rust-toolchain@#{ref} != rust-toolchain.toml #{channel}"
+          end
+        end
+      end
+      raise "#{wf_name} missing dtolnay/rust-toolchain step" unless found_toolchain_step
+    end
   '
 fi
 
