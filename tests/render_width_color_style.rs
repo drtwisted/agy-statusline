@@ -1,18 +1,19 @@
 mod harness;
 
 use agy_statusline::config::{
-    BasicColor, ColorLevel, ColorSpec, GlobalConfig, MergeMode, PaddingSpec, WidgetInstance,
-    builtin_presets,
+    BasicColor, ColorLevel, ColorSpec, GlobalConfig, MergeMode, PaddingSpec, ThemePalette,
+    WidgetInstance, builtin_presets,
 };
 use agy_statusline::render::{
     ANSI_RESET, ColorEnv, EffectivePadding, InheritedColors, OSC8_CLOSE, ResolvedColorLevel,
-    ResolvedStyle, TruncateResult, ansi256_to_rgb, display_width, display_width_plain,
-    downsample_color, effective_merge_mode, format_styled_text, grapheme_width,
-    resolve_color_level, resolve_separator_style, resolve_slot_padding, resolve_span_style,
-    resolve_widget_base_style, rgb_to_ansi256, rgb_to_basic16, strip_ansi, suppresses_separator,
-    truncate_to_width, write_osc8_open, write_sgr_open,
+    ResolvedStyle, SpanStyleContext, TruncateResult, ansi256_to_rgb, display_width,
+    display_width_plain, downsample_color, effective_merge_mode, format_styled_text,
+    grapheme_width, resolve_color_level, resolve_separator_style, resolve_slot_padding,
+    resolve_span_style, resolve_span_style_with_context, resolve_widget_base_style,
+    resolve_widget_base_style_with_context, rgb_to_ansi256, rgb_to_basic16, strip_ansi,
+    suppresses_separator, truncate_to_width, write_osc8_open, write_sgr_open,
 };
-use agy_statusline::widgets::{OutputSpan, RenderedSegment};
+use agy_statusline::widgets::{OutputSpan, RenderedSegment, Severity, WidgetCategory};
 
 #[test]
 fn styled_ansi_and_osc8_emit_zero_width_overhead_across_all_color_levels() {
@@ -341,4 +342,162 @@ fn merge_boundaries_and_slot_padding_handle_all_merge_modes() {
 
     w_off.merge = Some(MergeMode::Off);
     assert_eq!(effective_merge_mode(&w_off), MergeMode::Off);
+}
+
+#[test]
+fn palette_style_cascade_resolves_roles_severities_accents_theme_bg_and_separators() {
+    let mut palette = ThemePalette {
+        fg: Some(ColorSpec::Basic(BasicColor::White)),
+        bg: Some(ColorSpec::Basic(BasicColor::Black)),
+        muted: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
+        separator: Some(ColorSpec::Basic(BasicColor::Blue)),
+        info: Some(ColorSpec::Basic(BasicColor::Cyan)),
+        success: Some(ColorSpec::Basic(BasicColor::Green)),
+        warning: Some(ColorSpec::Basic(BasicColor::Yellow)),
+        critical: Some(ColorSpec::Basic(BasicColor::Red)),
+        ..ThemePalette::default()
+    };
+    palette.categories.insert(
+        WidgetCategory::ModelContext.id().to_owned(),
+        ColorSpec::Basic(BasicColor::Magenta),
+    );
+    palette.widgets.insert(
+        "context_usage".to_owned(),
+        ColorSpec::Basic(BasicColor::BrightCyan),
+    );
+
+    let mut globals = GlobalConfig {
+        fg: Some(ColorSpec::Basic(BasicColor::BrightWhite)),
+        bg: None,
+        use_theme_bg: false,
+        palette: Some(palette),
+        ..GlobalConfig::default()
+    };
+
+    let ctx_normal = SpanStyleContext::new(
+        "context_usage",
+        Some(WidgetCategory::ModelContext),
+        Severity::Normal,
+    );
+    let ctx_warning = SpanStyleContext::new(
+        "context_usage",
+        Some(WidgetCategory::ModelContext),
+        Severity::Warning,
+    );
+    let ctx_cat = SpanStyleContext::new(
+        "model",
+        Some(WidgetCategory::ModelContext),
+        Severity::Normal,
+    );
+
+    let inst = WidgetInstance::new("context_usage");
+    let model_inst = WidgetInstance::new("model");
+
+    // use_theme_bg = false keeps bg transparent (None) across spans, widget base, and separators
+    assert_eq!(
+        resolve_widget_base_style_with_context(
+            &inst,
+            &globals,
+            InheritedColors::default(),
+            ctx_normal,
+        ),
+        ResolvedStyle {
+            fg: Some(ColorSpec::Basic(BasicColor::BrightCyan)),
+            bg: None,
+            bold: false,
+            dim: false,
+        }
+    );
+    assert_eq!(
+        resolve_separator_style(&globals),
+        ResolvedStyle {
+            fg: Some(ColorSpec::Basic(BasicColor::Blue)),
+            bg: None,
+            bold: false,
+            dim: false,
+        }
+    );
+
+    // use_theme_bg = true activates palette.bg
+    globals.use_theme_bg = true;
+    assert_eq!(
+        resolve_widget_base_style_with_context(
+            &inst,
+            &globals,
+            InheritedColors::default(),
+            ctx_warning,
+        ),
+        ResolvedStyle {
+            fg: Some(ColorSpec::Basic(BasicColor::Yellow)),
+            bg: Some(ColorSpec::Basic(BasicColor::Black)),
+            bold: false,
+            dim: false,
+        }
+    );
+    assert_eq!(
+        resolve_separator_style(&globals).bg,
+        Some(ColorSpec::Basic(BasicColor::Black))
+    );
+
+    // Category accent applies when widget has no specific entry in palette.widgets
+    assert_eq!(
+        resolve_span_style_with_context(
+            &OutputSpan::value("sonnet"),
+            &model_inst,
+            &globals,
+            InheritedColors::default(),
+            ctx_cat,
+        )
+        .fg,
+        Some(ColorSpec::Basic(BasicColor::Magenta))
+    );
+
+    // Explicit instance.fg and span.fg_hint override palette colors
+    let hinted_span = OutputSpan::value("85%").with_fg(ColorSpec::Basic(BasicColor::BrightGreen));
+    assert_eq!(
+        resolve_span_style_with_context(
+            &hinted_span,
+            &inst,
+            &globals,
+            InheritedColors::default(),
+            ctx_warning,
+        )
+        .fg,
+        Some(ColorSpec::Basic(BasicColor::BrightGreen))
+    );
+
+    let mut inst_override = WidgetInstance::new("context_usage");
+    inst_override.fg = Some(ColorSpec::Basic(BasicColor::BrightYellow));
+    inst_override.bg = Some(ColorSpec::Basic(BasicColor::Red));
+    let resolved_override = resolve_span_style_with_context(
+        &hinted_span,
+        &inst_override,
+        &globals,
+        InheritedColors::default(),
+        ctx_warning,
+    );
+    assert_eq!(
+        resolved_override.fg,
+        Some(ColorSpec::Basic(BasicColor::BrightYellow))
+    );
+    assert_eq!(
+        resolved_override.bg,
+        Some(ColorSpec::Basic(BasicColor::Red))
+    );
+
+    // Legacy resolve_span_style delegates with widget_type, None category, Severity::Normal
+    let legacy_resolved = resolve_span_style(
+        &OutputSpan::value("42%"),
+        &inst,
+        &globals,
+        InheritedColors::default(),
+    );
+    assert_eq!(
+        legacy_resolved.fg,
+        Some(ColorSpec::Basic(BasicColor::BrightCyan))
+    );
+    assert_eq!(
+        legacy_resolved.bg,
+        Some(ColorSpec::Basic(BasicColor::Black))
+    );
 }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use agy_statusline::config::{
     BasicColor, ColorLevel, ColorSpec, Config, GlobalConfig, HideCondition, LineConfig, MergeMode,
-    PaddingSpec, WidgetInstance, builtin_presets, widget_ids,
+    PaddingSpec, ThemePalette, WidgetInstance, builtin_presets, widget_ids,
 };
 use agy_statusline::ingest::{PayloadDecodeStatus, RenderContext, StdinPayload};
 use agy_statusline::render::{
@@ -1097,4 +1097,170 @@ fn stage2_merge_target_hidden_preserves_at_least_one_surviving_widget() {
     assert_eq!(truncated.lines[0].display_width, 2);
     assert_eq!(truncated.lines[0].widget_spans.len(), 1);
     assert!(truncated.lines[0].widget_spans[0].truncated);
+}
+
+#[test]
+fn layout_palette_cascade_wires_category_severity_roles_and_theme_bg() {
+    let registry = WidgetRegistry::with_builtins();
+
+    let mut palette = ThemePalette {
+        fg: Some(ColorSpec::Basic(BasicColor::White)),
+        bg: Some(ColorSpec::Basic(BasicColor::Black)),
+        muted: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
+        separator: Some(ColorSpec::Basic(BasicColor::Blue)),
+        info: Some(ColorSpec::Basic(BasicColor::Cyan)),
+        success: Some(ColorSpec::Basic(BasicColor::Green)),
+        warning: Some(ColorSpec::Basic(BasicColor::Yellow)),
+        critical: Some(ColorSpec::Basic(BasicColor::Red)),
+        ..ThemePalette::default()
+    };
+    palette.categories.insert(
+        WidgetCategory::ModelContext.id().to_owned(),
+        ColorSpec::Basic(BasicColor::Magenta),
+    );
+    palette.widgets.insert(
+        widget_ids::AGENT_STATE.to_owned(),
+        ColorSpec::Basic(BasicColor::BrightGreen),
+    );
+
+    let mut overridden_cwd = WidgetInstance::new(widget_ids::CWD);
+    overridden_cwd.fg = Some(ColorSpec::Basic(BasicColor::BrightYellow));
+
+    let mut model_inst = WidgetInstance::new(widget_ids::MODEL);
+    model_inst.label = Some("m:".to_owned());
+
+    let mut config = Config {
+        lines: vec![LineConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                model_inst,
+                overridden_cwd,
+            ],
+            ..LineConfig::default()
+        }],
+        globals: GlobalConfig {
+            default_padding: PaddingSpec::uniform(1),
+            default_separator: Some("|".to_owned()),
+            color_level: ColorLevel::Truecolor,
+            use_theme_bg: false,
+            palette: Some(palette),
+            ..GlobalConfig::default()
+        },
+        ..Config::default()
+    };
+
+    let idle_ctx = RenderContext::new(
+        StdinPayload {
+            agent_state: Some("IDLE".to_owned()),
+            cwd: Some("/Users/dev/app".to_owned()),
+            model: Some(agy_statusline::ingest::ModelPayload {
+                display_name: Some("Sonnet".to_owned()),
+                effort: Some("high".to_owned()),
+                ..Default::default()
+            }),
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        1_700_000_000_000,
+    );
+
+    // 1. use_theme_bg = false: transparent backgrounds across spans, padding, and separators
+    let transparent = render_status_line(
+        &config,
+        &idle_ctx,
+        &registry,
+        &RenderOptions::default().with_home_dir("/Users/dev"),
+    );
+    let t_line = &transparent.lines[0];
+    assert!(t_line.styled_runs.iter().all(|r| r.bg.is_none()));
+
+    // Verify per-widget accent (`agent_state` -> BrightGreen), category fallback (`model` -> Magenta),
+    // muted label/paren/effort (`m: `, `(`, `high`, `)` -> BrightBlack), separator (`|` -> Blue),
+    // and explicit instance.fg override (`cwd` -> BrightYellow)
+    let idle_val = t_line
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "IDLE")
+        .expect("IDLE run");
+    assert_eq!(idle_val.fg, Some(ColorSpec::Basic(BasicColor::BrightGreen)));
+
+    let model_label = t_line
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "m:")
+        .expect("model label run");
+    assert_eq!(
+        model_label.fg,
+        Some(ColorSpec::Basic(BasicColor::BrightBlack))
+    );
+
+    let model_val = t_line
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "Sonnet")
+        .expect("model value run");
+    assert_eq!(model_val.fg, Some(ColorSpec::Basic(BasicColor::Magenta)));
+
+    for muted_text in ["(", "high", ")"] {
+        let run = t_line
+            .styled_runs
+            .iter()
+            .find(|r| r.text == muted_text)
+            .unwrap_or_else(|| panic!("missing {muted_text:?}"));
+        assert_eq!(run.fg, Some(ColorSpec::Basic(BasicColor::BrightBlack)));
+    }
+
+    let sep_run = t_line
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "|")
+        .expect("separator run");
+    assert_eq!(sep_run.fg, Some(ColorSpec::Basic(BasicColor::Blue)));
+
+    let cwd_run = t_line
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "~/app")
+        .expect("cwd run");
+    assert_eq!(cwd_run.fg, Some(ColorSpec::Basic(BasicColor::BrightYellow)));
+
+    // 2. use_theme_bg = true + severity escalation (`Warning` and `Critical`)
+    config.globals.use_theme_bg = true;
+
+    let mut warn_ctx = idle_ctx.clone();
+    warn_ctx.payload.agent_state = Some("TOOL_CONFIRM".to_owned());
+    let warn_rendered = render_status_line(
+        &config,
+        &warn_ctx,
+        &registry,
+        &RenderOptions::default().with_home_dir("/Users/dev"),
+    );
+    let warn_line = &warn_rendered.lines[0];
+    assert!(
+        warn_line
+            .styled_runs
+            .iter()
+            .all(|r| r.bg == Some(ColorSpec::Basic(BasicColor::Black)))
+    );
+    let confirm_run = warn_line
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "TOOL_CONFIRM")
+        .expect("TOOL_CONFIRM run");
+    assert_eq!(confirm_run.fg, Some(ColorSpec::Basic(BasicColor::Yellow)));
+
+    let mut crit_ctx = idle_ctx;
+    crit_ctx.payload.agent_state = Some("ERROR".to_owned());
+    let crit_rendered = render_status_line(
+        &config,
+        &crit_ctx,
+        &registry,
+        &RenderOptions::default().with_home_dir("/Users/dev"),
+    );
+    let err_run = crit_rendered.lines[0]
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "ERROR")
+        .expect("ERROR run");
+    assert_eq!(err_run.fg, Some(ColorSpec::Basic(BasicColor::Red)));
 }

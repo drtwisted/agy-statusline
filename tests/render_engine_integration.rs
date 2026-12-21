@@ -3,15 +3,17 @@ mod harness;
 use std::path::PathBuf;
 
 use agy_statusline::config::{
-    ColorLevel, Config, LineConfig, PresetApplyOptions, PresetApplyScope, TitleConfig,
-    WidgetInstance, apply_preset, builtin_presets, widget_ids,
+    BasicColor, ColorLevel, ColorSpec, Config, LineConfig, PresetApplyOptions, PresetApplyScope,
+    ThemePalette, TitleConfig, WidgetInstance, apply_preset, builtin_presets, widget_ids,
 };
-use agy_statusline::ingest::{RenderContext, decode_stdin_payload};
+use agy_statusline::ingest::{
+    PayloadDecodeStatus, RenderContext, StdinPayload, decode_stdin_payload,
+};
 use agy_statusline::render::{
     OSC8_CLOSE, RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, display_width,
     display_width_plain, strip_ansi,
 };
-use agy_statusline::widgets::{MOCK_NOW_EPOCH_MS, MockScenario};
+use agy_statusline::widgets::{MOCK_NOW_EPOCH_MS, MockScenario, WidgetCategory};
 use serde_json::json;
 
 fn deterministic_options() -> RenderOptions {
@@ -522,4 +524,150 @@ fn golden_snapshots_for_narrow_40_wide_160_and_osc8_hyperlink() {
         snapshot_path("osc8_hyperlink_working.snap"),
         &format_render_snapshot(&status, &title),
     );
+}
+
+#[test]
+fn render_engine_applies_palette_cascade_with_theme_bg_toggle_and_preserves_none_baseline() {
+    let engine = RenderEngine::with_builtins();
+    let opts = deterministic_options().with_terminal_width(100);
+
+    let mut cwd_override = WidgetInstance::new(widget_ids::CWD);
+    cwd_override.fg = Some(ColorSpec::Basic(BasicColor::BrightYellow));
+
+    let base_config = Config {
+        lines: vec![LineConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE),
+                WidgetInstance::new(widget_ids::MODEL),
+                cwd_override,
+                WidgetInstance::new(widget_ids::FLEX_SPACER),
+                WidgetInstance::new(widget_ids::TERMINAL_WIDTH),
+            ],
+            ..LineConfig::default()
+        }],
+        ..Config::default()
+    };
+
+    let ctx = RenderContext::new(
+        StdinPayload {
+            agent_state: Some("ERROR".to_owned()),
+            cwd: Some("/Users/dev/project".to_owned()),
+            terminal_width: Some(100),
+            model: Some(agy_statusline::ingest::ModelPayload {
+                display_name: Some("Opus".to_owned()),
+                effort: Some("high".to_owned()),
+                ..Default::default()
+            }),
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        MOCK_NOW_EPOCH_MS,
+    );
+
+    // 1. Baseline with palette = None matches un-themed rendering identically
+    let baseline_a = engine.render_status_line(&base_config, &ctx, &opts);
+    assert_status_invariants("palette_none", &base_config, &baseline_a, Some(100));
+    assert!(
+        baseline_a.lines[0]
+            .styled_runs
+            .iter()
+            .all(|r| r.bg.is_none())
+    );
+
+    // 2. Active ThemePalette with use_theme_bg = false keeps backgrounds transparent
+    let mut palette = ThemePalette {
+        fg: Some(ColorSpec::Basic(BasicColor::White)),
+        bg: Some(ColorSpec::Basic(BasicColor::Black)),
+        muted: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
+        separator: Some(ColorSpec::Basic(BasicColor::Blue)),
+        critical: Some(ColorSpec::Basic(BasicColor::Red)),
+        ..ThemePalette::default()
+    };
+    palette.categories.insert(
+        WidgetCategory::ModelContext.id().to_owned(),
+        ColorSpec::Basic(BasicColor::Cyan),
+    );
+    palette.widgets.insert(
+        widget_ids::TERMINAL_WIDTH.to_owned(),
+        ColorSpec::Basic(BasicColor::Green),
+    );
+
+    let mut themed_transparent = base_config.clone();
+    themed_transparent.globals.palette = Some(palette);
+    themed_transparent.globals.use_theme_bg = false;
+
+    let trans_out = engine.render_status_line(&themed_transparent, &ctx, &opts);
+    assert_status_invariants(
+        "palette_transparent",
+        &themed_transparent,
+        &trans_out,
+        Some(100),
+    );
+    assert!(
+        trans_out.lines[0]
+            .styled_runs
+            .iter()
+            .all(|r| r.bg.is_none())
+    );
+
+    let err_run = trans_out.lines[0]
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "ERROR")
+        .expect("ERROR run");
+    assert_eq!(err_run.fg, Some(ColorSpec::Basic(BasicColor::Red)));
+
+    let model_run = trans_out.lines[0]
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "Opus")
+        .expect("Opus run");
+    assert_eq!(model_run.fg, Some(ColorSpec::Basic(BasicColor::Cyan)));
+
+    let effort_run = trans_out.lines[0]
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "high")
+        .expect("high effort run");
+    assert_eq!(
+        effort_run.fg,
+        Some(ColorSpec::Basic(BasicColor::BrightBlack))
+    );
+
+    let cwd_run = trans_out.lines[0]
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "~/project")
+        .expect("cwd run");
+    assert_eq!(cwd_run.fg, Some(ColorSpec::Basic(BasicColor::BrightYellow)));
+
+    let term_w_run = trans_out.lines[0]
+        .styled_runs
+        .iter()
+        .find(|r| r.text.contains("100"))
+        .expect("terminal_width run");
+    assert_eq!(term_w_run.fg, Some(ColorSpec::Basic(BasicColor::Green)));
+
+    // 3. use_theme_bg = true fills widget spans, padding, and separators with palette.bg
+    // while leaving FlexSpacer gaps transparent (ResolvedStyle::NONE)
+    let mut themed_bg = themed_transparent;
+    themed_bg.globals.use_theme_bg = true;
+    let bg_out = engine.render_status_line(&themed_bg, &ctx, &opts);
+    assert_status_invariants("palette_theme_bg", &themed_bg, &bg_out, Some(100));
+
+    let line = &bg_out.lines[0];
+    assert!(line.ansi.contains(";40m") || line.ansi.contains("[40m"));
+    for run in &line.styled_runs {
+        if run.widget_index.is_some() || run.text == " | " {
+            assert_eq!(
+                run.bg,
+                Some(ColorSpec::Basic(BasicColor::Black)),
+                "expected theme bg on run {:?}",
+                run.text
+            );
+        } else {
+            // FlexSpacer gap stays unstyled (ResolvedStyle::NONE)
+            assert_eq!(run.bg, None);
+        }
+    }
 }
