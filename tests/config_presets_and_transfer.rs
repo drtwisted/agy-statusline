@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use agy_statusline::config::{
     BasicColor, CURRENT_SCHEMA_VERSION, ColorLevel, ColorSpec, Config, HideCondition, ImportMode,
-    ImportSafetyWarning, LOCAL_METADATA_KEY, LineConfig, MigrationError, NumberFormatConfig,
-    NumberFormatMode, PaddingSpec, PresetApplyOptions, PresetApplyScope, PresetNotice,
-    PresetSource, TitleConfig, TransferError, VisualGlobals, WidgetInstance, apply_preset,
-    builtin_presets, export_portable, import_config, inspect_import_safety, list_presets,
-    presets_dir_for_config, widget_ids,
+    ImportSafetyWarning, LOCAL_METADATA_KEY, LineConfig, MigrationError, NerdFontMode,
+    NumberFormatConfig, NumberFormatMode, PaddingSpec, Preset, PresetApplyOptions,
+    PresetApplyScope, PresetNotice, PresetSource, ThemeKind, ThemePalette, TitleConfig,
+    TransferError, VisualGlobals, WidgetInstance, apply_preset, builtin_presets, export_portable,
+    import_config, inspect_import_safety, list_presets, presets_dir_for_config, widget_ids,
 };
+use agy_statusline::widgets::WidgetCategory;
 use serde_json::{Value, json};
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -477,4 +478,283 @@ fn pre_import_safety_inspection_flags_custom_commands_in_lines_title_and_root() 
     let imported = import_config(&Config::default(), payload, ImportMode::Merge)
         .expect("import with custom_command metadata parses cleanly with warnings");
     assert_eq!(imported.safety_warnings, inspected);
+}
+
+#[test]
+fn builtin_kinds_and_by_kind_filter_preserve_catalog_order() {
+    let catalog = list_presets(None);
+
+    let layout_ids: Vec<&str> = catalog
+        .by_kind(ThemeKind::Layout)
+        .into_iter()
+        .map(|p| p.id.as_str())
+        .collect();
+    assert_eq!(
+        layout_ids,
+        vec!["default", "minimal", "compact", "detailed"]
+    );
+
+    let compound_ids: Vec<&str> = catalog
+        .by_kind(ThemeKind::Compound)
+        .into_iter()
+        .map(|p| p.id.as_str())
+        .collect();
+    assert_eq!(compound_ids, vec!["high-contrast", "nerd-font"]);
+
+    assert!(catalog.by_kind(ThemeKind::Color).is_empty());
+}
+
+#[test]
+fn orthogonal_layout_and_color_preset_composition_preserves_user_preferences() {
+    let palette = ThemePalette {
+        fg: Some(ColorSpec::Rgb {
+            r: 0xc0,
+            g: 0xca,
+            b: 0xf5,
+        }),
+        bg: Some(ColorSpec::Rgb {
+            r: 0x1a,
+            g: 0x1b,
+            b: 0x26,
+        }),
+        muted: Some(ColorSpec::Ansi256(245)),
+        separator: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
+        info: Some(ColorSpec::Basic(BasicColor::Cyan)),
+        success: Some(ColorSpec::Basic(BasicColor::Green)),
+        warning: Some(ColorSpec::Basic(BasicColor::Yellow)),
+        critical: Some(ColorSpec::Basic(BasicColor::Red)),
+        categories: BTreeMap::from([(
+            WidgetCategory::GitVcs.id().to_owned(),
+            ColorSpec::Basic(BasicColor::BrightGreen),
+        )]),
+        widgets: BTreeMap::from([(
+            widget_ids::MODEL.to_owned(),
+            ColorSpec::Basic(BasicColor::BrightMagenta),
+        )]),
+    };
+
+    let color_preset = Preset {
+        id: "tokyo-night".to_owned(),
+        name: "Tokyo Night".to_owned(),
+        description: "Color palette theme".to_owned(),
+        tags: vec!["color".to_owned()],
+        kind: ThemeKind::Color,
+        source: PresetSource::BuiltIn,
+        lines: Vec::new(),
+        title: None,
+        visual_globals: VisualGlobals {
+            fg: Some(ColorSpec::Basic(BasicColor::White)),
+            bg: Some(ColorSpec::Basic(BasicColor::Black)),
+            inherit_colors: true,
+            global_bold: false,
+            palette: Some(palette.clone()),
+            ..VisualGlobals::default()
+        },
+    };
+
+    let mut custom = Config {
+        lines: vec![LineConfig {
+            widgets: vec![WidgetInstance::new(widget_ids::CWD)],
+            ..Default::default()
+        }],
+        title: TitleConfig {
+            widgets: vec![WidgetInstance::new(widget_ids::MODEL)],
+            separator: Some(" :: ".to_owned()),
+            max_length: Some(60),
+            extra: BTreeMap::new(),
+        },
+        ..Config::default()
+    };
+    custom.globals.default_separator = Some(" -> ".to_owned());
+    custom.globals.default_padding = PaddingSpec::new(2, 2);
+    custom.globals.use_theme_bg = true;
+    custom.globals.nerd_font = NerdFontMode::On;
+    custom.globals.color_level = ColorLevel::Truecolor;
+    custom.globals.number_format = NumberFormatConfig {
+        mode: NumberFormatMode::Precise,
+        decimals: Some(2),
+    };
+
+    // Applying a color preset preserves lines, title, structural globals, and user preferences,
+    // and emits no TitlePreserved notice.
+    let color_res = apply_preset(&custom, &color_preset, PresetApplyOptions::default());
+    assert!(color_res.notices.is_empty());
+    assert_eq!(color_res.config.lines, custom.lines);
+    assert_eq!(color_res.config.title, custom.title);
+    assert_eq!(
+        color_res.config.globals.default_separator.as_deref(),
+        Some(" -> ")
+    );
+    assert_eq!(
+        color_res.config.globals.default_padding,
+        PaddingSpec::new(2, 2)
+    );
+    assert_eq!(color_res.config.globals.palette, Some(palette.clone()));
+    assert!(color_res.config.globals.use_theme_bg);
+    assert_eq!(color_res.config.globals.nerd_font, NerdFontMode::On);
+    assert_eq!(color_res.config.globals.color_level, ColorLevel::Truecolor);
+    assert_eq!(
+        color_res.config.globals.number_format,
+        custom.globals.number_format
+    );
+
+    // Applying `detailed` (ThemeKind::Layout) afterwards preserves active palette/colors and prefs,
+    // while emitting a TitlePreserved notice.
+    let detailed = list_presets(None).get("detailed").unwrap().clone();
+    let layout_res = apply_preset(&color_res.config, &detailed, PresetApplyOptions::default());
+    assert_eq!(layout_res.config.lines, detailed.lines);
+    assert_eq!(layout_res.config.title, custom.title);
+    assert_eq!(layout_res.config.globals.palette, Some(palette));
+    assert_eq!(
+        layout_res.config.globals.fg,
+        Some(ColorSpec::Basic(BasicColor::White))
+    );
+    assert_eq!(
+        layout_res.config.globals.bg,
+        Some(ColorSpec::Basic(BasicColor::Black))
+    );
+    assert!(layout_res.config.globals.use_theme_bg);
+    assert_eq!(layout_res.config.globals.nerd_font, NerdFontMode::On);
+    assert_eq!(layout_res.config.globals.color_level, ColorLevel::Truecolor);
+    assert_eq!(
+        layout_res.config.globals.number_format,
+        custom.globals.number_format
+    );
+    assert_eq!(layout_res.notices.len(), 1);
+    assert!(matches!(
+        &layout_res.notices[0],
+        PresetNotice::TitlePreserved { preset_id, .. } if preset_id == "detailed"
+    ));
+}
+
+#[test]
+fn user_presets_support_color_only_legacy_compound_and_top_level_or_nested_palette() {
+    let temp = TempDirGuard::new("user_color_and_legacy");
+    let presets_dir = temp.path().join("presets");
+    fs::create_dir_all(&presets_dir).unwrap();
+
+    fs::write(
+        presets_dir.join("legacy.json"),
+        r#"{
+            "lines": [{ "widgets": [{ "type": "agent_state" }, { "type": "cwd" }] }]
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        presets_dir.join("my-colors.json"),
+        r##"{
+            "name": "My Colors",
+            "kind": "color",
+            "palette": {
+                "fg": "#d8dee9",
+                "bg": "#2e3440",
+                "warning": "bright_yellow",
+                "widgets": { "model": "bright_cyan" }
+            }
+        }"##,
+    )
+    .unwrap();
+    fs::write(
+        presets_dir.join("nested-globals-color.json"),
+        r#"{
+            "kind": "color",
+            "globals": {
+                "palette": {
+                    "success": "green"
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        presets_dir.join("missing-lines.json"),
+        r#"{
+            "name": "Missing Lines Compound"
+        }"#,
+    )
+    .unwrap();
+
+    let catalog = list_presets(Some(&presets_dir));
+    assert_eq!(catalog.diagnostics.len(), 1);
+    assert_eq!(
+        catalog.diagnostics[0].path,
+        presets_dir.join("missing-lines.json")
+    );
+
+    let legacy = catalog.get("legacy").expect("legacy preset loaded");
+    assert_eq!(legacy.kind, ThemeKind::Compound);
+    assert_eq!(legacy.lines.len(), 1);
+
+    let my_colors = catalog.get("my-colors").expect("my-colors preset loaded");
+    assert_eq!(my_colors.kind, ThemeKind::Color);
+    assert!(my_colors.lines.is_empty());
+    assert_eq!(
+        my_colors
+            .visual_globals
+            .palette
+            .as_ref()
+            .and_then(|p| p.warning),
+        Some(ColorSpec::Basic(BasicColor::BrightYellow))
+    );
+
+    let color_ids: Vec<&str> = catalog
+        .by_kind(ThemeKind::Color)
+        .into_iter()
+        .map(|p| p.id.as_str())
+        .collect();
+    assert_eq!(color_ids, vec!["my-colors", "nested-globals-color"]);
+}
+
+#[test]
+fn portable_export_and_import_preserve_palette_use_theme_bg_and_nerd_font() {
+    let mut cfg = Config::default();
+    cfg.globals.nerd_font = NerdFontMode::On;
+    cfg.globals.use_theme_bg = true;
+    cfg.globals.palette = Some(ThemePalette {
+        fg: Some(ColorSpec::Rgb {
+            r: 0xeb,
+            g: 0xdb,
+            b: 0xb2,
+        }),
+        bg: Some(ColorSpec::Rgb {
+            r: 0x28,
+            g: 0x28,
+            b: 0x28,
+        }),
+        categories: BTreeMap::from([(
+            WidgetCategory::UsageBudget.id().to_owned(),
+            ColorSpec::Basic(BasicColor::BrightYellow),
+        )]),
+        widgets: BTreeMap::from([(
+            widget_ids::QUOTA.to_owned(),
+            ColorSpec::Basic(BasicColor::BrightGreen),
+        )]),
+        ..ThemePalette::default()
+    });
+    cfg.extra.insert(
+        LOCAL_METADATA_KEY.to_owned(),
+        json!({ "machine": "local-only" }),
+    );
+
+    let exported = export_portable(&cfg).expect("export portable theme config");
+    let raw: Value = serde_json::from_str(&exported).unwrap();
+    assert!(raw.get(LOCAL_METADATA_KEY).is_none());
+    assert_eq!(raw["globals"]["nerd_font"], json!("on"));
+    assert_eq!(raw["globals"]["use_theme_bg"], json!(true));
+    assert!(raw["globals"]["palette"].is_object());
+
+    let imported = import_config(&Config::default(), &exported, ImportMode::Replace)
+        .expect("import exported theme config");
+    assert_eq!(imported.config.globals.palette, cfg.globals.palette);
+    assert!(imported.config.globals.use_theme_bg);
+    assert_eq!(imported.config.globals.nerd_font, NerdFontMode::On);
+    assert!(!imported.config.extra.contains_key(LOCAL_METADATA_KEY));
+
+    // RFC 7396 Merge can clear palette with null while preserving nerd_font/use_theme_bg.
+    let reset_patch = r#"{ "globals": { "palette": null } }"#;
+    let merged = import_config(&imported.config, reset_patch, ImportMode::Merge)
+        .expect("merge null palette reset");
+    assert_eq!(merged.config.globals.palette, None);
+    assert!(merged.config.globals.use_theme_bg);
+    assert_eq!(merged.config.globals.nerd_font, NerdFontMode::On);
 }

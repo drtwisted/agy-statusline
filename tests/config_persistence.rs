@@ -1,13 +1,16 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agy_statusline::config::{
-    CURRENT_SCHEMA_VERSION, Config, ConfigDiagnosticKind, ConfigStatus, DEGRADED_CONFIG_BADGE,
-    LineConfig, SaveError, SaveOptions, WidgetInstance, load_config, presets_dir_for_config,
-    resolve_config_path_with_env, save_config, widget_ids,
+    BasicColor, CURRENT_SCHEMA_VERSION, ColorSpec, Config, ConfigDiagnosticKind, ConfigStatus,
+    DEGRADED_CONFIG_BADGE, LineConfig, NerdFontMode, SaveError, SaveOptions, ThemePalette,
+    WidgetInstance, load_config, presets_dir_for_config, resolve_config_path_with_env, save_config,
+    widget_ids,
 };
+use agy_statusline::widgets::WidgetCategory;
 use serde_json::json;
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -445,4 +448,64 @@ fn save_and_load_preserves_widget_labels_empty_override_and_legacy_options() {
     let legacy_widget = &legacy_loaded.config.lines[0].widgets[0];
     assert_eq!(legacy_widget.label, None);
     assert_eq!(legacy_widget.options.get("label"), Some(&json!("elapsed")));
+}
+
+#[test]
+fn save_and_load_preserves_palette_use_theme_bg_and_nerd_font_atomically() {
+    let temp = TempDirGuard::new("theme_palette_roundtrip");
+    let config_path = temp.path().join("settings.json");
+
+    let mut cfg = Config::default();
+    cfg.globals.nerd_font = NerdFontMode::On;
+    cfg.globals.use_theme_bg = true;
+    cfg.globals.palette = Some(ThemePalette {
+        fg: Some(ColorSpec::Rgb {
+            r: 0xd8,
+            g: 0xde,
+            b: 0xe9,
+        }),
+        bg: Some(ColorSpec::Rgb {
+            r: 0x2e,
+            g: 0x34,
+            b: 0x40,
+        }),
+        muted: Some(ColorSpec::Ansi256(243)),
+        separator: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
+        info: Some(ColorSpec::Basic(BasicColor::Cyan)),
+        success: Some(ColorSpec::Basic(BasicColor::Green)),
+        warning: Some(ColorSpec::Basic(BasicColor::Yellow)),
+        critical: Some(ColorSpec::Basic(BasicColor::Red)),
+        categories: BTreeMap::from([(
+            WidgetCategory::GitVcs.id().to_owned(),
+            ColorSpec::Basic(BasicColor::BrightGreen),
+        )]),
+        widgets: BTreeMap::from([(
+            widget_ids::MODEL.to_owned(),
+            ColorSpec::Basic(BasicColor::BrightCyan),
+        )]),
+    });
+
+    save_config(&config_path, &cfg, SaveOptions::default()).expect("save theme config");
+
+    let loaded = load_config(&config_path);
+    assert_eq!(loaded.status, ConfigStatus::Healthy);
+    assert_eq!(loaded.config, cfg);
+
+    // Invalid ColorSpec inside palette on disk must degrade safely without touching the file.
+    let invalid_path = temp.path().join("invalid_palette.json");
+    let invalid_raw = r##"{
+  "schemaVersion": 1,
+  "globals": {
+    "palette": {
+      "fg": "#badhex"
+    }
+  }
+}"##;
+    fs::write(&invalid_path, invalid_raw).expect("write invalid palette config");
+    let invalid_loaded = load_config(&invalid_path);
+    assert!(matches!(
+        invalid_loaded.status,
+        ConfigStatus::Degraded(ref diag) if diag.kind == ConfigDiagnosticKind::ValidationError
+    ));
+    assert_eq!(fs::read_to_string(&invalid_path).unwrap(), invalid_raw);
 }

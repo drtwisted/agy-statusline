@@ -1,9 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agy_statusline::config::{
     BasicColor, CURRENT_SCHEMA_VERSION, ColorLevel, ColorSpec, Config, HideCondition, MergeMode,
-    NumberFormatConfig, NumberFormatMode, PaddingSpec, widget_ids,
+    NerdFontMode, NumberFormatConfig, NumberFormatMode, PaddingSpec, ThemePalette, widget_ids,
 };
+use agy_statusline::widgets::WidgetCategory;
+use serde_json::json;
 
 #[test]
 fn canonical_widget_ids_are_unique_and_snake_case() {
@@ -132,6 +134,9 @@ fn zero_config_default_matches_expected_layout_and_round_trips() {
             decimals: None,
         }
     );
+    assert_eq!(cfg.globals.nerd_font, NerdFontMode::Auto);
+    assert!(!cfg.globals.use_theme_bg);
+    assert_eq!(cfg.globals.palette, None);
 
     for widget in cfg
         .lines
@@ -143,6 +148,9 @@ fn zero_config_default_matches_expected_layout_and_round_trips() {
     }
 
     let serialized = serde_json::to_string_pretty(&cfg).expect("serialize default config");
+    let serialized_val: serde_json::Value =
+        serde_json::from_str(&serialized).expect("parse serialized default config");
+    assert!(serialized_val["globals"].get("palette").is_none());
     let deserialized: Config =
         serde_json::from_str(&serialized).expect("deserialize default config");
     assert_eq!(deserialized, cfg);
@@ -156,4 +164,86 @@ fn public_reexports_support_all_value_types() {
         serde_json::from_str::<MergeMode>("\"merge_no_padding\"").unwrap(),
         MergeMode::MergeNoPadding
     );
+    assert_eq!(
+        serde_json::from_str::<NerdFontMode>("\"on\"").unwrap(),
+        NerdFontMode::On
+    );
+}
+
+#[test]
+fn theme_palette_use_theme_bg_and_nerd_font_round_trip_and_reject_invalid_colors() {
+    let legacy_v1: Config = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "lines": [{ "widgets": [{ "type": "cwd" }] }],
+        "globals": {
+            "default_separator": " :: "
+        }
+    }))
+    .expect("legacy v1 config without theme palette fields should deserialize");
+    assert_eq!(legacy_v1.globals.palette, None);
+    assert!(!legacy_v1.globals.use_theme_bg);
+    assert_eq!(legacy_v1.globals.nerd_font, NerdFontMode::Auto);
+
+    let mut cfg = Config::default();
+    cfg.globals.nerd_font = NerdFontMode::On;
+    cfg.globals.use_theme_bg = true;
+    cfg.globals.palette = Some(ThemePalette {
+        fg: Some(ColorSpec::Rgb {
+            r: 0xc0,
+            g: 0xca,
+            b: 0xf5,
+        }),
+        bg: Some(ColorSpec::Rgb {
+            r: 0x1a,
+            g: 0x1b,
+            b: 0x26,
+        }),
+        muted: Some(ColorSpec::Ansi256(244)),
+        separator: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
+        info: Some(ColorSpec::Basic(BasicColor::BrightBlue)),
+        success: Some(ColorSpec::Basic(BasicColor::BrightGreen)),
+        warning: Some(ColorSpec::Basic(BasicColor::BrightYellow)),
+        critical: Some(ColorSpec::Basic(BasicColor::BrightRed)),
+        categories: BTreeMap::from([
+            (
+                WidgetCategory::GitVcs.id().to_owned(),
+                ColorSpec::Basic(BasicColor::Green),
+            ),
+            (
+                WidgetCategory::ModelContext.id().to_owned(),
+                ColorSpec::Ansi256(141),
+            ),
+        ]),
+        widgets: BTreeMap::from([
+            (
+                widget_ids::AGENT_STATE.to_owned(),
+                ColorSpec::Basic(BasicColor::Cyan),
+            ),
+            (
+                widget_ids::COST.to_owned(),
+                ColorSpec::Basic(BasicColor::Yellow),
+            ),
+        ]),
+    });
+
+    let serialized = serde_json::to_value(&cfg).expect("serialize full theme config");
+    assert_eq!(serialized["schemaVersion"], json!(1));
+    assert_eq!(serialized["globals"]["nerd_font"], json!("on"));
+    assert_eq!(serialized["globals"]["use_theme_bg"], json!(true));
+
+    let round_tripped: Config =
+        serde_json::from_value(serialized).expect("deserialize full theme config");
+    assert_eq!(round_tripped, cfg);
+
+    let invalid_json = json!({
+        "schemaVersion": 1,
+        "globals": {
+            "palette": {
+                "widgets": {
+                    "model": "not_a_valid_color"
+                }
+            }
+        }
+    });
+    assert!(serde_json::from_value::<Config>(invalid_json).is_err());
 }
