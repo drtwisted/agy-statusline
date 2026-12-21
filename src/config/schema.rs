@@ -619,9 +619,76 @@ impl Default for TitleConfig {
     }
 }
 
+/// Controls whether Nerd Font glyphs are used when rendering widgets and separators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NerdFontMode {
+    /// Automatically detect whether Nerd Font glyphs should be used.
+    #[default]
+    Auto,
+    /// Force-enable Nerd Font glyphs.
+    On,
+    /// Force-disable Nerd Font glyphs and use ASCII/plain fallbacks.
+    Off,
+}
+
+/// Semantic color palette applied across base text, severities, widget categories, and widgets.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemePalette {
+    /// Default foreground color for unstyled widget text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<ColorSpec>,
+    /// Default background color for the status bar surface.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<ColorSpec>,
+    /// Muted foreground color for labels, units, and secondary metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted: Option<ColorSpec>,
+    /// Foreground color for separators between widgets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub separator: Option<ColorSpec>,
+    /// Accent color for informational severity spans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<ColorSpec>,
+    /// Accent color for healthy/success severity spans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success: Option<ColorSpec>,
+    /// Accent color for warning severity spans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<ColorSpec>,
+    /// Accent color for critical/error severity spans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub critical: Option<ColorSpec>,
+    /// Category-level foreground accents keyed by canonical `WidgetCategory::id()`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub categories: BTreeMap<String, ColorSpec>,
+    /// Widget-level foreground accents keyed by canonical widget ID (`widget_ids::*`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub widgets: BTreeMap<String, ColorSpec>,
+}
+
+impl ThemePalette {
+    /// Returns `true` if no palette colors, category accents, or widget accents are configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.fg.is_none()
+            && self.bg.is_none()
+            && self.muted.is_none()
+            && self.separator.is_none()
+            && self.info.is_none()
+            && self.success.is_none()
+            && self.warning.is_none()
+            && self.critical.is_none()
+            && self.categories.is_empty()
+            && self.widgets.is_empty()
+    }
+}
+
 /// Global visual and formatting defaults applied across status bar lines.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct GlobalConfig {
     /// Default horizontal cell padding applied to widgets.
     pub default_padding: PaddingSpec,
@@ -643,6 +710,13 @@ pub struct GlobalConfig {
     pub color_level: ColorLevel,
     /// Default numeric formatting applied when a widget does not override it.
     pub number_format: NumberFormatConfig,
+    /// Nerd Font icon rendering mode (`auto`, `on`, or `off`).
+    pub nerd_font: NerdFontMode,
+    /// Apply the active theme's background color across status bar padding and segments.
+    pub use_theme_bg: bool,
+    /// Optional semantic theme palette supplying base, severity, category, and widget colors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub palette: Option<ThemePalette>,
     /// Forward-compatible container for unrecognized v2+ global fields.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
@@ -660,6 +734,9 @@ impl Default for GlobalConfig {
             bg: None,
             color_level: ColorLevel::Auto,
             number_format: NumberFormatConfig::default(),
+            nerd_font: NerdFontMode::Auto,
+            use_theme_bg: false,
+            palette: None,
             extra: BTreeMap::new(),
         }
     }
@@ -1036,6 +1113,34 @@ mod tests {
                     mode: NumberFormatMode::Compact,
                     decimals: Some(1),
                 },
+                nerd_font: NerdFontMode::On,
+                use_theme_bg: true,
+                palette: Some(ThemePalette {
+                    fg: Some(ColorSpec::Rgb {
+                        r: 0xcd,
+                        g: 0xd6,
+                        b: 0xf4,
+                    }),
+                    bg: Some(ColorSpec::Rgb {
+                        r: 0x1e,
+                        g: 0x1e,
+                        b: 0x2e,
+                    }),
+                    muted: Some(ColorSpec::Ansi256(245)),
+                    separator: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
+                    info: Some(ColorSpec::Basic(BasicColor::BrightCyan)),
+                    success: Some(ColorSpec::Basic(BasicColor::BrightGreen)),
+                    warning: Some(ColorSpec::Basic(BasicColor::BrightYellow)),
+                    critical: Some(ColorSpec::Basic(BasicColor::BrightRed)),
+                    categories: BTreeMap::from([(
+                        "git_vcs".to_owned(),
+                        ColorSpec::Basic(BasicColor::Green),
+                    )]),
+                    widgets: BTreeMap::from([(
+                        widget_ids::MODEL.to_owned(),
+                        ColorSpec::Basic(BasicColor::Magenta),
+                    )]),
+                }),
                 extra: BTreeMap::new(),
             },
             extra: BTreeMap::new(),
@@ -1261,5 +1366,81 @@ mod tests {
             legacy_widget.extra.get("future_widget_field"),
             Some(&json!({ "nested": 1 }))
         );
+    }
+
+    #[test]
+    fn nerd_font_mode_and_theme_palette_defaults_serialization_and_validation() {
+        assert_eq!(NerdFontMode::default(), NerdFontMode::Auto);
+        for (mode, expected) in [
+            (NerdFontMode::Auto, "\"auto\""),
+            (NerdFontMode::On, "\"on\""),
+            (NerdFontMode::Off, "\"off\""),
+        ] {
+            assert_eq!(serde_json::to_string(&mode).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_str::<NerdFontMode>(expected).unwrap(),
+                mode
+            );
+        }
+        assert!(serde_json::from_str::<NerdFontMode>("\"always\"").is_err());
+
+        let empty_palette = ThemePalette::default();
+        assert!(empty_palette.is_empty());
+        assert_eq!(serde_json::to_string(&empty_palette).unwrap(), "{}");
+        assert_eq!(
+            serde_json::from_str::<ThemePalette>("{}").unwrap(),
+            empty_palette
+        );
+
+        let mut palette = ThemePalette {
+            fg: Some(ColorSpec::Basic(BasicColor::White)),
+            ..ThemePalette::default()
+        };
+        assert!(!palette.is_empty());
+        palette
+            .categories
+            .insert("model_context".to_owned(), ColorSpec::Ansi256(75));
+        palette.widgets.insert(
+            widget_ids::COST.to_owned(),
+            ColorSpec::Basic(BasicColor::Yellow),
+        );
+        let palette_val = serde_json::to_value(&palette).unwrap();
+        assert!(palette_val.get("bg").is_none());
+        assert_eq!(
+            serde_json::from_value::<ThemePalette>(palette_val).unwrap(),
+            palette
+        );
+
+        // Invalid ColorSpec entries anywhere inside ThemePalette must fail cleanly.
+        let invalid_palettes = [
+            r#"{"fg": "not_a_color"}"#,
+            r##"{"critical": "#123"}"##,
+            r#"{"categories": {"git_vcs": 256}}"#,
+            r##"{"widgets": {"model": "#zzzzzz"}}"##,
+        ];
+        for raw in invalid_palettes {
+            assert!(
+                serde_json::from_str::<ThemePalette>(raw).is_err(),
+                "expected invalid ColorSpec error for {raw}"
+            );
+        }
+
+        // Default Config omits globals.palette while legacy v1 JSON populates schema defaults.
+        let default_val = serde_json::to_value(Config::default()).unwrap();
+        assert!(default_val["globals"].get("palette").is_none());
+        assert_eq!(default_val["globals"]["nerd_font"], json!("auto"));
+        assert_eq!(default_val["globals"]["use_theme_bg"], json!(false));
+
+        let legacy_cfg: Config = serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "globals": {
+                "minimalist": true
+            }
+        }))
+        .unwrap();
+        assert_eq!(legacy_cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(legacy_cfg.globals.palette, None);
+        assert!(!legacy_cfg.globals.use_theme_bg);
+        assert_eq!(legacy_cfg.globals.nerd_font, NerdFontMode::Auto);
     }
 }

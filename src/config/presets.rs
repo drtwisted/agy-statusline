@@ -11,8 +11,21 @@ use serde_json::{Value, json};
 
 use super::schema::{
     BasicColor, CURRENT_SCHEMA_VERSION, ColorSpec, Config, GlobalConfig, HideCondition, LineConfig,
-    PaddingSpec, TitleConfig, WidgetInstance, widget_ids,
+    PaddingSpec, ThemePalette, TitleConfig, WidgetInstance, widget_ids,
 };
+
+/// Classification of a [`Preset`] controlling which configuration dimensions it updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeKind {
+    /// Updates widget lines and structural layout globals while keeping active colors and palette.
+    Layout,
+    /// Updates semantic palette and color globals while keeping widget lines, title, and layout globals.
+    Color,
+    /// Updates both layout and color dimensions (default for legacy or unspecified presets).
+    #[default]
+    Compound,
+}
 
 /// Origin of a [`Preset`] entry in a [`PresetCatalog`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,9 +42,9 @@ pub enum PresetSource {
 
 /// Visual subset of [`GlobalConfig`] controlled by presets.
 ///
-/// Deliberately excludes terminal capability and formatting preferences (`color_level`,
-/// `number_format`, and `extra`) so applying a visual theme does not clobber them unless
-/// [`PresetApplyScope::FullReset`] is explicitly requested.
+/// Deliberately excludes terminal capability and user environment preferences (`use_theme_bg`,
+/// `nerd_font`, `color_level`, `number_format`, and `extra`) so applying a visual theme does not
+/// clobber them unless [`PresetApplyScope::FullReset`] is explicitly requested.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VisualGlobals {
@@ -51,6 +64,9 @@ pub struct VisualGlobals {
     /// Optional global background color override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bg: Option<ColorSpec>,
+    /// Optional semantic theme palette override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub palette: Option<ThemePalette>,
 }
 
 impl Default for VisualGlobals {
@@ -69,23 +85,37 @@ impl From<&GlobalConfig> for VisualGlobals {
             minimalist: globals.minimalist,
             fg: globals.fg,
             bg: globals.bg,
+            palette: globals.palette.clone(),
         }
     }
 }
 
 impl VisualGlobals {
-    /// Applies these visual defaults onto `globals` while leaving `color_level`, `number_format`,
-    /// and `extra` intact.
-    pub fn apply_to(&self, globals: &mut GlobalConfig) {
+    /// Applies structural layout defaults (`default_padding`, `default_separator`, `minimalist`)
+    /// onto `globals` while preserving color, palette, and non-visual preferences.
+    pub fn apply_layout_to(&self, globals: &mut GlobalConfig) {
         globals.default_padding = self.default_padding;
         globals
             .default_separator
             .clone_from(&self.default_separator);
-        globals.inherit_colors = self.inherit_colors;
-        globals.global_bold = self.global_bold;
         globals.minimalist = self.minimalist;
+    }
+
+    /// Applies color and palette defaults (`palette`, `fg`, `bg`, `inherit_colors`, `global_bold`)
+    /// onto `globals` while preserving structural layout and non-visual preferences.
+    pub fn apply_color_to(&self, globals: &mut GlobalConfig) {
+        globals.palette.clone_from(&self.palette);
         globals.fg = self.fg;
         globals.bg = self.bg;
+        globals.inherit_colors = self.inherit_colors;
+        globals.global_bold = self.global_bold;
+    }
+
+    /// Applies both layout and color visual defaults onto `globals` while leaving
+    /// `use_theme_bg`, `nerd_font`, `color_level`, `number_format`, and `extra` intact.
+    pub fn apply_to(&self, globals: &mut GlobalConfig) {
+        self.apply_layout_to(globals);
+        self.apply_color_to(globals);
     }
 }
 
@@ -100,6 +130,9 @@ pub struct Preset {
     pub description: String,
     /// Searchable classification tags (e.g., `"1-line"`, `"nerd-font"`).
     pub tags: Vec<String>,
+    /// Classification controlling whether this preset updates layout, color, or both.
+    #[serde(default)]
+    pub kind: ThemeKind,
     /// Whether this preset came from built-in defaults or a user file.
     pub source: PresetSource,
     /// Ordered status bar lines defined by this preset.
@@ -140,19 +173,30 @@ impl PresetCatalog {
     pub fn get(&self, id: &str) -> Option<&Preset> {
         self.presets.iter().find(|preset| preset.id == id)
     }
+
+    /// Returns references to all presets matching `kind`, preserving catalog order.
+    #[must_use]
+    pub fn by_kind(&self, kind: ThemeKind) -> Vec<&Preset> {
+        self.presets
+            .iter()
+            .filter(|preset| preset.kind == kind)
+            .collect()
+    }
 }
 
 /// Scope controlling which parts of a [`Config`] are updated by [`apply_preset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PresetApplyScope {
-    /// Replace `lines` and visual `globals`; preserve `color_level`, `number_format`, and `extra`.
+    /// Replace kind-relevant `lines` and visual `globals`; preserve `use_theme_bg`, `nerd_font`,
+    /// `color_level`, `number_format`, and `extra`.
     #[default]
     LayoutAndVisual,
-    /// Update only visual `globals`, preserving existing `lines`, `color_level`, `number_format`,
-    /// and `extra`.
+    /// Update only kind-relevant visual `globals`, preserving existing `lines`, `use_theme_bg`,
+    /// `nerd_font`, `color_level`, `number_format`, and `extra`.
     VisualOnly,
-    /// Reset `lines` and all `globals` (including `color_level`, `number_format`, and clearing
-    /// `extra`) to schema defaults + preset styling.
+    /// Reset `lines` (for `Layout`/`Compound`) and all `globals` (including `use_theme_bg`,
+    /// `nerd_font`, `color_level`, `number_format`, and clearing `extra`) to schema defaults +
+    /// kind-relevant preset styling.
     FullReset,
 }
 
@@ -313,25 +357,47 @@ pub fn apply_preset(
         PresetApplyScope::LayoutAndVisual => {
             let mut updated = current.clone();
             updated.schema_version = CURRENT_SCHEMA_VERSION;
-            updated.lines = preset.lines.clone();
-            preset.visual_globals.apply_to(&mut updated.globals);
+            match preset.kind {
+                ThemeKind::Layout => {
+                    updated.lines.clone_from(&preset.lines);
+                    preset.visual_globals.apply_layout_to(&mut updated.globals);
+                }
+                ThemeKind::Color => {
+                    preset.visual_globals.apply_color_to(&mut updated.globals);
+                }
+                ThemeKind::Compound => {
+                    updated.lines.clone_from(&preset.lines);
+                    preset.visual_globals.apply_to(&mut updated.globals);
+                }
+            }
             updated
         }
         PresetApplyScope::VisualOnly => {
             let mut updated = current.clone();
             updated.schema_version = CURRENT_SCHEMA_VERSION;
-            preset.visual_globals.apply_to(&mut updated.globals);
+            match preset.kind {
+                ThemeKind::Layout => preset.visual_globals.apply_layout_to(&mut updated.globals),
+                ThemeKind::Color => preset.visual_globals.apply_color_to(&mut updated.globals),
+                ThemeKind::Compound => preset.visual_globals.apply_to(&mut updated.globals),
+            }
             updated
         }
         PresetApplyScope::FullReset => {
             let mut updated = Config {
                 schema_version: CURRENT_SCHEMA_VERSION,
-                lines: preset.lines.clone(),
+                lines: match preset.kind {
+                    ThemeKind::Layout | ThemeKind::Compound => preset.lines.clone(),
+                    ThemeKind::Color => current.lines.clone(),
+                },
                 title: current.title.clone(),
                 globals: GlobalConfig::default(),
                 extra: BTreeMap::new(),
             };
-            preset.visual_globals.apply_to(&mut updated.globals);
+            match preset.kind {
+                ThemeKind::Layout => preset.visual_globals.apply_layout_to(&mut updated.globals),
+                ThemeKind::Color => preset.visual_globals.apply_color_to(&mut updated.globals),
+                ThemeKind::Compound => preset.visual_globals.apply_to(&mut updated.globals),
+            }
             updated
         }
     };
@@ -367,13 +433,18 @@ struct UserPresetFile {
     description: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
-    lines: Vec<LineConfig>,
+    #[serde(default)]
+    kind: ThemeKind,
+    #[serde(default)]
+    lines: Option<Vec<LineConfig>>,
     #[serde(default)]
     title: Option<TitleConfig>,
     #[serde(default)]
     visual_globals: Option<VisualGlobals>,
     #[serde(default)]
     globals: Option<VisualGlobals>,
+    #[serde(default)]
+    palette: Option<ThemePalette>,
 }
 
 fn load_user_preset(path: &Path) -> Result<Preset, PresetDiagnostic> {
@@ -386,6 +457,16 @@ fn load_user_preset(path: &Path) -> Result<Preset, PresetDiagnostic> {
         path: path.to_path_buf(),
         message: format!("invalid preset JSON: {err}"),
     })?;
+
+    let lines = match parsed.kind {
+        ThemeKind::Color => parsed.lines.unwrap_or_default(),
+        ThemeKind::Layout | ThemeKind::Compound => {
+            parsed.lines.ok_or_else(|| PresetDiagnostic {
+                path: path.to_path_buf(),
+                message: "non-color preset file is missing required \"lines\" field".to_owned(),
+            })?
+        }
+    };
 
     let stem_id = path
         .file_stem()
@@ -414,17 +495,21 @@ fn load_user_preset(path: &Path) -> Result<Preset, PresetDiagnostic> {
         .description
         .unwrap_or_else(|| format!("User preset loaded from {}", path.display()));
 
-    let visual_globals = parsed.visual_globals.or(parsed.globals).unwrap_or_default();
+    let mut visual_globals = parsed.visual_globals.or(parsed.globals).unwrap_or_default();
+    if let Some(palette) = parsed.palette {
+        visual_globals.palette = Some(palette);
+    }
 
     Ok(Preset {
         id,
         name,
         description,
         tags: parsed.tags,
+        kind: parsed.kind,
         source: PresetSource::User {
             path: path.to_path_buf(),
         },
-        lines: parsed.lines,
+        lines,
         title: parsed.title,
         visual_globals,
     })
@@ -454,6 +539,7 @@ fn builtin_default() -> Preset {
             "balanced".to_owned(),
             "ascii".to_owned(),
         ],
+        kind: ThemeKind::Layout,
         source: PresetSource::BuiltIn,
         lines: defaults.lines,
         title: Some(defaults.title),
@@ -473,6 +559,7 @@ fn builtin_minimal() -> Preset {
             "minimal".to_owned(),
             "ascii".to_owned(),
         ],
+        kind: ThemeKind::Layout,
         source: PresetSource::BuiltIn,
         lines: vec![LineConfig {
             widgets: vec![
@@ -523,6 +610,7 @@ fn builtin_compact() -> Preset {
             "narrow".to_owned(),
             "ascii".to_owned(),
         ],
+        kind: ThemeKind::Layout,
         source: PresetSource::BuiltIn,
         lines: vec![LineConfig {
             widgets: vec![
@@ -565,6 +653,7 @@ fn builtin_detailed() -> Preset {
             "Two-line power-user layout with full Antigravity agent, workspace, context, quota, and session telemetry."
                 .to_owned(),
         tags: vec!["2-line".to_owned(), "detailed".to_owned(), "ascii".to_owned()],
+        kind: ThemeKind::Layout,
         source: PresetSource::BuiltIn,
         lines: vec![
             LineConfig {
@@ -640,6 +729,7 @@ fn builtin_high_contrast() -> Preset {
             "accessible".to_owned(),
             "ascii".to_owned(),
         ],
+        kind: ThemeKind::Compound,
         source: PresetSource::BuiltIn,
         lines: vec![LineConfig {
             widgets: vec![
@@ -703,6 +793,7 @@ fn builtin_nerd_font() -> Preset {
         description: "Single-line layout enriched with Nerd Font glyphs and Powerline separators."
             .to_owned(),
         tags: vec!["1-line".to_owned(), "nerd-font".to_owned()],
+        kind: ThemeKind::Compound,
         source: PresetSource::BuiltIn,
         lines: vec![LineConfig {
             widgets: vec![
@@ -732,7 +823,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::config::{ColorLevel, NumberFormatConfig, NumberFormatMode};
+    use crate::config::{ColorLevel, NerdFontMode, NumberFormatConfig, NumberFormatMode};
 
     static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -980,5 +1071,272 @@ mod tests {
         assert!(full_reset.config.extra.is_empty());
         assert_eq!(full_reset.config.title, current.title);
         assert_eq!(full_reset.notices.len(), 1);
+    }
+
+    #[test]
+    fn builtin_kinds_and_by_kind_filter_correctly() {
+        assert_eq!(ThemeKind::default(), ThemeKind::Compound);
+        let catalog = list_presets(None);
+        let layout_ids: Vec<&str> = catalog
+            .by_kind(ThemeKind::Layout)
+            .into_iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        let compound_ids: Vec<&str> = catalog
+            .by_kind(ThemeKind::Compound)
+            .into_iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        let color_ids: Vec<&str> = catalog
+            .by_kind(ThemeKind::Color)
+            .into_iter()
+            .map(|p| p.id.as_str())
+            .collect();
+
+        assert_eq!(
+            layout_ids,
+            vec!["default", "minimal", "compact", "detailed"]
+        );
+        assert_eq!(compound_ids, vec!["high-contrast", "nerd-font"]);
+        assert!(color_ids.is_empty());
+    }
+
+    #[test]
+    fn kind_aware_apply_preset_composes_layout_and_color_orthogonally() {
+        let palette = ThemePalette {
+            fg: Some(ColorSpec::Rgb {
+                r: 0xc0,
+                g: 0xca,
+                b: 0xf5,
+            }),
+            bg: Some(ColorSpec::Rgb {
+                r: 0x1a,
+                g: 0x1b,
+                b: 0x26,
+            }),
+            info: Some(ColorSpec::Basic(BasicColor::BrightCyan)),
+            ..ThemePalette::default()
+        };
+
+        let color_preset = Preset {
+            id: "tokyo-night".to_owned(),
+            name: "Tokyo Night".to_owned(),
+            description: "Color theme".to_owned(),
+            tags: vec!["color".to_owned()],
+            kind: ThemeKind::Color,
+            source: PresetSource::BuiltIn,
+            lines: Vec::new(),
+            title: None,
+            visual_globals: VisualGlobals {
+                fg: Some(ColorSpec::Basic(BasicColor::BrightWhite)),
+                bg: Some(ColorSpec::Basic(BasicColor::Black)),
+                inherit_colors: true,
+                global_bold: true,
+                palette: Some(palette.clone()),
+                ..VisualGlobals::default()
+            },
+        };
+
+        let catalog = list_presets(None);
+        let detailed = catalog.get("detailed").unwrap();
+
+        let mut base = Config::default();
+        base.globals.nerd_font = NerdFontMode::On;
+        base.globals.use_theme_bg = true;
+        base.globals.color_level = ColorLevel::Truecolor;
+        base.globals.number_format = NumberFormatConfig {
+            mode: NumberFormatMode::Precise,
+            decimals: Some(2),
+        };
+        base.globals
+            .extra
+            .insert("future_global".to_owned(), json!("keep"));
+        base.extra.insert("future_root".to_owned(), json!(123));
+
+        // Color first, then Layout (detailed).
+        let after_color = apply_preset(&base, &color_preset, PresetApplyOptions::default());
+        assert!(after_color.notices.is_empty());
+        assert_eq!(after_color.config.lines, base.lines);
+        assert_eq!(after_color.config.title, base.title);
+        assert_eq!(
+            after_color.config.globals.default_separator,
+            base.globals.default_separator
+        );
+        assert_eq!(
+            after_color.config.globals.default_padding,
+            base.globals.default_padding
+        );
+        assert_eq!(after_color.config.globals.palette, Some(palette.clone()));
+        assert!(after_color.config.globals.inherit_colors);
+        assert!(after_color.config.globals.global_bold);
+        assert_eq!(after_color.config.globals.nerd_font, NerdFontMode::On);
+        assert!(after_color.config.globals.use_theme_bg);
+
+        let color_then_layout =
+            apply_preset(&after_color.config, detailed, PresetApplyOptions::default());
+        assert_eq!(color_then_layout.notices.len(), 1);
+        assert_eq!(color_then_layout.config.lines, detailed.lines);
+        assert_eq!(
+            color_then_layout.config.globals.palette,
+            Some(palette.clone())
+        );
+        assert_eq!(
+            color_then_layout.config.globals.fg,
+            color_preset.visual_globals.fg
+        );
+        assert_eq!(
+            color_then_layout.config.globals.bg,
+            color_preset.visual_globals.bg
+        );
+        assert!(color_then_layout.config.globals.inherit_colors);
+        assert!(color_then_layout.config.globals.global_bold);
+        assert_eq!(color_then_layout.config.globals.nerd_font, NerdFontMode::On);
+        assert!(color_then_layout.config.globals.use_theme_bg);
+        assert_eq!(
+            color_then_layout.config.globals.color_level,
+            ColorLevel::Truecolor
+        );
+        assert_eq!(
+            color_then_layout.config.globals.number_format,
+            base.globals.number_format
+        );
+        assert_eq!(color_then_layout.config.globals.extra, base.globals.extra);
+        assert_eq!(color_then_layout.config.extra, base.extra);
+
+        // Layout first, then Color: must match color-then-layout.
+        let after_layout = apply_preset(&base, detailed, PresetApplyOptions::default());
+        let layout_then_color = apply_preset(
+            &after_layout.config,
+            &color_preset,
+            PresetApplyOptions::default(),
+        );
+        assert!(layout_then_color.notices.is_empty());
+        assert_eq!(layout_then_color.config, color_then_layout.config);
+
+        // VisualOnly with Layout preserves lines and active palette/colors.
+        let compact = catalog.get("compact").unwrap();
+        let visual_layout = apply_preset(
+            &color_then_layout.config,
+            compact,
+            PresetApplyOptions {
+                scope: PresetApplyScope::VisualOnly,
+                include_title: false,
+            },
+        );
+        assert_eq!(visual_layout.config.lines, detailed.lines);
+        assert_eq!(
+            visual_layout.config.globals.default_padding,
+            PaddingSpec::uniform(0)
+        );
+        assert!(visual_layout.config.globals.minimalist);
+        assert_eq!(visual_layout.config.globals.palette, Some(palette.clone()));
+
+        // FullReset with Color keeps current lines, resets user prefs/extra, applies palette.
+        let full_color = apply_preset(
+            &color_then_layout.config,
+            &color_preset,
+            PresetApplyOptions {
+                scope: PresetApplyScope::FullReset,
+                include_title: false,
+            },
+        );
+        assert!(full_color.notices.is_empty());
+        assert_eq!(full_color.config.lines, detailed.lines);
+        assert_eq!(full_color.config.globals.palette, Some(palette));
+        assert_eq!(full_color.config.globals.nerd_font, NerdFontMode::Auto);
+        assert!(!full_color.config.globals.use_theme_bg);
+        assert_eq!(full_color.config.globals.color_level, ColorLevel::Auto);
+        assert!(full_color.config.globals.extra.is_empty());
+        assert!(full_color.config.extra.is_empty());
+    }
+
+    #[test]
+    fn user_presets_support_color_only_legacy_compound_and_palette_locations() {
+        let dir = make_temp_dir("user_kinds_and_palettes");
+        fs::write(
+            dir.join("legacy.json"),
+            r#"{
+                "lines": [{ "widgets": [{ "type": "cwd" }] }]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("color-top.json"),
+            r##"{
+                "name": "Color Top",
+                "kind": "color",
+                "palette": {
+                    "fg": "#cdd6f4",
+                    "bg": "#1e1e2e",
+                    "categories": { "git_vcs": "bright_green" }
+                }
+            }"##,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("color-nested.json"),
+            r##"{
+                "kind": "color",
+                "visual_globals": {
+                    "fg": "white",
+                    "palette": { "info": "cyan" }
+                }
+            }"##,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("missing-lines.json"),
+            r#"{
+                "name": "Broken Non-Color"
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("bad-palette-color.json"),
+            r#"{
+                "kind": "color",
+                "palette": { "fg": "not_a_color" }
+            }"#,
+        )
+        .unwrap();
+
+        let catalog = list_presets(Some(&dir));
+        assert_eq!(catalog.diagnostics.len(), 2);
+
+        let legacy = catalog.get("legacy").unwrap();
+        assert_eq!(legacy.kind, ThemeKind::Compound);
+        assert_eq!(legacy.lines.len(), 1);
+
+        let color_top = catalog.get("color-top").unwrap();
+        assert_eq!(color_top.kind, ThemeKind::Color);
+        assert!(color_top.lines.is_empty());
+        assert_eq!(
+            color_top.visual_globals.palette.as_ref().and_then(|p| p.fg),
+            Some(ColorSpec::Rgb {
+                r: 0xcd,
+                g: 0xd6,
+                b: 0xf4
+            })
+        );
+
+        let color_nested = catalog.get("color-nested").unwrap();
+        assert_eq!(color_nested.kind, ThemeKind::Color);
+        assert_eq!(
+            color_nested
+                .visual_globals
+                .palette
+                .as_ref()
+                .and_then(|p| p.info),
+            Some(ColorSpec::Basic(BasicColor::Cyan))
+        );
+
+        let color_ids: Vec<&str> = catalog
+            .by_kind(ThemeKind::Color)
+            .into_iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(color_ids, vec!["color-nested", "color-top"]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
