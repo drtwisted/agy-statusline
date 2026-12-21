@@ -4,8 +4,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Wrap};
 use serde_json::{Value, json};
+use unicode_width::UnicodeWidthStr;
 
 use crate::config::{
     BasicColor, ColorSpec, Config, HideCondition, LineConfig, MergeMode, NumberFormatConfig,
@@ -1178,6 +1179,163 @@ pub fn handle_inspector_click(app: &mut WorkbenchApp, col: u16, row: u16) -> boo
     apply_inspector_row(app, row_idx, delta)
 }
 
+/// Returns concise dimmed notice/description guidance for the given [`InspectorRow`].
+#[must_use]
+pub fn inspector_row_hint(
+    row: &InspectorRow,
+    _instance: Option<&WidgetInstance>,
+    descriptor: Option<&WidgetDescriptor>,
+) -> Option<String> {
+    let find_option_desc = |key: &str| -> Option<String> {
+        descriptor
+            .and_then(|d| d.options.iter().find(|opt| opt.key == key))
+            .map(|opt| opt.description.to_owned())
+    };
+
+    match row {
+        InspectorRow::SectionHeader(_) => descriptor.map(|d| d.description.to_owned()),
+        InspectorRow::ActionAddToLine => {
+            Some("Add this widget to the currently selected status line.".to_owned())
+        }
+        InspectorRow::ActionAddToTitle => {
+            Some("Add this widget to the Window Title bar.".to_owned())
+        }
+        InspectorRow::ActionApply => {
+            Some("Edits apply live to the config (Ctrl+Z to undo).".to_owned())
+        }
+        InspectorRow::ActionRemoveBarWidget => {
+            Some("Remove this widget from the selected status line.".to_owned())
+        }
+        InspectorRow::ActionRemoveTitleWidget => {
+            Some("Remove this widget from the Window Title bar.".to_owned())
+        }
+        InspectorRow::OptionBool { key, .. }
+        | InspectorRow::OptionEnum { key, .. }
+        | InspectorRow::OptionMultiSelectItem { key, .. }
+        | InspectorRow::OptionInt { key, .. }
+        | InspectorRow::OptionText { key, .. }
+        | InspectorRow::OptionGlyph { key, .. } => find_option_desc(key),
+        InspectorRow::ColorMode { slot, .. } => match slot {
+            ColorSlot::Option { key } => find_option_desc(key).or_else(|| {
+                Some("Cycle color picker mode (Basic 16, ANSI 256, #RRGGBB).".to_owned())
+            }),
+            ColorSlot::Fg | ColorSlot::Bg => {
+                Some("Cycle color picker mode (Basic 16, ANSI 256, #RRGGBB).".to_owned())
+            }
+        },
+        InspectorRow::ColorValue { slot, .. } => match slot {
+            ColorSlot::Option { key } => find_option_desc(key),
+            ColorSlot::Fg => {
+                Some("Foreground text color override; h/l steps or Enter edits hex.".to_owned())
+            }
+            ColorSlot::Bg => {
+                Some("Background color override; h/l steps or Enter edits hex.".to_owned())
+            }
+        },
+        InspectorRow::ColorClear { slot, .. } => match slot {
+            ColorSlot::Option { key } => find_option_desc(key)
+                .or_else(|| Some("Clear custom color option back to default.".to_owned())),
+            ColorSlot::Fg => {
+                Some("Reset foreground color override back to default/inherit.".to_owned())
+            }
+            ColorSlot::Bg => {
+                Some("Reset background color override back to default/inherit.".to_owned())
+            }
+        },
+        InspectorRow::CommonLabel => Some(
+            "Override display label; submit empty text to hide default label (Reset restores default)."
+                .to_owned(),
+        ),
+        InspectorRow::CommonLabelReset => {
+            Some("Restore default widget label and clear any legacy label option.".to_owned())
+        }
+        InspectorRow::CommonTriBool { field, .. } => Some(match field {
+            TriBoolField::Bold => "Override bold text weight (inherit, true, or false).".to_owned(),
+            TriBoolField::Dim => {
+                "Override dimmed text intensity (inherit, true, or false).".to_owned()
+            }
+            TriBoolField::DimParens => {
+                "Dim parenthetical details such as reset timers or effort.".to_owned()
+            }
+            TriBoolField::Raw => {
+                "Render raw value only, suppressing icon, label, and decorations.".to_owned()
+            }
+        }),
+        InspectorRow::CommonMerge => {
+            Some("Merge adjacent widget into this segment with or without padding.".to_owned())
+        }
+        InspectorRow::CommonPaddingInfo => {
+            Some("Global horizontal cell padding (configured in Settings via ',').".to_owned())
+        }
+        InspectorRow::CommonPriority => {
+            Some("Overflow drop priority (lower values drop first; default 128).".to_owned())
+        }
+        InspectorRow::CommonNumberFormatMode => {
+            Some("Numeric formatting mode for this widget (inherit, compact, precise, whole)."
+                .to_owned())
+        }
+        InspectorRow::CommonNumberFormatDecimals => {
+            Some("Fixed decimal places override when formatting numbers (auto or 0..6).".to_owned())
+        }
+        InspectorRow::HideConditionRow { condition } => Some(match condition {
+            HideCondition::Zero => "Hide widget when its primary numeric value is zero.".to_owned(),
+            HideCondition::NoVcs => {
+                "Hide widget when no supported VCS repository is detected.".to_owned()
+            }
+            HideCondition::NoData => {
+                "Hide widget when required payload or transcript data is unavailable.".to_owned()
+            }
+            HideCondition::Empty => "Hide widget when its formatted output would be empty.".to_owned(),
+            HideCondition::DefaultValue => {
+                "Hide widget when its value matches the normal/default state.".to_owned()
+            }
+            HideCondition::Idle => "Hide widget when the agent is in the idle state.".to_owned(),
+            HideCondition::MergeTargetHidden => {
+                "Hide this widget when the preceding merged widget is hidden.".to_owned()
+            }
+        }),
+        InspectorRow::TitleSeparator => {
+            Some("Text separator placed between widgets in the Window Title.".to_owned())
+        }
+        InspectorRow::TitleMaxLength => {
+            Some("Maximum character length for the Window Title before truncation.".to_owned())
+        }
+        InspectorRow::V2ExtensionSlot { .. } => {
+            Some("Reserved v2 extension slot (read-only in v1).".to_owned())
+        }
+    }
+}
+
+fn wrapped_line_count(text: &str, width: u16) -> u16 {
+    let max_w = usize::from(width.max(1));
+    let mut lines: usize = 1;
+    let mut line_w: usize = 0;
+
+    for word in text.split_whitespace() {
+        let w = word.width();
+        if line_w == 0 {
+            if w <= max_w {
+                line_w = w;
+            } else {
+                lines += (w - 1) / max_w;
+                line_w = ((w - 1) % max_w) + 1;
+            }
+        } else if line_w + 1 + w <= max_w {
+            line_w += 1 + w;
+        } else {
+            lines += 1;
+            if w <= max_w {
+                line_w = w;
+            } else {
+                lines += (w - 1) / max_w;
+                line_w = ((w - 1) % max_w) + 1;
+            }
+        }
+    }
+
+    u16::try_from(lines).unwrap_or(u16::MAX)
+}
+
 /// Renders the Property Inspector inside `area`, updating `app.inspector.row_rects`.
 pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect) {
     app.inspector.row_rects.clear();
@@ -1199,7 +1357,43 @@ pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
     render_inspector_preview(frame, app, preview_rect);
 
     let list_y = area.y.saturating_add(preview_h);
-    let list_h = area.bottom().saturating_sub(list_y);
+    let avail_h = area.bottom().saturating_sub(list_y);
+    if avail_h == 0 {
+        return;
+    }
+
+    let instance = resolve_inspected_instance(&app.inspector, &app.config).cloned();
+    let descriptor = instance
+        .as_ref()
+        .and_then(|inst| app.registry.descriptor(&inst.widget_type));
+    let selected_row_ref = if rows.is_empty() {
+        None
+    } else {
+        rows.get(app.inspector.selected_row.min(rows.len() - 1))
+    };
+    let hint =
+        selected_row_ref.and_then(|row| inspector_row_hint(row, instance.as_ref(), descriptor));
+
+    let footer_h = if area.height >= 6 {
+        if let Some(hint_text) = hint.as_deref() {
+            let max_footer_h = if area.height >= 12 {
+                3
+            } else if area.height >= 8 {
+                2
+            } else {
+                1
+            };
+            wrapped_line_count(hint_text, area.width)
+                .clamp(1, max_footer_h)
+                .min(avail_h.saturating_sub(1))
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    let list_h = avail_h.saturating_sub(footer_h);
     if list_h == 0 {
         return;
     }
@@ -1211,7 +1405,6 @@ pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
     let start = app.inspector.scroll_offset;
     let end = (start + vis_rows).min(rows.len());
     let insp_focused = app.focused_section == WorkbenchSection::Inspector;
-    let instance = resolve_inspected_instance(&app.inspector, &app.config).cloned();
     let level = app.resolved_color_level();
 
     for (offset, row_idx) in (start..end).enumerate() {
@@ -1244,6 +1437,27 @@ pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
             Style::default()
         };
         frame.render_widget(Paragraph::new(line).style(style), row_rect);
+    }
+
+    if footer_h > 0
+        && let Some(hint_text) = hint
+    {
+        let footer_rect = Rect {
+            x: area.x,
+            y: area.bottom().saturating_sub(footer_h),
+            width: area.width,
+            height: footer_h,
+        };
+        frame.render_widget(
+            Paragraph::new(hint_text)
+                .style(
+                    Style::default()
+                        .fg(Color::DarkGray)
+                        .add_modifier(Modifier::DIM),
+                )
+                .wrap(Wrap { trim: true }),
+            footer_rect,
+        );
     }
 }
 
@@ -2749,5 +2963,160 @@ mod tests {
         app.text_buffer.clear();
         assert!(commit_text_capture(&mut app));
         assert!(!app.inspector.draft_widget.options.contains_key("text"));
+    }
+
+    #[test]
+    fn inspector_quota_dynamic_default_labels_and_hint_footer_adaptive_rendering() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Buffer;
+
+        fn buffer_text(buf: &Buffer) -> String {
+            let mut out = String::new();
+            for y in buf.area.top()..buf.area.bottom() {
+                let mut row = String::new();
+                for x in buf.area.left()..buf.area.right() {
+                    row.push_str(buf[(x, y)].symbol());
+                }
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(row.trim_end());
+            }
+            out
+        }
+
+        let mut app = test_app();
+        let level = app.resolved_color_level();
+        app.inspector
+            .inspect_gallery_widget(widget_ids::QUOTA.to_owned());
+        let rows = build_inspector_rows(&app);
+
+        let selection_idx = rows
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::OptionEnum {
+                        key: "selection",
+                        ..
+                    }
+                )
+            })
+            .expect("quota selection row");
+        let window_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionEnum { key: "window", .. }))
+            .expect("quota window row");
+        let bucket_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionText { key: "bucket", .. }))
+            .expect("quota bucket row");
+        let label_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::CommonLabel))
+            .expect("quota CommonLabel row");
+
+        // 1. Dynamic quota default label badges across window & selection.
+        let render_label = |app: &WorkbenchApp| -> String {
+            let line = format_inspector_row(
+                &rows[label_idx],
+                label_idx,
+                Some(&app.inspector.draft_widget),
+                app,
+                level,
+                false,
+            );
+            line_text(&line)
+        };
+
+        assert_eq!(render_label(&app), "  label: [5h (default)]");
+        assert!(apply_inspector_row(&mut app, window_idx, 1)); // weekly
+        assert_eq!(render_label(&app), "  label: [7d (default)]");
+        assert!(apply_inspector_row(&mut app, window_idx, 1)); // any
+        assert_eq!(render_label(&app), "  label: [quota (default)]");
+
+        // selection -> all with window=any => [(none)], then 5h => [5h (default)], weekly => [7d (default)]
+        assert!(apply_inspector_row(&mut app, selection_idx, -1)); // active_model -> all
+        assert_eq!(render_label(&app), "  label: [(none)]");
+        assert!(apply_inspector_row(&mut app, window_idx, 1)); // 5h
+        assert_eq!(render_label(&app), "  label: [5h (default)]");
+        assert!(apply_inspector_row(&mut app, window_idx, 1)); // weekly
+        assert_eq!(render_label(&app), "  label: [7d (default)]");
+
+        // selection -> specific: weekly bucket => [7d (default)], suffixless => [quota (default)]
+        assert!(apply_inspector_row(&mut app, selection_idx, -1)); // specific
+        apply_inspector_row(&mut app, bucket_idx, 0);
+        app.text_buffer = "gemini-weekly".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(render_label(&app), "  label: [7d (default)]");
+        apply_inspector_row(&mut app, bucket_idx, 0);
+        app.text_buffer = "custom-tier".to_owned();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(render_label(&app), "  label: [quota (default)]");
+
+        // 2. inspector_row_hint checks for quota.window and CommonLabel.
+        let quota_desc = app.registry.descriptor(widget_ids::QUOTA);
+        let window_hint = inspector_row_hint(
+            &rows[window_idx],
+            Some(&app.inspector.draft_widget),
+            quota_desc,
+        )
+        .expect("quota.window hint");
+        assert!(window_hint.contains("\"5h\"/\"weekly\""));
+        assert!(window_hint.contains("\"any\" picks lowest remaining"));
+
+        let label_hint = inspector_row_hint(
+            &rows[label_idx],
+            Some(&app.inspector.draft_widget),
+            quota_desc,
+        )
+        .expect("CommonLabel hint");
+        assert!(label_hint.contains("Override display label"));
+
+        // 3. Adaptive footer height & row_rects isolation across viewport heights.
+        app.inspector.selected_row = window_idx;
+        let render_at = |app: &mut WorkbenchApp, w: u16, h: u16| -> Buffer {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
+            terminal
+                .draw(|frame| render_inspector(frame, app, Rect::new(0, 0, w, h)))
+                .expect("draw inspector");
+            terminal.backend().buffer().clone()
+        };
+
+        // Tall pane (46x15): 128-char notice wraps to 3 lines -> footer_h=3, vis_rows=10.
+        let tall_buf = render_at(&mut app, 46, 15);
+        assert_eq!(app.inspector.last_visible_rows, 10);
+        assert!(
+            app.inspector
+                .row_rects
+                .iter()
+                .all(|(_, r)| r.bottom() <= 12),
+            "row_rects must not overlap 3-row footer"
+        );
+        let tall_text = buffer_text(&tall_buf);
+        assert!(tall_text.contains("lowest remaining in active family."));
+        let footer_cell = &tall_buf[(0, 12)];
+        assert_eq!(footer_cell.fg, Color::DarkGray);
+        assert!(footer_cell.modifier.contains(Modifier::DIM));
+
+        // Medium pane (46x9, 8..=11): footer_h=2, vis_rows=5.
+        let _med_buf = render_at(&mut app, 46, 9);
+        assert_eq!(app.inspector.last_visible_rows, 5);
+        assert!(app.inspector.row_rects.iter().all(|(_, r)| r.bottom() <= 7));
+
+        // Compact pane (46x6, 6..=7): footer_h=1, vis_rows=3.
+        let _compact_buf = render_at(&mut app, 46, 6);
+        assert_eq!(app.inspector.last_visible_rows, 3);
+        assert!(app.inspector.row_rects.iter().all(|(_, r)| r.bottom() <= 5));
+
+        // Ultra-short pane (46x5, <6): footer_h=0, vis_rows=3, no footer rendered.
+        let short_buf = render_at(&mut app, 46, 5);
+        assert_eq!(app.inspector.last_visible_rows, 3);
+        assert!(!buffer_text(&short_buf).contains("filter matching windows"));
+
+        // Minimal pane (46x3, <4): preview_h=1, footer_h=0, vis_rows=2.
+        let _tiny_buf = render_at(&mut app, 46, 3);
+        assert_eq!(app.inspector.last_visible_rows, 2);
     }
 }
