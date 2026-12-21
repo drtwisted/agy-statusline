@@ -381,8 +381,15 @@ fn window_title_tab_edits_widgets_separator_and_max_length_with_live_preview_and
         ],
     );
     assert_eq!(app.config.title.separator.as_deref(), Some(" :: "));
-    let first_row = &harness::buffer_lines(&title_buf)[0];
-    assert!(first_row.contains(" :: "));
+    let title_y = app
+        .last_layout
+        .as_ref()
+        .unwrap()
+        .title_preview_rect
+        .expect("title_preview_rect at 160x45")
+        .y;
+    let title_row = &harness::buffer_lines(&title_buf)[usize::from(title_y)];
+    assert!(title_row.contains(" :: "));
 
     // Edit title.max_length -> truncated Top Title updates immediately, Ctrl+Z undoes.
     let rows3 = build_inspector_rows(&app);

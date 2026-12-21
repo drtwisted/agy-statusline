@@ -56,9 +56,14 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert_eq!(layout.mode, LayoutMode::WideSplit);
         assert_eq!(layout.gallery_columns, 3);
         assert!(layout.inspector_pane.is_some());
+        assert_eq!(layout.top_strip.y, 0);
+        assert_eq!(layout.top_strip.height, 1);
+        assert_eq!(layout.middle_area.y, 1);
 
         let text = harness::buffer_text(terminal.backend().buffer());
-        assert!(text.contains("Wide Split (3-col)"));
+        assert!(text.contains("[1]"));
+        assert!(text.contains("[2] Status Line"));
+        assert!(!text.contains("Wide Split (3-col)"));
         assert!(text.contains("[3] Property Inspector"));
         assert!(text.contains("Title:"));
         assert!(text.contains("[4] Live Preview"));
@@ -77,7 +82,8 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert!(insp.width >= 38);
 
         let text = harness::buffer_text(terminal.backend().buffer());
-        assert!(text.contains("Medium Split (2-col)"));
+        assert!(text.contains("[2] Status Line"));
+        assert!(!text.contains("Medium Split (2-col)"));
         assert!(text.contains("[3] Property Inspector"));
     }
 
@@ -93,7 +99,8 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert!(layout.inspector_pane.is_none());
 
         let text_closed = harness::buffer_text(terminal.backend().buffer());
-        assert!(text_closed.contains("Narrow Overlay (2-col)"));
+        assert!(text_closed.contains("[2] Status Line"));
+        assert!(!text_closed.contains("Narrow Overlay (2-col)"));
         assert!(text_closed.contains("Title:"));
         assert!(text_closed.contains("[4] Live Preview"));
 
@@ -134,8 +141,65 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         let lines = harness::buffer_lines(terminal.backend().buffer());
         assert_eq!(lines.len(), 20);
         let text = lines.join("\n");
+        assert!(text.contains("[2] Status Line"));
+        assert!(!text.contains("Compact Overlay (1-col)"));
         assert!(text.contains("Title:"));
-        assert!(text.contains("[+Line] [-Line] [Clone] [Clear]"));
+        assert!(text.contains("[4] Live Preview"));
+        assert!(text.contains("[+L] [-L] [Cl] [X]"));
+    }
+
+    // 40x12 -> CompactOverlay with adaptive Title: collapsed on Status Line, shown on Window Title
+    {
+        app.set_tab(WorkbenchTab::StatusLine);
+        let status_buf = run_headless_events(&mut app, 40, 12, &[]);
+        let status_layout = app.last_layout.as_ref().expect("40x12 layout");
+        assert_eq!(status_layout.mode, LayoutMode::CompactOverlay);
+        assert!(status_layout.title_preview_rect.is_none());
+        assert!(app.title_bar_spans.is_empty());
+        assert!(status_layout.middle_area.height >= 3);
+        let status_text = harness::buffer_text(&status_buf);
+        assert!(!status_text.contains("Title:"));
+        assert!(status_text.contains("[4]"));
+
+        app.set_tab(WorkbenchTab::WindowTitle);
+        let title_buf = run_headless_events(&mut app, 40, 12, &[]);
+        let title_layout = app.last_layout.as_ref().expect("40x12 title layout");
+        assert!(title_layout.title_preview_rect.is_some());
+        assert!(!app.title_bar_spans.is_empty());
+        assert!(title_layout.middle_area.height >= 3);
+        assert!(harness::buffer_text(&title_buf).contains("Title:"));
+        app.set_tab(WorkbenchTab::StatusLine);
+    }
+
+    // 40x16 -> Title: shown inside [4] even on Status Line and clickable via title_bar_spans
+    {
+        let buf_16 = run_headless_events(&mut app, 40, 16, &[]);
+        assert!(
+            app.last_layout
+                .as_ref()
+                .unwrap()
+                .title_preview_rect
+                .is_some()
+        );
+        assert!(harness::buffer_text(&buf_16).contains("Title:"));
+        let first_span = app
+            .title_bar_spans
+            .first()
+            .expect("title span at 40x16")
+            .clone();
+        let _ = run_headless_events(
+            &mut app,
+            40,
+            16,
+            &[Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: first_span.start_col,
+                row: first_span.row,
+                modifiers: KeyModifiers::NONE,
+            })],
+        );
+        assert!(app.interaction.is_active());
+        app.interaction.clear_active();
     }
 
     // 36x10 -> TooSmall resize guard
@@ -160,7 +224,14 @@ fn mock_scenario_switching_updates_title_and_bottom_previews_simultaneously() {
     // Initial render in Working scenario
     let working_buf = run_headless_events(&mut app, 120, 35, &[]);
     let working_lines = harness::buffer_lines(&working_buf);
-    let working_title = &working_lines[0];
+    let working_title_y = app
+        .last_layout
+        .as_ref()
+        .unwrap()
+        .title_preview_rect
+        .expect("title preview rect at 120x35")
+        .y;
+    let working_title = &working_lines[usize::from(working_title_y)];
     let working_bottom_y = app.last_layout.as_ref().unwrap().preview_line_rects[0].y;
     let working_bottom = &working_lines[usize::from(working_bottom_y)];
     assert!(working_title.contains("WORKING"));
@@ -178,45 +249,63 @@ fn mock_scenario_switching_updates_title_and_bottom_previews_simultaneously() {
     );
     assert_eq!(app.mock_scenario, MockScenario::HighContext);
     let high_lines = harness::buffer_lines(&high_ctx_buf);
-    let high_title = &high_lines[0];
+    let high_title_y = app
+        .last_layout
+        .as_ref()
+        .unwrap()
+        .title_preview_rect
+        .expect("title preview rect")
+        .y;
+    let high_title = &high_lines[usize::from(high_title_y)];
     let high_bottom =
         &high_lines[usize::from(app.last_layout.as_ref().unwrap().preview_line_rects[0].y)];
     assert_ne!(high_title, working_title);
     assert_ne!(high_bottom, working_bottom);
-    assert_eq!(
-        high_title.strip_prefix("Title: ").unwrap_or(""),
-        app.last_rendered_title.text
-    );
+    assert!(high_title.contains(&format!("Title: {}", app.last_rendered_title.text)));
     assert!(high_bottom.contains(&app.last_rendered_status.lines[0].plain));
 
-    // Switch to Error via mouse click on [Error] in top strip
-    let error_rect = app
-        .last_layout
-        .as_ref()
-        .unwrap()
-        .mock_rects
-        .iter()
-        .find(|(s, _)| *s == MockScenario::Error)
-        .expect("error mock rect")
-        .1;
+    // Switch to Error via mouse click on '>' (`mock_next_rect`) inside [4] Live Preview
+    let next_rect = app.last_layout.as_ref().unwrap().mock_next_rect;
     let err_buf = run_headless_events(
         &mut app,
         120,
         35,
         &[Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: error_rect.x,
-            row: error_rect.y,
+            column: next_rect.x,
+            row: next_rect.y,
             modifiers: KeyModifiers::NONE,
         })],
     );
     assert_eq!(app.mock_scenario, MockScenario::Error);
     let err_lines = harness::buffer_lines(&err_buf);
-    let err_title = &err_lines[0];
+    let err_title_y = app
+        .last_layout
+        .as_ref()
+        .unwrap()
+        .title_preview_rect
+        .expect("title preview rect")
+        .y;
+    let err_title = &err_lines[usize::from(err_title_y)];
     let err_bottom =
         &err_lines[usize::from(app.last_layout.as_ref().unwrap().preview_line_rects[0].y)];
     assert!(err_title.contains("ERROR"));
     assert!(err_bottom.contains("ERROR"));
+
+    // Click '<' (`mock_prev_rect`) inside [4] Live Preview to rewind back to HighContext
+    let prev_rect = app.last_layout.as_ref().unwrap().mock_prev_rect;
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: prev_rect.x,
+            row: prev_rect.y,
+            modifiers: KeyModifiers::NONE,
+        })],
+    );
+    assert_eq!(app.mock_scenario, MockScenario::HighContext);
 }
 
 #[test]

@@ -1007,14 +1007,22 @@ const fn rect_within(inner: Rect, outer: Rect) -> bool {
 
 fn assert_layout_non_overlapping(layout: &WorkbenchLayout, expected_mode: LayoutMode) {
     assert_eq!(layout.mode, expected_mode);
+    assert_eq!(layout.top_strip.y, 0);
+    assert_eq!(layout.top_strip.height, 1);
+    assert_eq!(
+        layout.middle_area.y,
+        1 + u16::from(layout.degraded_banner.is_some())
+    );
+    assert!(layout.middle_area.height >= 3);
+
     let mut bands = vec![
-        layout.title_bar,
         layout.top_strip,
         layout.middle_area,
         layout.bottom_bar,
         layout.footer,
     ];
     if let Some(banner) = layout.degraded_banner {
+        assert_eq!(banner.y, 1);
         bands.push(banner);
     }
 
@@ -1054,38 +1062,48 @@ fn assert_layout_non_overlapping(layout: &WorkbenchLayout, expected_mode: Layout
     let mut row1_rects: Vec<Rect> = layout.tab_rects.iter().map(|(_, r)| *r).collect();
     row1_rects.push(layout.settings_button_rect);
     for rect in &row1_rects {
-        assert!(rect_within(*rect, layout.top_strip_row1));
+        assert!(rect_within(*rect, layout.top_strip));
     }
     for i in 0..row1_rects.len() {
         for j in (i + 1)..row1_rects.len() {
             assert!(
                 !rects_overlap(row1_rects[i], row1_rects[j]),
-                "top_strip_row1 overlap at {:?}",
+                "top_strip overlap at {:?}",
                 layout.area
             );
         }
     }
 
-    for i in 0..layout.mock_rects.len() {
-        assert!(rect_within(layout.mock_rects[i].1, layout.top_strip_row2));
-        for j in (i + 1)..layout.mock_rects.len() {
-            assert!(!rects_overlap(
-                layout.mock_rects[i].1,
-                layout.mock_rects[j].1
-            ));
+    let mut header_rects = vec![
+        layout.mock_prev_rect,
+        layout.mock_badge_rect,
+        layout.mock_next_rect,
+    ];
+    header_rects.extend(layout.line_action_rects.iter().map(|(_, r)| *r));
+    for rect in &header_rects {
+        assert!(rect_within(*rect, layout.bottom_header));
+    }
+    for i in 0..header_rects.len() {
+        for j in (i + 1)..header_rects.len() {
+            assert!(
+                !rects_overlap(header_rects[i], header_rects[j]),
+                "bottom_header overlap at {:?}",
+                layout.area
+            );
         }
     }
 
-    for i in 0..layout.line_action_rects.len() {
-        assert!(rect_within(
-            layout.line_action_rects[i].1,
-            layout.bottom_header
-        ));
-        for j in (i + 1)..layout.line_action_rects.len() {
-            assert!(!rects_overlap(
-                layout.line_action_rects[i].1,
-                layout.line_action_rects[j].1
-            ));
+    let mut inner_rects = Vec::new();
+    if let Some(title_rect) = layout.title_preview_rect {
+        inner_rects.push(title_rect);
+    }
+    inner_rects.extend(layout.preview_line_rects.iter().copied());
+    for rect in &inner_rects {
+        assert!(rect_within(*rect, layout.preview_inner));
+    }
+    for i in 0..inner_rects.len() {
+        for j in (i + 1)..inner_rects.len() {
+            assert!(!rects_overlap(inner_rects[i], inner_rects[j]));
         }
     }
 }
@@ -1146,6 +1164,12 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
                 assert!(tab_text.contains("Terminal too small"));
             } else {
                 assert_layout_non_overlapping(layout, expected_mode);
+                assert!(tab_text.contains("[1]"));
+                assert!(tab_text.contains("[2] "));
+                assert!(!tab_text.contains("Wide Split (3-col)"));
+                assert!(!tab_text.contains("Medium Split (2-col)"));
+                assert!(!tab_text.contains("Narrow Overlay (2-col)"));
+                assert!(!tab_text.contains("Compact Overlay (1-col)"));
                 assert!(tab_text.contains("Title:"));
                 assert!(tab_text.contains("[4] Live Preview"));
             }
@@ -1241,6 +1265,60 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
             }
             assert!(f8_text.contains(".corrupt."));
         }
+    }
+
+    // Minimum 40x12 viewport: non-overlapping, adaptive Title: collapses on non-WindowTitle
+    // tabs while staying visible on WindowTitle, and Mock cycle controls remain clickable.
+    {
+        let mut min_app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+        min_app.welcome.open = false;
+        let mut min_term = harness::create_test_terminal(40, 12);
+        for tab in [
+            WorkbenchTab::StatusLine,
+            WorkbenchTab::WindowTitle,
+            WorkbenchTab::Themes,
+            WorkbenchTab::Host,
+        ] {
+            min_app.set_tab(tab);
+            min_term
+                .draw(|f| render_workbench_frame(f, &mut min_app))
+                .expect("draw 40x12");
+            let layout = min_app.last_layout.as_ref().unwrap();
+            assert_layout_non_overlapping(layout, LayoutMode::CompactOverlay);
+            let text = harness::buffer_text(min_term.backend().buffer());
+            if tab == WorkbenchTab::WindowTitle {
+                assert!(layout.title_preview_rect.is_some());
+                assert!(text.contains("Title:"));
+            } else {
+                assert!(layout.title_preview_rect.is_none());
+                assert!(!text.contains("Title:"));
+            }
+        }
+
+        // Clicking mock_next_rect at 40x12 cycles scenario cleanly.
+        let next_rect = min_app.last_layout.as_ref().unwrap().mock_next_rect;
+        let before = min_app.mock_scenario;
+        let _ = run_headless_events(
+            &mut min_app,
+            40,
+            12,
+            &[mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                next_rect.x,
+                next_rect.y,
+            )],
+        );
+        assert_ne!(min_app.mock_scenario, before);
+
+        // Degraded config at 40x12 keeps F8 banner at row 1 and middle_area.height >= 3.
+        let mut deg_min = WorkbenchApp::from_env(Some(&bad_cfg_path), &env);
+        min_term
+            .draw(|f| render_workbench_frame(f, &mut deg_min))
+            .expect("draw degraded 40x12");
+        assert_layout_non_overlapping(
+            deg_min.last_layout.as_ref().unwrap(),
+            LayoutMode::CompactOverlay,
+        );
     }
 
     // Narrow 80x24 Inspector overlay toggle/dismiss keeping Top Title and Bottom Status Line visible.
