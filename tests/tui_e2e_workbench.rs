@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use agy_statusline::cli::CliEnv;
 use agy_statusline::config::{
-    ColorLevel, ColorSpec, Config, ConfigStatus, LOCAL_METADATA_KEY, NumberFormatMode, SaveOptions,
-    export_portable, load_config, save_config, widget_ids,
+    ColorLevel, ColorSpec, Config, ConfigStatus, LOCAL_METADATA_KEY, NerdFontMode,
+    NumberFormatMode, SaveOptions, ThemeKind, export_portable, load_config, palette_kanagawa_wave,
+    save_config, widget_ids,
 };
 use agy_statusline::host::displaced_hooks_sidecar_path;
 use agy_statusline::tui::dialogs::{execute_import_export, open_import_export_dialog};
@@ -20,9 +21,9 @@ use agy_statusline::tui::inspector::{
 use agy_statusline::tui::settings::{SettingsRow, build_settings_rows};
 use agy_statusline::tui::welcome::{WelcomeRow, build_welcome_rows};
 use agy_statusline::tui::{
-    ActiveDialog, ActiveItem, GlobalColorSlot, LayoutMode, ThemeApplyMode, TransferDialogMode,
-    WorkbenchApp, WorkbenchLayout, WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
-    render_workbench_frame, run_headless_events,
+    ActiveDialog, ActiveItem, GlobalColorSlot, LayoutMode, ThemeApplyMode, ThemeFilterKind,
+    TransferDialogMode, TuiIcons, WorkbenchApp, WorkbenchLayout, WorkbenchPrefs, WorkbenchSection,
+    WorkbenchTab, render_workbench_frame, run_headless_events,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -807,6 +808,79 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
     // 4. Ctrl+Z reverts theme application back to original.
     let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
     assert_eq!(app.config, original);
+
+    // 5. Return to [Themes], exercise f/F kind filter tabs with live counts (27 total),
+    //    5-dot swatches, `b` Theme BG toggle + undo, and kind-aware Color apply.
+    let f4_again = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
+    let f4_again_text = harness::buffer_text(&f4_again);
+    assert!(f4_again_text.contains("[All (27)]"));
+    assert!(f4_again_text.contains("[Layout (6)]"));
+    assert!(f4_again_text.contains("[Color (16)]"));
+    assert!(f4_again_text.contains("[Compound (5)]"));
+
+    // Cycle `f` twice: All -> Layout -> Color; verify 5-dot swatches and `[3] Theme Details`.
+    let color_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[key(KeyCode::Char('f')), key(KeyCode::Char('f'))],
+    );
+    assert_eq!(app.themes.filter_kind, ThemeFilterKind::Color);
+    assert!(
+        app.themes
+            .preset_rects
+            .iter()
+            .all(|(idx, _)| app.themes.catalog.presets[*idx].kind == ThemeKind::Color)
+    );
+    let color_text = harness::buffer_text(&color_buf);
+    assert!(color_text.contains("* * * * *"));
+    assert!(color_text.contains("Palette Swatches:"));
+
+    // Toggle Theme BG live with `b`, undo via Ctrl+Z, redo via Ctrl+Y, and undo again via Ctrl+Z,
+    // then apply Kanagawa Wave (`LinesOnly`).
+    let solid_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('b'))]);
+    assert!(app.config.globals.use_theme_bg);
+    assert!(app.effective_preview_config().globals.use_theme_bg);
+    assert!(harness::buffer_text(&solid_buf).contains("[BG: Solid]"));
+    let undo_buf = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert!(!app.config.globals.use_theme_bg);
+    assert!(!app.effective_preview_config().globals.use_theme_bg);
+    assert!(harness::buffer_text(&undo_buf).contains("[BG: Transparent]"));
+    let redo_buf = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
+    assert!(app.config.globals.use_theme_bg);
+    assert!(app.effective_preview_config().globals.use_theme_bg);
+    assert!(harness::buffer_text(&redo_buf).contains("[BG: Solid]"));
+    let undo_again_buf = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert!(!app.config.globals.use_theme_bg);
+    assert!(!app.effective_preview_config().globals.use_theme_bg);
+    assert!(harness::buffer_text(&undo_again_buf).contains("[BG: Transparent]"));
+
+    // Select Kanagawa Wave and Apply -> preserves lines & title with zero TitlePreserved notice.
+    let kw_idx = app
+        .themes
+        .catalog
+        .presets
+        .iter()
+        .position(|p| p.id == "kanagawa-wave")
+        .expect("kanagawa-wave preset");
+    let kw_rect = app
+        .themes
+        .preset_rects
+        .iter()
+        .find(|(idx, _)| *idx == kw_idx)
+        .expect("kanagawa-wave rect")
+        .1;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[click_rect_center(kw_rect), key(KeyCode::Enter)],
+    );
+    assert!(app.themes.last_notice.is_none());
+    assert_eq!(app.config.lines, original.lines);
+    assert_eq!(app.config.title, original.title);
+    assert_eq!(app.config.globals.palette, Some(palette_kanagawa_wave()));
+    assert_eq!(app.config.extra[LOCAL_METADATA_KEY]["keep"], json!(42));
 }
 
 #[test]
@@ -1121,6 +1195,7 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
         (120, 35, LayoutMode::MediumSplit),
         (80, 24, LayoutMode::NarrowOverlay),
         (60, 20, LayoutMode::CompactOverlay),
+        (40, 12, LayoutMode::CompactOverlay),
         (36, 10, LayoutMode::TooSmall),
     ];
 
@@ -1145,7 +1220,7 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
             assert!(text.contains("Welcome"));
         }
 
-        // Dismiss Welcome and check all 4 main tabs.
+        // Dismiss Welcome and check all 4 main tabs (including Themes kind filters).
         app.welcome.open = false;
         for tab in [
             WorkbenchTab::StatusLine,
@@ -1170,8 +1245,15 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
                 assert!(!tab_text.contains("Medium Split (2-col)"));
                 assert!(!tab_text.contains("Narrow Overlay (2-col)"));
                 assert!(!tab_text.contains("Compact Overlay (1-col)"));
-                assert!(tab_text.contains("Title:"));
-                assert!(tab_text.contains("[4] Live Preview"));
+                if h >= 16 || tab == WorkbenchTab::WindowTitle {
+                    assert!(tab_text.contains("Title:"));
+                } else {
+                    assert!(!tab_text.contains("Title:"));
+                }
+                assert!(tab_text.contains("[4]"));
+                if w >= 60 {
+                    assert!(tab_text.contains("[4] Live Preview"));
+                }
             }
         }
         app.set_tab(WorkbenchTab::StatusLine);
@@ -2122,4 +2204,120 @@ fn e2e_journey_inspector_duplicate_quota_pairs_5h_and_weekly_save_and_reload() {
             .plain
             .contains("7d 79% (4d)")
     );
+}
+
+#[test]
+fn e2e_journey_nerd_font_chrome_and_welcome_layout_color_composition() {
+    let tmp = TempDirGuard::new("journey-nf-welcome-compose");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+    let nf_icons = TuiIcons::for_nerd_font(true);
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(app.welcome.open);
+    let original = app.config.clone();
+
+    // Welcome begins in ASCII mode with StarterPreset and StarterColor at Keep Current.
+    let ascii_welcome = run_headless_events(&mut app, 160, 45, &[]);
+    let ascii_welcome_text = harness::buffer_text(&ascii_welcome);
+    assert!(ascii_welcome_text.contains("Starter Preset: < Keep Current >"));
+    assert!(ascii_welcome_text.contains("Starter Color: < Keep Current >"));
+    assert!(!ascii_welcome_text.contains(nf_icons.tab_status_line));
+
+    let rows = build_welcome_rows();
+    let preset_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::StarterPreset))
+        .unwrap();
+    let color_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::StarterColor))
+        .unwrap();
+    let nf_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::NerdFont))
+        .unwrap();
+    let start_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::StartEditing))
+        .unwrap();
+
+    // Choose Detailed (index 4) + Kanagawa Wave (index 1) + Nerd Font On.
+    app.welcome.selected_row = preset_idx;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Right),
+            key(KeyCode::Right),
+            key(KeyCode::Right),
+            key(KeyCode::Right),
+        ],
+    );
+    app.welcome.selected_row = color_idx;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Right)]);
+    app.welcome.selected_row = nf_idx;
+    let nf_welcome = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Right)]);
+    let nf_welcome_text = harness::buffer_text(&nf_welcome);
+    assert!(nf_welcome_text.contains("[PREVIEW: Detailed + Kanagawa Wave]"));
+    assert!(nf_welcome_text.contains(nf_icons.tab_status_line));
+    assert!(nf_welcome_text.contains(nf_icons.swatch_dot));
+    assert!(nf_welcome_text.contains(nf_icons.unchecked));
+
+    // Dismiss Welcome -> commits Detailed + Kanagawa Wave atomically with NerdFontMode::On.
+    let start_rect = app
+        .welcome
+        .row_rects
+        .iter()
+        .find(|(idx, _)| *idx == start_idx)
+        .unwrap()
+        .1;
+    let main_nf_buf = run_headless_events(&mut app, 160, 45, &[click_rect_center(start_rect)]);
+    assert!(!app.welcome.open);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::On);
+    assert_eq!(app.config.globals.palette, Some(palette_kanagawa_wave()));
+    assert_ne!(app.config.lines, original.lines);
+    let main_nf_text = harness::buffer_text(&main_nf_buf);
+    assert!(main_nf_text.contains(nf_icons.tab_status_line));
+    assert!(main_nf_text.contains(nf_icons.tab_settings));
+    assert!(main_nf_text.contains(nf_icons.search));
+
+    // Check [Themes] in Nerd Font mode shows `● ● ● ● ●` swatches and Nerd Font pointer.
+    let themes_nf_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::F(4)),
+            key(KeyCode::Char('f')),
+            key(KeyCode::Char('f')),
+        ],
+    );
+    let themes_nf_text = harness::buffer_text(&themes_nf_buf);
+    assert!(themes_nf_text.contains(nf_icons.pointer));
+    assert!(themes_nf_text.contains(&format!(
+        "{} {} {} {} {}",
+        nf_icons.swatch_dot,
+        nf_icons.swatch_dot,
+        nf_icons.swatch_dot,
+        nf_icons.swatch_dot,
+        nf_icons.swatch_dot
+    )));
+
+    // Switch Nerd Font -> Off via Settings (',') -> restores ASCII chrome parity everywhere.
+    let mut off_events = vec![key(KeyCode::Char(','))];
+    off_events.extend(settings_nav_events(
+        settings_row_index(&SettingsRow::PrefWelcomeDismissed),
+        settings_row_index(&SettingsRow::GlobalNerdFont),
+    ));
+    off_events.push(key(KeyCode::Char('l'))); // On -> Off
+    off_events.push(key(KeyCode::Esc));
+    let ascii_themes_buf = run_headless_events(&mut app, 160, 45, &off_events);
+    assert_eq!(app.config.globals.nerd_font, NerdFontMode::Off);
+    assert!(!app.resolved_nerd_font());
+    let ascii_themes_text = harness::buffer_text(&ascii_themes_buf);
+    assert!(!ascii_themes_text.contains(nf_icons.tab_status_line));
+    assert!(!ascii_themes_text.contains(nf_icons.swatch_dot));
+    assert!(ascii_themes_text.contains("* * * * *"));
 }

@@ -7,15 +7,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use agy_statusline::cli::CliEnv;
 use agy_statusline::config::{
     BasicColor, ColorSpec, Config, ConfigStatus, LOCAL_METADATA_KEY, NerdFontMode, SaveOptions,
-    load_config, save_config,
+    ThemeKind, load_config, palette_kanagawa_wave, save_config,
 };
 use agy_statusline::host::displaced_hooks_sidecar_path;
+use agy_statusline::render::ResolvedColorLevel;
 use agy_statusline::tui::dialogs::{execute_import_export, open_import_export_dialog};
 use agy_statusline::tui::host_tab::{HostTabRow, build_host_tab_rows};
 use agy_statusline::tui::welcome::{WelcomeRow, build_welcome_rows};
 use agy_statusline::tui::{
-    ActiveDialog, CorruptOverwriteDialog, ThemeApplyMode, TransferDialogMode, TuiIcons,
-    WorkbenchApp, WorkbenchPrefs, WorkbenchTab, render_workbench_frame, run_headless_events,
+    ActiveDialog, CorruptOverwriteDialog, ThemeApplyMode, ThemeFilterKind, TransferDialogMode,
+    TuiIcons, WorkbenchApp, WorkbenchPrefs, WorkbenchTab, color_spec_to_ratatui,
+    render_workbench_frame, run_headless_events,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -871,7 +873,7 @@ fn responsive_viewports_render_all_tabs_and_modals_without_panics() {
     let cfg_path = dir.join("settings.json");
     let env = isolated_env(&dir);
 
-    let viewports = [(160, 45), (120, 35), (80, 24), (60, 20), (36, 10)];
+    let viewports = [(160, 45), (120, 35), (80, 24), (60, 20), (40, 12), (36, 10)];
 
     for &(w, h) in &viewports {
         let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
@@ -1017,6 +1019,253 @@ fn welcome_nerd_font_selector_updates_chrome_staged_preview_and_host_badges() {
             || host_text.contains(nf_icons.status_warn)
             || host_text.contains(nf_icons.status_error)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn themes_kind_filtering_five_dot_swatches_bg_toggle_and_color_apply() {
+    let dir = unique_temp_dir("themes-3kind");
+    let cfg_path = dir
+        .join(".config")
+        .join("agy-statusline")
+        .join("settings.json");
+    let env = isolated_env(&dir);
+
+    let mut cfg = Config::default();
+    WorkbenchPrefs {
+        welcome_dismissed: true,
+        ..WorkbenchPrefs::default()
+    }
+    .write_to_config(&mut cfg);
+    save_config(&cfg_path, &cfg, SaveOptions::default()).unwrap();
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    let original = app.config.clone();
+
+    // Open [Themes] via F4 -> shows live filter tabs & counts.
+    let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
+    let init_text = harness::buffer_text(&init_buf);
+    assert_eq!(app.themes.filter_kind, ThemeFilterKind::All);
+    assert!(init_text.contains("[All (26)]"));
+    assert!(init_text.contains("[Layout (6)]"));
+    assert!(init_text.contains("[Color (16)]"));
+    assert!(init_text.contains("[Compound (4)]"));
+    assert!(init_text.contains("[BG: Transparent]"));
+
+    // Verify `h`/`l`/`s` still cycle apply scope while `f`/`F` cycle kind filters.
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('s'))]);
+    assert_eq!(app.themes.apply_mode, ThemeApplyMode::LinesAndTitle);
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('h'))]);
+    assert_eq!(app.themes.apply_mode, ThemeApplyMode::LinesOnly);
+
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('f'))]);
+    assert_eq!(app.themes.filter_kind, ThemeFilterKind::Layout);
+    assert!(
+        app.themes
+            .preset_rects
+            .iter()
+            .all(|(idx, _)| app.themes.catalog.presets[*idx].kind == ThemeKind::Layout)
+    );
+
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('F'))]);
+    assert_eq!(app.themes.filter_kind, ThemeFilterKind::All);
+
+    // Click `[Color (16)]` filter pill -> filters to 16 Color themes and renders 5-dot swatches.
+    let color_filter_rect = app
+        .themes
+        .filter_rects
+        .iter()
+        .find(|(k, _)| *k == ThemeFilterKind::Color)
+        .expect("Color filter pill rect")
+        .1;
+    let color_buf = run_headless_events(&mut app, 160, 45, &[click_rect_center(color_filter_rect)]);
+    let color_text = harness::buffer_text(&color_buf);
+    assert_eq!(app.themes.filter_kind, ThemeFilterKind::Color);
+    assert_eq!(app.themes.preset_rects.len(), 16);
+    assert!(
+        app.themes
+            .preset_rects
+            .iter()
+            .all(|(idx, _)| app.themes.catalog.presets[*idx].kind == ThemeKind::Color)
+    );
+    assert!(color_text.contains("[Color]"));
+    assert!(color_text.contains("* * * * *"));
+    assert!(color_text.contains("Palette Swatches:"));
+    assert!(color_text.contains("FG:"));
+    assert!(color_text.contains("BG:"));
+    assert!(color_text.contains("Crit:"));
+
+    // Locate Kanagawa Wave row and verify its swatch dot cell carries the Kanagawa Wave fg color.
+    let kw_idx = app
+        .themes
+        .catalog
+        .presets
+        .iter()
+        .position(|p| p.id == "kanagawa-wave")
+        .expect("kanagawa-wave preset");
+    let kw_rect = app
+        .themes
+        .preset_rects
+        .iter()
+        .find(|(idx, _)| *idx == kw_idx)
+        .expect("kanagawa-wave rect")
+        .1;
+    let kw_palette = palette_kanagawa_wave();
+    let expected_kw_fg =
+        color_spec_to_ratatui(kw_palette.fg.unwrap(), ResolvedColorLevel::Truecolor).unwrap();
+    let expected_kw_bg =
+        color_spec_to_ratatui(kw_palette.bg.unwrap(), ResolvedColorLevel::Truecolor).unwrap();
+    let dot_cols: Vec<u16> = (kw_rect.x..kw_rect.right())
+        .filter(|&x| color_buf[(x, kw_rect.y)].symbol() == "*")
+        .collect();
+    assert_eq!(
+        dot_cols.len(),
+        5,
+        "expected 5 swatch dots on Kanagawa Wave row"
+    );
+    assert_eq!(color_buf[(dot_cols[0], kw_rect.y)].fg, expected_kw_fg);
+
+    // Press `b` -> toggles Theme BG to Solid, updates staged preview, and paints swatch bg.
+    let solid_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('b'))]);
+    assert!(app.config.globals.use_theme_bg);
+    assert!(
+        app.effective_preview_config().globals.use_theme_bg,
+        "staged preview must reflect Solid Theme BG immediately"
+    );
+    assert!(harness::buffer_text(&solid_buf).contains("[BG: Solid]"));
+    assert_eq!(solid_buf[(dot_cols[0], kw_rect.y)].bg, expected_kw_bg);
+
+    // Ctrl+Z undoes Theme BG, Ctrl+Y redoes it, clicking bg_toggle_rect toggles back to Transparent.
+    let undo_buf = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert!(!app.config.globals.use_theme_bg);
+    assert!(
+        !app.effective_preview_config().globals.use_theme_bg,
+        "staged preview must reflect undone Transparent Theme BG immediately"
+    );
+    assert!(harness::buffer_text(&undo_buf).contains("[BG: Transparent]"));
+    let redo_buf = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
+    assert!(app.config.globals.use_theme_bg);
+    assert!(
+        app.effective_preview_config().globals.use_theme_bg,
+        "staged preview must reflect redone Solid Theme BG immediately"
+    );
+    assert!(harness::buffer_text(&redo_buf).contains("[BG: Solid]"));
+    let bg_rect = app.themes.bg_toggle_rect;
+    let toggle_buf = run_headless_events(&mut app, 160, 45, &[click_rect_center(bg_rect)]);
+    assert!(!app.config.globals.use_theme_bg);
+    assert!(!app.effective_preview_config().globals.use_theme_bg);
+    assert!(harness::buffer_text(&toggle_buf).contains("[BG: Transparent]"));
+
+    // Enable Nerd Font (`On`) and refresh staged preview -> swatch dots render using `●` (`\u{25cf}`).
+    app.config.globals.nerd_font = NerdFontMode::On;
+    let nf_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char(' '))]);
+    let nf_icons = TuiIcons::for_nerd_font(true);
+    assert!(harness::buffer_text(&nf_buf).contains(&format!(
+        "{} {} {} {} {}",
+        nf_icons.swatch_dot,
+        nf_icons.swatch_dot,
+        nf_icons.swatch_dot,
+        nf_icons.swatch_dot,
+        nf_icons.swatch_dot
+    )));
+
+    // Reset Nerd Font and apply Kanagawa Wave (`ThemeKind::Color`) -> preserves lines & title,
+    // emits NO TitlePreserved notice, and updates palette cleanly.
+    app.config.globals.nerd_font = NerdFontMode::Auto;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char(' ')),
+            click_rect_center(kw_rect),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(app.themes.last_notice.is_none());
+    assert_eq!(app.config.lines, original.lines);
+    assert_eq!(app.config.title, original.title);
+    assert_eq!(app.config.globals.palette, Some(kw_palette));
+
+    // Help (`?`) documents `[Themes]` shortcuts `f / F` and `b`.
+    let help_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('?'))]);
+    let help_text = harness::buffer_text(&help_buf);
+    assert!(help_text.contains("f / F"));
+    assert!(help_text.contains("b: Theme BG"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn welcome_composes_starter_layout_and_color_live_and_commits_atomically() {
+    let dir = unique_temp_dir("welcome-compose");
+    let cfg_path = dir
+        .join(".config")
+        .join("agy-statusline")
+        .join("settings.json");
+    let env = isolated_env(&dir);
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(app.welcome.open);
+    let original = app.config.clone();
+
+    let rows = build_welcome_rows();
+    let preset_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::StarterPreset))
+        .unwrap();
+    let color_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::StarterColor))
+        .unwrap();
+    let start_idx = rows
+        .iter()
+        .position(|r| matches!(r, WelcomeRow::StartEditing))
+        .unwrap();
+
+    // Pick StarterPreset = Compact (3) and StarterColor = Kanagawa Wave (1).
+    app.welcome.selected_row = preset_idx;
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[
+            key(KeyCode::Right),
+            key(KeyCode::Right),
+            key(KeyCode::Right),
+        ],
+    );
+    app.welcome.selected_row = color_idx;
+    let composed_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Right)]);
+    let composed_text = harness::buffer_text(&composed_buf);
+    assert!(composed_text.contains("Starter Preset: < Compact >"));
+    assert!(composed_text.contains("Starter Color: < Kanagawa Wave >"));
+    assert!(composed_text.contains("[PREVIEW: Compact + Kanagawa Wave]"));
+    assert_eq!(app.config, original);
+    assert_eq!(
+        app.effective_preview_config().globals.palette,
+        Some(palette_kanagawa_wave())
+    );
+    assert_ne!(app.effective_preview_config().lines, original.lines);
+
+    // Confirm [Start Editing] -> commits both layout and color atomically in one undoable step.
+    let start_rect = app
+        .welcome
+        .row_rects
+        .iter()
+        .find(|(idx, _)| *idx == start_idx)
+        .unwrap()
+        .1;
+    let _ = run_headless_events(&mut app, 120, 35, &[click_rect_center(start_rect)]);
+    assert!(!app.welcome.open);
+    assert_eq!(app.config.globals.palette, Some(palette_kanagawa_wave()));
+    assert_ne!(app.config.lines, original.lines);
+
+    // Single Ctrl+Z undoes both starter layout and starter color together.
+    let _ = run_headless_events(&mut app, 120, 35, &[ctrl_key('z')]);
+    assert_eq!(app.config.lines, original.lines);
+    assert_eq!(app.config.globals.palette, original.globals.palette);
 
     let _ = fs::remove_dir_all(&dir);
 }
