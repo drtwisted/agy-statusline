@@ -227,15 +227,15 @@ fn build_idle_context() -> RenderContext {
         product: Some("antigravity-cli".to_owned()),
         terminal_width: Some(120),
         model: Some(ModelPayload {
-            id: Some("gemini-2.5-pro".to_owned()),
-            display_name: Some("Gemini 2.5 Pro".to_owned()),
-            effort: Some("medium".to_owned()),
+            id: Some("gemini-helium".to_owned()),
+            display_name: Some("Gemini Helium".to_owned()),
+            effort: Some("low".to_owned()),
             extra: BTreeMap::new(),
         }),
         context_window: Some(ContextWindowPayload {
-            total_input_tokens: Some(18_400),
-            total_output_tokens: Some(3_200),
-            context_window_size: Some(1_000_000),
+            total_input_tokens: Some(19_400),
+            total_output_tokens: Some(3_600),
+            context_window_size: Some(1_048_576),
             used_percentage: Some(2.2),
             remaining_percentage: Some(97.8),
             current_usage: Some(CurrentUsagePayload {
@@ -343,15 +343,15 @@ fn build_working_context() -> RenderContext {
         product: Some("antigravity-cli".to_owned()),
         terminal_width: Some(128),
         model: Some(ModelPayload {
-            id: Some("claude-opus-4-1".to_owned()),
-            display_name: Some("Claude Opus 4.1".to_owned()),
+            id: Some("gemini-neon".to_owned()),
+            display_name: Some("Gemini Neon".to_owned()),
             effort: Some("high".to_owned()),
             extra: BTreeMap::new(),
         }),
         context_window: Some(ContextWindowPayload {
-            total_input_tokens: Some(64_200),
-            total_output_tokens: Some(9_800),
-            context_window_size: Some(200_000),
+            total_input_tokens: Some(336_600),
+            total_output_tokens: Some(51_400),
+            context_window_size: Some(1_048_576),
             used_percentage: Some(37.0),
             remaining_percentage: Some(63.0),
             current_usage: Some(CurrentUsagePayload {
@@ -472,15 +472,15 @@ fn build_tool_confirm_context() -> RenderContext {
         product: Some("antigravity-cli".to_owned()),
         terminal_width: Some(110),
         model: Some(ModelPayload {
-            id: Some("gemini-2.5-pro".to_owned()),
-            display_name: Some("Gemini 2.5 Pro".to_owned()),
-            effort: Some("high".to_owned()),
+            id: Some("gemini-carbon".to_owned()),
+            display_name: Some("Gemini Carbon".to_owned()),
+            effort: Some("medium".to_owned()),
             extra: BTreeMap::new(),
         }),
         context_window: Some(ContextWindowPayload {
-            total_input_tokens: Some(42_500),
-            total_output_tokens: Some(5_100),
-            context_window_size: Some(1_000_000),
+            total_input_tokens: Some(44_800),
+            total_output_tokens: Some(5_500),
+            context_window_size: Some(1_048_576),
             used_percentage: Some(4.8),
             remaining_percentage: Some(95.2),
             current_usage: Some(CurrentUsagePayload {
@@ -593,15 +593,15 @@ fn build_high_context() -> RenderContext {
         product: Some("antigravity-cli".to_owned()),
         terminal_width: Some(100),
         model: Some(ModelPayload {
-            id: Some("claude-opus-4-1".to_owned()),
-            display_name: Some("Claude Opus 4.1".to_owned()),
-            effort: Some("max".to_owned()),
+            id: Some("gemini-neon".to_owned()),
+            display_name: Some("Gemini Neon".to_owned()),
+            effort: Some("xhigh".to_owned()),
             extra: BTreeMap::new(),
         }),
         context_window: Some(ContextWindowPayload {
-            total_input_tokens: Some(176_800),
-            total_output_tokens: Some(24_600),
-            context_window_size: Some(200_000),
+            total_input_tokens: Some(816_800),
+            total_output_tokens: Some(110_200),
+            context_window_size: Some(1_048_576),
             used_percentage: Some(88.4),
             remaining_percentage: Some(11.6),
             current_usage: Some(CurrentUsagePayload {
@@ -655,10 +655,10 @@ fn build_high_context() -> RenderContext {
         email: Some("dev@example.com".to_owned()),
         plan_tier: Some("max".to_owned()),
         quota: mock_quota(
-            (0.71, "2026-12-12T13:30:00Z", 10_800),
-            (0.65, "2026-12-15T10:30:00Z", 259_200),
             (0.24, "2026-12-12T11:50:00Z", 4_800),
             (0.42, "2026-12-14T10:30:00Z", 172_800),
+            (0.71, "2026-12-12T13:30:00Z", 10_800),
+            (0.65, "2026-12-15T10:30:00Z", 259_200),
         ),
         cost: Some(CostPayload {
             total_usd: Some(6.48),
@@ -728,15 +728,15 @@ fn build_error_context() -> RenderContext {
         product: Some("antigravity-cli".to_owned()),
         terminal_width: Some(96),
         model: Some(ModelPayload {
-            id: Some("claude-sonnet-4-5".to_owned()),
-            display_name: Some("Claude Sonnet 4.5".to_owned()),
-            effort: Some("max".to_owned()),
+            id: Some("gemini-carbon".to_owned()),
+            display_name: Some("Gemini Carbon".to_owned()),
+            effort: Some("high".to_owned()),
             extra: BTreeMap::new(),
         }),
         context_window: Some(ContextWindowPayload {
-            total_input_tokens: Some(196_400),
-            total_output_tokens: Some(16_200),
-            context_window_size: Some(200_000),
+            total_input_tokens: Some(945_200),
+            total_output_tokens: Some(84_500),
+            context_window_size: Some(1_048_576),
             used_percentage: Some(98.2),
             remaining_percentage: Some(1.8),
             current_usage: Some(CurrentUsagePayload {
@@ -771,10 +771,10 @@ fn build_error_context() -> RenderContext {
         email: Some("dev@example.com".to_owned()),
         plan_tier: Some("pro".to_owned()),
         quota: mock_quota(
-            (0.35, "2026-12-12T11:30:00Z", 3_600),
-            (0.50, "2026-12-14T10:30:00Z", 172_800),
             (0.05, "2026-12-12T10:48:00Z", 1_080),
             (0.12, "2026-12-13T10:30:00Z", 86_400),
+            (0.35, "2026-12-12T11:30:00Z", 3_600),
+            (0.50, "2026-12-14T10:30:00Z", 172_800),
         ),
         cost: Some(CostPayload {
             total_usd: Some(2.94),
@@ -944,10 +944,85 @@ mod tests {
             assert!(t5h < tw, "{scenario} 3p 5h timer should be < weekly");
         }
 
-        // Preserve Working's 3p-5h value for detailed preset snapshot stability.
-        let working = MockScenario::Working.build_context();
-        let w_3p_5h = &working.payload.quota["3p-5h"];
-        assert_eq!(w_3p_5h.remaining_fraction, Some(0.68));
-        assert_eq!(w_3p_5h.reset_in_seconds, Some(16_200));
+        // Verify Google Gemini model lineup, 1 MiB context window, and gemini-5h quota values.
+        let expected_models_and_quota = [
+            (
+                MockScenario::Idle,
+                "gemini-helium",
+                "Gemini Helium",
+                "low",
+                0.92,
+                16_200,
+            ),
+            (
+                MockScenario::Working,
+                "gemini-neon",
+                "Gemini Neon",
+                "high",
+                0.84,
+                11_700,
+            ),
+            (
+                MockScenario::ToolConfirm,
+                "gemini-carbon",
+                "Gemini Carbon",
+                "medium",
+                0.74,
+                9_900,
+            ),
+            (
+                MockScenario::HighContext,
+                "gemini-neon",
+                "Gemini Neon",
+                "xhigh",
+                0.24, // Warning headroom
+                4_800,
+            ),
+            (
+                MockScenario::Error,
+                "gemini-carbon",
+                "Gemini Carbon",
+                "high",
+                0.05, // Critical headroom
+                1_080,
+            ),
+        ];
+
+        for (scenario, exp_id, exp_name, exp_effort, exp_5h_frac, exp_5h_reset) in
+            expected_models_and_quota
+        {
+            let ctx = scenario.build_context();
+            let model = ctx.payload.model.as_ref().unwrap();
+            assert_eq!(model.id.as_deref(), Some(exp_id), "{scenario} model.id");
+            assert_eq!(
+                model.display_name.as_deref(),
+                Some(exp_name),
+                "{scenario} model.display_name"
+            );
+            assert_eq!(
+                model.effort.as_deref(),
+                Some(exp_effort),
+                "{scenario} model.effort"
+            );
+            assert_eq!(
+                ctx.payload
+                    .context_window
+                    .as_ref()
+                    .and_then(|cw| cw.context_window_size),
+                Some(1_048_576),
+                "{scenario} context_window_size"
+            );
+            let g_5h = &ctx.payload.quota["gemini-5h"];
+            assert_eq!(
+                g_5h.remaining_fraction,
+                Some(exp_5h_frac),
+                "{scenario} gemini-5h remaining_fraction"
+            );
+            assert_eq!(
+                g_5h.reset_in_seconds,
+                Some(exp_5h_reset),
+                "{scenario} gemini-5h reset_in_seconds"
+            );
+        }
     }
 }
