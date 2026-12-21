@@ -1174,7 +1174,7 @@ fn inspector_quota_notice_footer_and_dynamic_default_label_transitions() {
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
     assert!(text_5h.contains("label: [5h (default)]"));
-    assert!(text_5h.contains("5h 68% (4h30m)"));
+    assert!(text_5h.contains("5h 84% (3h15m)"));
 
     // Step `window` -> "weekly": notice stays visible, CommonLabel updates to [7d (default)].
     let buf_weekly = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
@@ -1184,7 +1184,7 @@ fn inspector_quota_notice_footer_and_dynamic_default_label_transitions() {
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
     assert!(text_weekly.contains("label: [7d (default)]"));
-    assert!(text_weekly.contains("7d 72% (5d)"));
+    assert!(text_weekly.contains("7d 79% (4d)"));
 
     // Step `window` -> "any": CommonLabel updates to [quota (default)].
     let buf_any = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
@@ -1194,7 +1194,7 @@ fn inspector_quota_notice_footer_and_dynamic_default_label_transitions() {
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
     assert!(text_any.contains("label: [quota (default)]"));
-    assert!(text_any.contains("quota 68% (4h30m)"));
+    assert!(text_any.contains("quota 79% (4d)"));
 
     // Switch `selection` -> "all" with `window`="any": CommonLabel updates to [(none)].
     app.inspector.selected_row = selection_row;

@@ -445,8 +445,8 @@ fn mock_scenarios_expose_four_antigravity_buckets_and_resolve_gemini_vs_3p() {
         ),
         (
             MockScenario::Working,
-            "5h 68% (4h30m)",
-            "7d 72% (5d)",
+            "5h 84% (3h15m)",
+            "7d 79% (4d)",
             Severity::Normal,
         ),
         (
@@ -493,6 +493,25 @@ fn mock_scenarios_expose_four_antigravity_buckets_and_resolve_gemini_vs_3p() {
             "scenario {scenario} weekly"
         );
     }
+
+    // Verify third-party model routing against the 4-bucket mock quota map still selects 3p-*.
+    let mut third_party_ctx = MockScenario::Working.build_context();
+    if let Some(model) = third_party_ctx.payload.model.as_mut() {
+        model.id = Some("claude-opus-4-1".to_owned());
+        model.display_name = Some("Claude Opus 4.1".to_owned());
+    }
+    assert_eq!(
+        registry
+            .render_widget(&third_party_ctx, &q_5h, &globals, eval.clone())
+            .plain_text(),
+        "5h 68% (4h30m)"
+    );
+    assert_eq!(
+        registry
+            .render_widget(&third_party_ctx, &q_weekly, &globals, eval)
+            .plain_text(),
+        "7d 72% (5d)"
+    );
 }
 
 struct DynamicDefaultLabelWidget;

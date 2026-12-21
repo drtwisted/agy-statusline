@@ -676,7 +676,7 @@ mod tests {
         let mut inst = WidgetInstance::new(widget_ids::MODEL);
         inst.options.insert("icon".to_owned(), json!("🤖"));
         let out = ModelWidget.render(&ctx, &inst, &globals, RenderEvalOptions::default());
-        assert_eq!(out.plain_text(), "🤖 Claude Opus 4.1 (high)");
+        assert_eq!(out.plain_text(), "🤖 Gemini Neon (high)");
         let spans = &out.as_segment().unwrap().spans;
         assert_eq!(spans[0].role, SpanRole::Icon);
         assert!(
@@ -695,7 +695,7 @@ mod tests {
         inst.options.insert("short_effort".to_owned(), json!(true));
         inst.raw = Some(true);
         let raw_out = ModelWidget.render(&ctx, &inst, &globals, RenderEvalOptions::default());
-        assert_eq!(raw_out.plain_text(), "claude-opus-4-1 (H)");
+        assert_eq!(raw_out.plain_text(), "gemini-neon (H)");
 
         // Fallback when display_name is blank
         let blank_display_ctx = RenderContext::new(
@@ -891,7 +891,7 @@ mod tests {
                     RenderEvalOptions::default()
                 )
                 .plain_text(),
-            "mdl Claude Opus 4.1 (high)"
+            "mdl Gemini Neon (high)"
         );
         assert_eq!(
             ContextBarWidget

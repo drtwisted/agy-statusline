@@ -1132,7 +1132,7 @@ mod tests {
             &globals,
             RenderEvalOptions::default(),
         );
-        assert_eq!(split_out.plain_text(), "in:64.2k out:9.8k");
+        assert_eq!(split_out.plain_text(), "in:336.6k out:51.4k");
 
         let mut cached_inst = WidgetInstance::new(widget_ids::TOKENS);
         cached_inst
@@ -1158,7 +1158,7 @@ mod tests {
             TokensWidget
                 .render(&ctx, &total_inst, &globals, RenderEvalOptions::default())
                 .plain_text(),
-            "tok 74000"
+            "tok 388000"
         );
 
         // Zero hiding
@@ -1364,7 +1364,7 @@ mod tests {
                     RenderEvalOptions::default()
                 )
                 .plain_text(),
-            "T in:64.2k out:9.8k"
+            "T in:336.6k out:51.4k"
         );
         let split_hidden = WidgetInstance::new(widget_ids::TOKENS).with_label("");
         assert_eq!(
@@ -1376,7 +1376,7 @@ mod tests {
                     RenderEvalOptions::default()
                 )
                 .plain_text(),
-            "in:64.2k out:9.8k"
+            "in:336.6k out:51.4k"
         );
 
         let mut total_hidden = WidgetInstance::new(widget_ids::TOKENS).with_label("");
@@ -1392,7 +1392,7 @@ mod tests {
                     RenderEvalOptions::default()
                 )
                 .plain_text(),
-            "74k"
+            "388k"
         );
 
         // quota omits raw bucket key on single-bucket auto fallback, emits default "5h" label, and honors overrides.

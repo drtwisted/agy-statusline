@@ -1873,10 +1873,10 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
     assert!(
         app.last_rendered_status.lines[0]
             .plain
-            .contains("5h 68% (4h30m)")
+            .contains("5h 84% (3h15m)")
     );
 
-    // Toggle window -> "weekly": notice remains, CommonLabel updates to [7d (default)], preview -> 7d 72% (5d).
+    // Toggle window -> "weekly": notice remains, CommonLabel updates to [7d (default)], preview -> 7d 79% (4d).
     let weekly_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
     let weekly_text = harness::buffer_text(&weekly_buf);
     let weekly_norm = inspector_norm_text(&app, &weekly_buf);
@@ -1894,7 +1894,7 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
     assert!(
         app.last_rendered_status.lines[0]
             .plain
-            .contains("7d 72% (5d)")
+            .contains("7d 79% (4d)")
     );
 
     // Move to CommonLabel -> footer explains label override/hide; clear to "" to hide label.
@@ -1917,7 +1917,7 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
     );
     assert_eq!(app.config.lines[0].widgets[1].label.as_deref(), Some(""));
     assert!(harness::buffer_text(&hidden_buf).contains("label: [(hidden)]"));
-    assert!(app.last_rendered_status.lines[0].plain.contains("72% (5d)"));
+    assert!(app.last_rendered_status.lines[0].plain.contains("79% (4d)"));
     assert!(!app.last_rendered_status.lines[0].plain.contains("7d "));
 
     // Save via Ctrl+S, verify disk JSON, and relaunch.
@@ -1937,7 +1937,7 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
     assert!(
         relaunched.last_rendered_status.lines[0]
             .plain
-            .contains("72% (5d)")
+            .contains("79% (4d)")
     );
     assert!(
         !relaunched.last_rendered_status.lines[0]
