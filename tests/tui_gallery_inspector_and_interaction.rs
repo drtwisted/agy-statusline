@@ -1301,3 +1301,156 @@ fn inspector_draft_vs_placed_headers_and_duplicate_action_pair_5h_and_weekly_quo
     let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
     assert_eq!(app.config.title.widgets.len(), 1);
 }
+
+#[test]
+fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
+    use agy_statusline::config::NerdFontMode;
+
+    fn inspector_pane_text(app: &WorkbenchApp, buf: &ratatui::buffer::Buffer) -> String {
+        let rect = app
+            .last_layout
+            .as_ref()
+            .and_then(|l| l.inspector_pane)
+            .expect("inspector_pane rect");
+        let mut out = String::new();
+        for y in rect.top()..rect.bottom() {
+            let mut row = String::new();
+            for x in rect.left()..rect.right() {
+                row.push_str(buf[(x, y)].symbol());
+            }
+            out.push_str(row.trim_end());
+            out.push('\n');
+        }
+        out
+    }
+
+    let mut app = default_app();
+    app.config.globals.nerd_font = NerdFontMode::On;
+    app.config.lines[0].widgets = vec![
+        WidgetInstance::new(widget_ids::AGENT_STATE),
+        WidgetInstance::new(widget_ids::CONTEXT_BAR),
+        WidgetInstance::new(widget_ids::CUSTOM_SYMBOL),
+    ];
+
+    // 1. Inspect `agent_state` with NerdFontMode::On -> Default (\u{f135}) shown in Inspector and previews.
+    app.inspector.inspect_bar_widget(0, 0);
+    let rows = build_inspector_rows(&app);
+    let icon_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
+        .expect("agent_state icon row");
+    app.inspector.selected_row = icon_row;
+
+    let default_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    let default_insp = inspector_pane_text(&app, &default_buf);
+    assert!(default_insp.contains("Icon: < Default (\u{f135}) >"));
+    assert!(default_insp.contains("\u{f135} WORKING"));
+    assert!(default_insp.contains("Default uses Nerd Font glyph when enabled"));
+    assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
+
+    // 2. Step Default -> None ('l'): stores explicit "", suppresses \u{f135} in both previews.
+    let none_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&json!(""))
+    );
+    let none_insp = inspector_pane_text(&app, &none_buf);
+    assert!(none_insp.contains("Icon: < None >"));
+    assert!(!none_insp.contains('\u{f135}'));
+    assert!(none_insp.contains("WORKING"));
+    assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
+
+    // 3. Step None -> Custom("●") ('l'): stores "●", renders ● WORKING in both previews.
+    let custom_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&json!("●"))
+    );
+    let custom_insp = inspector_pane_text(&app, &custom_buf);
+    assert!(custom_insp.contains("Icon: < ● >"));
+    assert!(custom_insp.contains("● WORKING"));
+    assert!(!custom_insp.contains('\u{f135}'));
+    assert!(
+        app.last_rendered_status.lines[0]
+            .plain
+            .contains("● WORKING")
+    );
+    assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
+
+    // 4. Step backward twice ('h', 'h'): Custom -> None -> Default restores \u{f135}.
+    let back_none_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('h'))]);
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&json!(""))
+    );
+    assert!(inspector_pane_text(&app, &back_none_buf).contains("Icon: < None >"));
+    assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
+
+    let back_default_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('h'))]);
+    assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
+    let back_default_insp = inspector_pane_text(&app, &back_default_buf);
+    assert!(back_default_insp.contains("Icon: < Default (\u{f135}) >"));
+    assert!(back_default_insp.contains("\u{f135} WORKING"));
+    assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
+
+    // 5. Undo / redo cleanly moves between Default <-> None <-> Custom.
+    let undo_none = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&json!(""))
+    );
+    assert!(inspector_pane_text(&app, &undo_none).contains("Icon: < None >"));
+    assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
+
+    let undo_custom = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&json!("●"))
+    );
+    assert!(inspector_pane_text(&app, &undo_custom).contains("Icon: < ● >"));
+
+    let redo_none = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&json!(""))
+    );
+    assert!(inspector_pane_text(&app, &redo_none).contains("Icon: < None >"));
+
+    let redo_default = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
+    assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
+    assert!(inspector_pane_text(&app, &redo_default).contains("Icon: < Default (\u{f135}) >"));
+    assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
+
+    // 6. `context_bar` (no default_nerd_icon) shows `Default` even with NerdFontMode::On;
+    //    `agent_state` under NerdFontMode::Off also shows `Default`.
+    app.inspector.inspect_bar_widget(0, 1);
+    let cb_rows = build_inspector_rows(&app);
+    app.inspector.selected_row = cb_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
+        .expect("context_bar icon row");
+    let cb_buf = run_headless_events(&mut app, 160, 45, &[]);
+    assert!(inspector_pane_text(&app, &cb_buf).contains("Icon: < Default >"));
+
+    app.config.globals.nerd_font = NerdFontMode::Off;
+    app.inspector.inspect_bar_widget(0, 0);
+    app.inspector.selected_row = icon_row;
+    let nf_off_buf = run_headless_events(&mut app, 160, 45, &[]);
+    assert!(inspector_pane_text(&app, &nf_off_buf).contains("Icon: < Default >"));
+
+    // 7. Non-icon OptionGlyph (`custom_symbol`) preserves legacy cycling behavior.
+    app.inspector.inspect_bar_widget(0, 2);
+    let sym_rows = build_inspector_rows(&app);
+    app.inspector.selected_row = sym_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "symbol", .. }))
+        .expect("custom_symbol symbol row");
+    let sym_buf = run_headless_events(&mut app, 160, 45, &[]);
+    assert!(inspector_pane_text(&app, &sym_buf).contains("Symbol: < * >"));
+    let sym_step_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert_eq!(
+        app.config.lines[0].widgets[2].options.get("symbol"),
+        Some(&json!("|"))
+    );
+    assert!(inspector_pane_text(&app, &sym_step_buf).contains("Symbol: < | >"));
+}

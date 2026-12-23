@@ -2321,3 +2321,161 @@ fn e2e_journey_nerd_font_chrome_and_welcome_layout_color_composition() {
     assert!(!ascii_themes_text.contains(nf_icons.swatch_dot));
     assert!(ascii_themes_text.contains("* * * * *"));
 }
+
+#[test]
+fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
+    use agy_statusline::config::WidgetInstance;
+
+    fn inspector_pane_text(app: &WorkbenchApp, buf: &ratatui::buffer::Buffer) -> String {
+        let rect = app
+            .last_layout
+            .as_ref()
+            .and_then(|l| l.inspector_pane)
+            .expect("inspector_pane rect");
+        let mut out = String::new();
+        for y in rect.top()..rect.bottom() {
+            let mut row = String::new();
+            for x in rect.left()..rect.right() {
+                row.push_str(buf[(x, y)].symbol());
+            }
+            out.push_str(row.trim_end());
+            out.push('\n');
+        }
+        out
+    }
+
+    let tmp = TempDirGuard::new("journey-three-state-icon");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+
+    let mut initial_cfg = Config::default();
+    initial_cfg.globals.nerd_font = NerdFontMode::On;
+    initial_cfg.lines[0].widgets = vec![
+        WidgetInstance::new(widget_ids::AGENT_STATE),
+        WidgetInstance::new(widget_ids::MODEL),
+    ];
+    WorkbenchPrefs {
+        welcome_dismissed: true,
+        ..WorkbenchPrefs::default()
+    }
+    .write_to_config(&mut initial_cfg);
+    save_config(&cfg_path, &initial_cfg, SaveOptions::default()).expect("seed config");
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(!app.welcome.open);
+
+    // 1. Under NerdFontMode::On, `agent_state` starts with Default (\u{f135}) and `model` with \u{f2db}.
+    app.inspector.inspect_bar_widget(0, 0);
+    let rows = build_inspector_rows(&app);
+    let icon_row = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
+        .expect("agent_state icon row");
+    app.inspector.selected_row = icon_row;
+
+    let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    let init_insp = inspector_pane_text(&app, &init_buf);
+    assert!(init_insp.contains("Icon: < Default (\u{f135}) >"));
+    assert!(init_insp.contains("\u{f135} WORKING"));
+    assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
+    assert!(app.last_rendered_status.lines[0].plain.contains('\u{f2db}'));
+
+    // 2. Step `Icon` to `None` -> removes Nerd Font icon from both Inspector preview and Live Preview.
+    let none_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&json!(""))
+    );
+    let none_insp = inspector_pane_text(&app, &none_buf);
+    assert!(none_insp.contains("Icon: < None >"));
+    assert!(!none_insp.contains('\u{f135}'));
+    assert!(none_insp.contains("WORKING"));
+    assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
+    assert!(app.last_rendered_status.lines[0].plain.contains('\u{f2db}'));
+
+    // 3. Save via Ctrl+S, inspect serialized JSON, and reload from disk.
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('s')]);
+    assert!(!app.is_dirty());
+    let saved_json: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read saved json"))
+            .expect("parse saved json");
+    assert_eq!(
+        saved_json["lines"][0]["widgets"][0]["options"]["icon"],
+        json!("")
+    );
+    assert!(
+        saved_json["lines"][0]["widgets"][1]
+            .get("options")
+            .and_then(|o| o.get("icon"))
+            .is_none()
+    );
+
+    let mut relaunched = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(!relaunched.welcome.open);
+    assert_eq!(relaunched.config, app.config);
+
+    // Inspect reloaded `agent_state`: still `None`, still suppresses \u{f135} in both previews.
+    relaunched.inspector.inspect_bar_widget(0, 0);
+    let r_rows = build_inspector_rows(&relaunched);
+    let r_icon_row = r_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
+        .expect("reloaded icon row");
+    relaunched.inspector.selected_row = r_icon_row;
+    let reloaded_as_buf =
+        run_headless_events(&mut relaunched, 160, 45, &[key(KeyCode::Char('3'))]);
+    let reloaded_as_insp = inspector_pane_text(&relaunched, &reloaded_as_buf);
+    assert!(reloaded_as_insp.contains("Icon: < None >"));
+    assert!(!reloaded_as_insp.contains('\u{f135}'));
+    assert!(
+        !relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains('\u{f135}')
+    );
+    assert!(
+        relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains('\u{f2db}')
+    );
+
+    // Inspect reloaded `model` (omitted `options["icon"]`): shows `Default (\u{f2db})`.
+    relaunched.inspector.inspect_bar_widget(0, 1);
+    let m_rows = build_inspector_rows(&relaunched);
+    relaunched.inspector.selected_row = m_rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
+        .expect("model icon row");
+    let reloaded_model_buf = run_headless_events(&mut relaunched, 160, 45, &[]);
+    assert!(
+        inspector_pane_text(&relaunched, &reloaded_model_buf)
+            .contains("Icon: < Default (\u{f2db}) >")
+    );
+
+    // 4. Step `agent_state` back from `None` -> `Default` ('h') -> restores \u{f135} cleanly.
+    relaunched.inspector.inspect_bar_widget(0, 0);
+    relaunched.inspector.selected_row = r_icon_row;
+    let restored_buf = run_headless_events(&mut relaunched, 160, 45, &[key(KeyCode::Char('h'))]);
+    assert!(
+        !relaunched.config.lines[0].widgets[0]
+            .options
+            .contains_key("icon")
+    );
+    let restored_insp = inspector_pane_text(&relaunched, &restored_buf);
+    assert!(restored_insp.contains("Icon: < Default (\u{f135}) >"));
+    assert!(restored_insp.contains("\u{f135} WORKING"));
+    assert!(
+        relaunched.last_rendered_status.lines[0]
+            .plain
+            .contains('\u{f135}')
+    );
+
+    // Save and confirm omitted icon persists cleanly.
+    let _ = run_headless_events(&mut relaunched, 160, 45, &[ctrl_key('s')]);
+    let reloaded_cfg = load_config(&cfg_path);
+    assert_eq!(reloaded_cfg.status, ConfigStatus::Healthy);
+    assert!(
+        !reloaded_cfg.config.lines[0].widgets[0]
+            .options
+            .contains_key("icon")
+    );
+}
