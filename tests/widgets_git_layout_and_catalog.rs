@@ -1010,3 +1010,84 @@ fn audit_all_33_builtin_widgets_label_classification_defaults_and_precedence() {
         );
     }
 }
+
+#[test]
+fn subagents_catalog_metadata_demand_and_mock_scenarios_cover_active_total_stale() {
+    let registry = WidgetRegistry::with_builtins();
+    let globals = GlobalConfig::default();
+    let eval = RenderEvalOptions::default();
+
+    let desc = registry
+        .descriptor(widget_ids::SUBAGENTS)
+        .expect("subagents descriptor");
+    assert!(desc.capabilities.supports_dim_parens);
+
+    let mode_opt = desc
+        .options
+        .iter()
+        .find(|o| o.key == "mode")
+        .expect("subagents mode option");
+    assert_eq!(
+        mode_opt.default,
+        agy_statusline::widgets::OptionDefault::Text("active_total_stale")
+    );
+    match mode_opt.kind {
+        agy_statusline::widgets::OptionKind::Enum { variants } => {
+            let values: Vec<&str> = variants.iter().map(|v| v.value).collect();
+            assert_eq!(
+                values,
+                vec![
+                    "active_total_stale",
+                    "active_total",
+                    "total",
+                    "active",
+                    "roles",
+                ]
+            );
+        }
+        other => panic!("expected Enum option kind for subagents.mode, got {other:?}"),
+    }
+
+    let inst = WidgetInstance::new(widget_ids::SUBAGENTS);
+    assert!(
+        registry
+            .get(widget_ids::SUBAGENTS)
+            .unwrap()
+            .demand(&inst)
+            .subagents_tracker
+    );
+
+    assert_eq!(
+        registry
+            .render_widget(
+                &MockScenario::Working.build_context(),
+                &inst,
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "sub 1/2 (2)"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &MockScenario::HighContext.build_context(),
+                &inst,
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "sub 2/3 (4)"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &MockScenario::ToolConfirm.build_context(),
+                &inst,
+                &globals,
+                eval
+            )
+            .plain_text(),
+        "sub 1/1"
+    );
+}

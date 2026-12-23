@@ -1,13 +1,16 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use agy_statusline::config::{
     Config, GlobalConfig, HideCondition, LineConfig, TitleConfig, WidgetInstance, builtin_presets,
     widget_ids,
 };
 use agy_statusline::ingest::{
-    PayloadDecodeStatus, RenderContext, RenderTarget, TranscriptStart, decode_stdin_payload,
+    IngestOptions, PayloadDecodeStatus, RenderContext, RenderTarget, SubagentsTrackerSnapshot,
+    TranscriptStart, decode_stdin_payload, ingest_from_bytes,
 };
+use agy_statusline::render::{InheritedColors, resolve_span_style};
 use agy_statusline::widgets::{
     MOCK_NOW_EPOCH_MS, MockScenario, RenderEvalOptions, Severity, SpanRole, WidgetCategory,
     WidgetOutput, WidgetRegistry,
@@ -345,7 +348,7 @@ fn phase2_data_widgets_honor_configurable_labels_and_tool_confirmation_boundary(
                 eval.clone()
             )
             .plain_text(),
-        "sub 1/2"
+        "sub 1/2 (2)"
     );
     assert_eq!(
         registry
@@ -356,7 +359,7 @@ fn phase2_data_widgets_honor_configurable_labels_and_tool_confirmation_boundary(
                 eval.clone()
             )
             .plain_text(),
-        "workers 1/2"
+        "workers 1/2 (2)"
     );
     assert_eq!(
         registry
@@ -367,7 +370,7 @@ fn phase2_data_widgets_honor_configurable_labels_and_tool_confirmation_boundary(
                 eval.clone()
             )
             .plain_text(),
-        "1/2"
+        "1/2 (2)"
     );
 
     assert_eq!(
@@ -440,4 +443,163 @@ fn phase2_data_widgets_honor_configurable_labels_and_tool_confirmation_boundary(
     let tc_out = registry.render_widget(&confirm, &tc_inst, &globals, eval);
     assert_eq!(tc_out.plain_text(), "APPROVE (run_command)");
     assert_eq!(tc_out.as_segment().unwrap().spans[0].role, SpanRole::Value);
+}
+
+struct TempCacheDir {
+    path: PathBuf,
+}
+
+impl TempCacheDir {
+    fn new(prefix: &str) -> Self {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "agy-statusline-{prefix}-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp cache dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempCacheDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn subagents_widget_renders_end_to_end_from_ingest_pipeline_with_dim_parens_and_all_modes() {
+    let temp = TempCacheDir::new("subagents-e2e");
+    let cache_dir = temp.path().join("cache");
+    let registry = WidgetRegistry::with_builtins();
+    let globals = GlobalConfig::default();
+    let eval = RenderEvalOptions::default().with_home_dir("/Users/shyguy");
+
+    let mut sub_inst = WidgetInstance::new(widget_ids::SUBAGENTS)
+        .with_hide_when(vec![HideCondition::Zero, HideCondition::NoData]);
+    sub_inst.dim_parens = Some(true);
+
+    let cfg = Config {
+        lines: vec![LineConfig {
+            widgets: vec![sub_inst.clone()],
+            ..LineConfig::default()
+        }],
+        ..Config::default()
+    };
+
+    let t0 = 1_797_071_400_000_u64;
+    let ingest = |subs: serde_json::Value, ts: u64| {
+        let payload = serde_json::to_vec(&json!({
+            "conversation_id": "conv-e2e-subagents",
+            "agent_state": "WORKING",
+            "subagents": subs,
+        }))
+        .unwrap();
+        ingest_from_bytes(
+            &payload,
+            &cfg,
+            RenderTarget::StatusLine,
+            &IngestOptions {
+                cache_dir: Some(cache_dir.clone()),
+                now_epoch_ms: Some(ts),
+                ..IngestOptions::default()
+            },
+        )
+    };
+
+    // Batch 1: 2 active workers -> "sub 2/2" (stale == 0 omitted).
+    let ctx1 = ingest(
+        json!([
+            { "id": "w1", "role": "Planner", "state": "WORKING" },
+            { "id": "w2", "role": "Builder", "state": "WORKING" }
+        ]),
+        t0,
+    );
+    let out1 = registry.render_widget(&ctx1, &sub_inst, &globals, eval.clone());
+    assert_eq!(out1.plain_text(), "sub 2/2");
+
+    // Batch 1 finishes -> archived 0/0 (2), still visible despite hide_when: [Zero, NoData].
+    let ctx2 = ingest(json!([]), t0 + 1_000);
+    let out2 = registry.render_widget(&ctx2, &sub_inst, &globals, eval.clone());
+    assert_eq!(out2.plain_text(), "sub 0/0 (2)");
+    assert_eq!(out2.as_segment().unwrap().severity, Severity::Normal);
+
+    // Batch 2 spawns 1 active + 1 done -> "sub 1/2 (2)" with Paren/Muted spans dimmed by dim_parens.
+    let ctx3 = ingest(
+        json!([
+            { "id": "w3", "role": "Reviewer", "state": "WORKING" },
+            { "id": "w4", "role": "Runner", "state": "DONE" }
+        ]),
+        t0 + 2_000,
+    );
+    assert_eq!(
+        ctx3.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 2,
+            stale: 2,
+        })
+    );
+    let out3 = registry.render_widget(&ctx3, &sub_inst, &globals, eval.clone());
+    assert_eq!(out3.plain_text(), "sub 1/2 (2)");
+    let seg3 = out3.as_segment().unwrap();
+    assert_eq!(seg3.severity, Severity::Info);
+
+    // Verify dim_parens dims Paren and Muted spans while keeping Value undimmed.
+    let inherited = InheritedColors::default();
+    let value_span = seg3.spans.iter().find(|s| s.role == SpanRole::Value).unwrap();
+    let paren_span = seg3.spans.iter().find(|s| s.role == SpanRole::Paren).unwrap();
+    let muted_span = seg3.spans.iter().find(|s| s.role == SpanRole::Muted).unwrap();
+    assert!(!resolve_span_style(value_span, &sub_inst, &globals, inherited).dim);
+    assert!(resolve_span_style(paren_span, &sub_inst, &globals, inherited).dim);
+    assert!(resolve_span_style(muted_span, &sub_inst, &globals, inherited).dim);
+
+    // Explicit legacy modes remain accurate against the same rolling RenderContext.
+    for (mode, expected) in [
+        ("active_total", "sub 1/2"),
+        ("total", "sub 2"),
+        ("active", "sub 1"),
+        ("roles", "sub Reviewer, Runner"),
+    ] {
+        let mut mode_inst = sub_inst.clone();
+        mode_inst.options.insert("mode".to_owned(), json!(mode));
+        assert_eq!(
+            registry
+                .render_widget(&ctx3, &mode_inst, &globals, eval.clone())
+                .plain_text(),
+            expected,
+            "mode={mode}"
+        );
+    }
+
+    // Updated MockScenario expectations.
+    assert_eq!(
+        registry
+            .render_widget(
+                &MockScenario::HighContext.build_context(),
+                &WidgetInstance::new(widget_ids::SUBAGENTS),
+                &globals,
+                eval.clone()
+            )
+            .plain_text(),
+        "sub 2/3 (4)"
+    );
+    assert_eq!(
+        registry
+            .render_widget(
+                &MockScenario::ToolConfirm.build_context(),
+                &WidgetInstance::new(widget_ids::SUBAGENTS),
+                &globals,
+                eval
+            )
+            .plain_text(),
+        "sub 1/1"
+    );
 }
