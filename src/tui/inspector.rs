@@ -879,18 +879,25 @@ pub fn apply_inspector_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize)
                 return false;
             }
             let step = if delta < 0 { -1isize } else { 1isize };
-            mutate_inspected_widget(app, |inst| {
-                let cur = OptionBag::from_instance(inst).get_str(key, default);
-                let pos = presets.iter().position(|&p| p == cur).unwrap_or(0);
-                let next_pos = (pos as isize + step).rem_euclid(presets.len() as isize) as usize;
-                let chosen = presets[next_pos];
-                if chosen.is_empty() {
-                    inst.options.remove(key);
-                } else {
-                    inst.options
-                        .insert(key.to_owned(), Value::String(chosen.to_owned()));
-                }
-            })
+            if key == "icon" {
+                mutate_inspected_widget(app, |inst| {
+                    step_icon_option(inst, presets, step);
+                })
+            } else {
+                mutate_inspected_widget(app, |inst| {
+                    let cur = OptionBag::from_instance(inst).get_str(key, default);
+                    let pos = presets.iter().position(|&p| p == cur).unwrap_or(0);
+                    let next_pos =
+                        (pos as isize + step).rem_euclid(presets.len() as isize) as usize;
+                    let chosen = presets[next_pos];
+                    if chosen.is_empty() {
+                        inst.options.remove(key);
+                    } else {
+                        inst.options
+                            .insert(key.to_owned(), Value::String(chosen.to_owned()));
+                    }
+                })
+            }
         }
         InspectorRow::ColorMode { .. } => {
             let step = if delta < 0 { -1 } else { 1 };
@@ -1100,7 +1107,9 @@ pub fn commit_text_capture(app: &mut WorkbenchApp) -> bool {
                 Some(InspectorRow::OptionGlyph { key, .. }) => {
                     let key = *key;
                     mutate_inspected_widget(app, |inst| {
-                        if buffer.is_empty() {
+                        if key == "icon" {
+                            inst.options.insert(key.to_owned(), Value::String(buffer));
+                        } else if buffer.is_empty() {
                             inst.options.remove(key);
                         } else {
                             inst.options.insert(key.to_owned(), Value::String(buffer));
@@ -1232,8 +1241,17 @@ pub fn inspector_row_hint(
         | InspectorRow::OptionEnum { key, .. }
         | InspectorRow::OptionMultiSelectItem { key, .. }
         | InspectorRow::OptionInt { key, .. }
-        | InspectorRow::OptionText { key, .. }
-        | InspectorRow::OptionGlyph { key, .. } => find_option_desc(key),
+        | InspectorRow::OptionText { key, .. } => find_option_desc(key),
+        InspectorRow::OptionGlyph { key, .. } => {
+            if *key == "icon" {
+                Some(
+                    "Icon prefix: Default uses Nerd Font glyph when enabled; choose None to render nothing."
+                        .to_owned(),
+                )
+            } else {
+                find_option_desc(key)
+            }
+        }
         InspectorRow::ColorMode { slot, .. } => match slot {
             ColorSlot::Option { key } => find_option_desc(key).or_else(|| {
                 Some("Cycle color picker mode (Basic 16, ANSI 256, #RRGGBB).".to_owned())
@@ -1737,6 +1755,26 @@ fn format_inspector_row(
             let editing = app.text_capture == TextCapture::InspectorText { row_index: row_idx };
             let val = if editing {
                 format!("{}_", app.text_buffer)
+            } else if *key == "icon" {
+                match instance.map(icon_option_state).unwrap_or(IconOptionState::Default) {
+                    IconOptionState::Default => {
+                        let default_glyph = if app.resolved_nerd_font() {
+                            instance.and_then(|inst| {
+                                app.registry
+                                    .get(&inst.widget_type)
+                                    .and_then(|w| w.default_nerd_icon(inst))
+                            })
+                        } else {
+                            None
+                        };
+                        match default_glyph {
+                            Some(glyph) => format!("Default ({glyph})"),
+                            None => "Default".to_owned(),
+                        }
+                    }
+                    IconOptionState::None => "None".to_owned(),
+                    IconOptionState::Custom(s) => s.to_owned(),
+                }
             } else {
                 let v = instance
                     .map(|i| OptionBag::from_instance(i).get_str(key, default))
@@ -2001,6 +2039,61 @@ pub const fn hide_condition_label(cond: HideCondition) -> &'static str {
         HideCondition::DefaultValue => "default_value",
         HideCondition::Idle => "idle",
         HideCondition::MergeTargetHidden => "merge_target_hidden",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IconOptionState<'a> {
+    Default,
+    None,
+    Custom(&'a str),
+}
+
+fn icon_option_state(inst: &WidgetInstance) -> IconOptionState<'_> {
+    match inst.options.get("icon").and_then(Value::as_str) {
+        None => IconOptionState::Default,
+        Some(s)
+            if s.chars()
+                .filter(|c| !c.is_ascii_control())
+                .collect::<String>()
+                .trim()
+                .is_empty() =>
+        {
+            IconOptionState::None
+        }
+        Some(s) => IconOptionState::Custom(s),
+    }
+}
+
+fn step_icon_option(inst: &mut WidgetInstance, presets: &[&'static str], step: isize) {
+    let mut cycle = Vec::with_capacity(presets.len() + 2);
+    cycle.push(IconOptionState::Default);
+    cycle.push(IconOptionState::None);
+    for &preset in presets {
+        if !preset.is_empty() {
+            cycle.push(IconOptionState::Custom(preset));
+        }
+    }
+
+    let cur = icon_option_state(inst);
+    let next_pos = match cycle.iter().position(|state| *state == cur) {
+        Some(pos) => (pos as isize + step).rem_euclid(cycle.len() as isize) as usize,
+        None if step >= 0 => 0,
+        None => cycle.len() - 1,
+    };
+
+    match cycle[next_pos] {
+        IconOptionState::Default => {
+            inst.options.remove("icon");
+        }
+        IconOptionState::None => {
+            inst.options
+                .insert("icon".to_owned(), Value::String(String::new()));
+        }
+        IconOptionState::Custom(glyph) => {
+            inst.options
+                .insert("icon".to_owned(), Value::String(glyph.to_owned()));
+        }
     }
 }
 
@@ -3266,5 +3359,170 @@ mod tests {
         // 4. TitleSettings header: `Settings: Window Title`
         app.inspector.inspect_title_settings();
         assert!(render_inspector_text(&mut app).contains("Settings: Window Title"));
+    }
+
+    #[test]
+    fn inspector_three_state_icon_cycle_display_text_commit_and_non_icon_preservation() {
+        use crate::config::NerdFontMode;
+
+        let mut app = test_app();
+        app.config.globals.nerd_font = NerdFontMode::On;
+        app.config.lines[0].widgets = vec![
+            WidgetInstance::new(widget_ids::AGENT_STATE),
+            WidgetInstance::new(widget_ids::CONTEXT_BAR),
+            WidgetInstance::new(widget_ids::CUSTOM_SYMBOL),
+        ];
+
+        // 1. `agent_state` defines default_nerd_icon = Some("\u{f135}").
+        app.inspector.inspect_bar_widget(0, 0);
+        let rows = build_inspector_rows(&app);
+        let icon_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
+            .expect("agent_state icon OptionGlyph row");
+        let level = app.resolved_color_level();
+
+        let render_icon_row = |app: &WorkbenchApp, idx: usize| -> String {
+            let inst = resolve_inspected_instance(&app.inspector, &app.config);
+            let r = build_inspector_rows(app);
+            let line = format_inspector_row(&r[idx], idx, inst, app, level, false);
+            line_text(&line)
+        };
+
+        // Initial omitted state -> Default (<glyph>) when Nerd Font is On, Default when Off.
+        assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
+        assert_eq!(
+            render_icon_row(&app, icon_idx),
+            "  Icon: < Default (\u{f135}) >"
+        );
+        let hint = inspector_row_hint(
+            &rows[icon_idx],
+            Some(&app.config.lines[0].widgets[0]),
+            app.registry.descriptor(widget_ids::AGENT_STATE),
+        )
+        .expect("icon hint");
+        assert_eq!(
+            hint,
+            "Icon prefix: Default uses Nerd Font glyph when enabled; choose None to render nothing."
+        );
+
+        app.config.globals.nerd_font = NerdFontMode::Off;
+        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: < Default >");
+        app.config.globals.nerd_font = NerdFontMode::On;
+
+        // Step +1: Default -> None (stores explicit "").
+        assert!(apply_inspector_row(&mut app, icon_idx, 1));
+        assert_eq!(
+            app.config.lines[0].widgets[0].options.get("icon"),
+            Some(&json!(""))
+        );
+        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: < None >");
+
+        // Step +1: None -> Custom("●") (first non-empty preset).
+        assert!(apply_inspector_row(&mut app, icon_idx, 1));
+        assert_eq!(
+            app.config.lines[0].widgets[0].options.get("icon"),
+            Some(&json!("●"))
+        );
+        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: < ● >");
+
+        // Step -1 twice: Custom("●") -> None -> Default.
+        assert!(apply_inspector_row(&mut app, icon_idx, -1));
+        assert_eq!(
+            app.config.lines[0].widgets[0].options.get("icon"),
+            Some(&json!(""))
+        );
+        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: < None >");
+
+        assert!(apply_inspector_row(&mut app, icon_idx, -1));
+        assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
+        assert_eq!(
+            render_icon_row(&app, icon_idx),
+            "  Icon: < Default (\u{f135}) >"
+        );
+
+        // Wraparound: step -1 from Default -> last non-empty preset; step +1 -> Default.
+        assert!(apply_inspector_row(&mut app, icon_idx, -1));
+        assert_eq!(
+            app.config.lines[0].widgets[0].options.get("icon"),
+            Some(&json!("\u{f0c1}"))
+        );
+        assert!(apply_inspector_row(&mut app, icon_idx, 1));
+        assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
+
+        // Unlisted custom string: +1 -> Default, -1 -> last preset.
+        app.config.lines[0].widgets[0]
+            .options
+            .insert("icon".to_owned(), json!("★"));
+        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: < ★ >");
+        assert!(apply_inspector_row(&mut app, icon_idx, 1));
+        assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
+
+        app.config.lines[0].widgets[0]
+            .options
+            .insert("icon".to_owned(), json!("★"));
+        assert!(apply_inspector_row(&mut app, icon_idx, -1));
+        assert_eq!(
+            app.config.lines[0].widgets[0].options.get("icon"),
+            Some(&json!("\u{f0c1}"))
+        );
+
+        // Text capture commit on key == "icon" preserves empty string "" as None.
+        app.text_capture = TextCapture::InspectorText {
+            row_index: icon_idx,
+        };
+        app.text_buffer.clear();
+        assert!(commit_text_capture(&mut app));
+        assert_eq!(
+            app.config.lines[0].widgets[0].options.get("icon"),
+            Some(&json!(""))
+        );
+        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: < None >");
+
+        // Undo / redo across text commit -> wrap -> Default.
+        assert!(app.undo());
+        assert_eq!(
+            app.config.lines[0].widgets[0].options.get("icon"),
+            Some(&json!("\u{f0c1}"))
+        );
+        assert!(app.redo());
+        assert_eq!(
+            app.config.lines[0].widgets[0].options.get("icon"),
+            Some(&json!(""))
+        );
+
+        // 2. Widget with ICON_OPTION and no default_nerd_icon (`context_bar`) displays `Default` even with NF On.
+        app.inspector.inspect_bar_widget(0, 1);
+        let cb_rows = build_inspector_rows(&app);
+        let cb_icon_idx = cb_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
+            .expect("context_bar icon row");
+        assert_eq!(render_icon_row(&app, cb_icon_idx), "  Icon: < Default >");
+
+        // 3. Non-icon OptionGlyph (`custom_symbol` key == "symbol") preserves legacy behavior.
+        app.inspector.inspect_bar_widget(0, 2);
+        let sym_rows = build_inspector_rows(&app);
+        let sym_idx = sym_rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "symbol", .. }))
+            .expect("custom_symbol symbol row");
+        assert_eq!(render_icon_row(&app, sym_idx), "  Symbol: < * >");
+        assert!(apply_inspector_row(&mut app, sym_idx, 1));
+        assert_eq!(
+            app.config.lines[0].widgets[2].options.get("symbol"),
+            Some(&json!("|"))
+        );
+        app.text_capture = TextCapture::InspectorText { row_index: sym_idx };
+        app.text_buffer.clear();
+        assert!(commit_text_capture(&mut app));
+        assert!(!app.config.lines[0].widgets[2].options.contains_key("symbol"));
+        let sym_hint = inspector_row_hint(
+            &sym_rows[sym_idx],
+            Some(&app.config.lines[0].widgets[2]),
+            app.registry.descriptor(widget_ids::CUSTOM_SYMBOL),
+        )
+        .expect("symbol hint");
+        assert_eq!(sym_hint, "Static glyph or symbol rendered as an icon span.");
     }
 }
