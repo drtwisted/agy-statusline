@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agy_statusline::ingest::{
-    CacheLookup, CachePolicy, DiskCache, GitCoreInfo, MAX_LINE1_BYTES, MemoryProvider,
-    TranscriptStart, cache_key_filename, collect_memory, collect_memory_with,
-    parse_rfc3339_to_epoch_ms, peek_transcript_start, resolve_cache_dir_with_env,
+    COLLECTOR_ID_SUBAGENTS_TRACKER, CacheLookup, CachePolicy, DiskCache, GitCoreInfo,
+    MAX_LINE1_BYTES, MemoryProvider, SubagentsTrackerState, TranscriptStart, cache_key_filename,
+    collect_memory, collect_memory_with, parse_rfc3339_to_epoch_ms, peek_transcript_start,
+    resolve_cache_dir_with_env,
 };
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -103,6 +104,7 @@ fn disk_cache_positive_and_negative_ttl_boundaries_and_recovery() {
     assert_eq!(policy.git_core_ttl_ms, 2_000);
     assert_eq!(policy.git_worktree_ttl_ms, 15_000);
     assert_eq!(policy.git_remote_ttl_ms, 15_000);
+    assert_eq!(policy.subagents_tracker_ttl_ms, 86_400_000);
     assert_eq!(policy.negative_ttl_ms, 5_000);
 
     let scope = "/Users/shyguy/playground/agy-statusline";
@@ -314,4 +316,61 @@ fn memory_collector_supports_live_host_and_injected_providers() {
     assert_eq!(injected.used_bytes, 2_000_000_000);
     assert_eq!(injected.available_bytes, 6_000_000_000);
     assert!((injected.used_percentage - 25.0).abs() < 1e-9);
+}
+
+#[test]
+fn subagents_tracker_cache_respects_24h_ttl_clock_skew_and_corrupt_recovery() {
+    let dir = unique_temp_dir("subagents-ttl");
+    let cache = DiskCache::new(&dir);
+    let policy = CachePolicy::default();
+    let scope = "conv-ttl-check";
+    let t0 = 1_797_015_600_000_u64;
+
+    let mut state = SubagentsTrackerState {
+        batch_total: 2,
+        stale: 3,
+        ..SubagentsTrackerState::default()
+    };
+    state.batch_ids.insert("sub-1".to_owned());
+    state.archived_ids.insert("sub-0".to_owned());
+
+    cache
+        .put_ok(
+            COLLECTOR_ID_SUBAGENTS_TRACKER,
+            scope,
+            &state,
+            t0,
+            policy.subagents_tracker_ttl_ms,
+        )
+        .expect("writing subagents tracker cache entry should succeed");
+
+    assert_eq!(
+        cache.get::<SubagentsTrackerState>(
+            COLLECTOR_ID_SUBAGENTS_TRACKER,
+            scope,
+            t0 + policy.subagents_tracker_ttl_ms - 1
+        ),
+        CacheLookup::Hit(state.clone())
+    );
+    assert_eq!(
+        cache.get::<SubagentsTrackerState>(
+            COLLECTOR_ID_SUBAGENTS_TRACKER,
+            scope,
+            t0 + policy.subagents_tracker_ttl_ms
+        ),
+        CacheLookup::Miss
+    );
+    assert_eq!(
+        cache.get::<SubagentsTrackerState>(COLLECTOR_ID_SUBAGENTS_TRACKER, scope, t0 - 1),
+        CacheLookup::Miss
+    );
+
+    let entry_path = cache.entry_path(COLLECTOR_ID_SUBAGENTS_TRACKER, scope);
+    fs::write(&entry_path, b"{broken-json").expect("corrupt tracker file");
+    assert_eq!(
+        cache.get::<SubagentsTrackerState>(COLLECTOR_ID_SUBAGENTS_TRACKER, scope, t0),
+        CacheLookup::Miss
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

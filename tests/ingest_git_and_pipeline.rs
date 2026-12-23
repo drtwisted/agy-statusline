@@ -9,8 +9,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agy_statusline::config::{Config, LineConfig, TitleConfig, WidgetInstance, widget_ids};
 use agy_statusline::ingest::{
-    Collector, CollectorInput, DataDemand, IngestOptions, MemoryInfo, MemoryProvider, RenderTarget,
-    TranscriptStart, collect_git_core, collect_git_remote, collect_git_worktree, ingest_from_bytes,
+    COLLECTOR_ID_SUBAGENTS_TRACKER, CachePolicy, Collector, CollectorInput, DataDemand, DiskCache,
+    IngestOptions, MemoryInfo, MemoryProvider, RenderTarget, SubagentsTrackerSnapshot,
+    SubagentsTrackerState, TranscriptStart, collect_git_core, collect_git_remote,
+    collect_git_worktree, ingest_from_bytes,
 };
 use serde_json::{Value, json};
 
@@ -665,5 +667,351 @@ fn negative_cache_suppresses_repeated_timed_out_git_spawns_until_ttl_expires() {
             .and_then(|g| g.core.as_ref())
             .and_then(|c| c.branch.as_deref()),
         Some("main")
+    );
+}
+
+#[test]
+fn subagents_tracker_multi_batch_folding_lingering_done_and_session_fallback() {
+    let root = TempDirGuard::new("subagents-multi-batch");
+    let cache_dir = root.path().join("cache");
+    let config = Config {
+        lines: vec![LineConfig {
+            widgets: vec![WidgetInstance::new(widget_ids::SUBAGENTS)],
+            ..LineConfig::default()
+        }],
+        ..Config::default()
+    };
+
+    let t0 = 1_797_015_800_000_u64;
+    let invoke = |conv_id: Option<&str>, sess_id: Option<&str>, subs: Value, ts: u64| {
+        let payload = serde_json::to_vec(&json!({
+            "conversation_id": conv_id,
+            "session_id": sess_id,
+            "subagents": subs,
+        }))
+        .unwrap();
+        ingest_from_bytes(
+            &payload,
+            &config,
+            RenderTarget::StatusLine,
+            &IngestOptions {
+                cache_dir: Some(cache_dir.clone()),
+                now_epoch_ms: Some(ts),
+                ..IngestOptions::default()
+            },
+        )
+    };
+
+    // 1. 2 active (sub-1, sub-2) -> (2, 2, 0)
+    let c1 = invoke(
+        Some("conv-1"),
+        Some("sess-1"),
+        json!([
+            { "id": "sub-1", "state": "WORKING" },
+            { "id": "sub-2", "state": "RUNNING" }
+        ]),
+        t0,
+    );
+    assert_eq!(
+        c1.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 2,
+            total: 2,
+            stale: 0
+        })
+    );
+
+    // 2. 1 active (sub-1) -> (1, 2, 0)
+    let c2 = invoke(
+        Some("conv-1"),
+        Some("sess-1"),
+        json!([{ "id": "sub-1", "state": "WORKING" }]),
+        t0 + 1_000,
+    );
+    assert_eq!(
+        c2.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 2,
+            stale: 0
+        })
+    );
+
+    // 3. Mid-batch spawn (sub-1, sub-3) -> (2, 3, 0)
+    let c3 = invoke(
+        Some("conv-1"),
+        Some("sess-1"),
+        json!([
+            { "id": "sub-1", "state": "WORKING" },
+            { "id": "sub-3", "state": "TOOL_USE" }
+        ]),
+        t0 + 2_000,
+    );
+    assert_eq!(
+        c3.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 2,
+            total: 3,
+            stale: 0
+        })
+    );
+
+    // 4. 0 active -> folds batch total (3) into stale: (0, 0, 3)
+    let c4 = invoke(Some("conv-1"), Some("sess-1"), json!([]), t0 + 3_000);
+    assert_eq!(
+        c4.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 0,
+            total: 0,
+            stale: 3
+        })
+    );
+
+    // 5. Repeated 0-active with lingering DONE/IDLE entries stays idempotent at (0, 0, 3)
+    let c5 = invoke(
+        Some("conv-1"),
+        Some("sess-1"),
+        json!([
+            { "id": "sub-1", "state": "DONE" },
+            { "id": "sub-2", "state": "IDLE" },
+            { "id": "sub-3", "state": "COMPLETED" }
+        ]),
+        t0 + 4_000,
+    );
+    assert_eq!(
+        c5.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 0,
+            total: 0,
+            stale: 3
+        })
+    );
+
+    // 6. New batch (sub-4) with lingering DONE sub-1 -> (1, 1, 3)
+    let c6 = invoke(
+        Some("conv-1"),
+        Some("sess-1"),
+        json!([
+            { "id": "sub-1", "state": "DONE" },
+            { "id": "sub-4", "state": "WORKING" }
+        ]),
+        t0 + 5_000,
+    );
+    assert_eq!(
+        c6.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 1,
+            stale: 3
+        })
+    );
+
+    // Blank conversation_id falls back cleanly to session_id scope.
+    let s1 = invoke(
+        Some("   "),
+        Some("sess-only"),
+        json!([{ "id": "s-a", "state": "WORKING" }]),
+        t0 + 6_000,
+    );
+    assert_eq!(
+        s1.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 1,
+            stale: 0
+        })
+    );
+    let s2 = invoke(None, Some("sess-only"), json!([]), t0 + 7_000);
+    assert_eq!(
+        s2.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 0,
+            total: 0,
+            stale: 1
+        })
+    );
+}
+
+#[test]
+fn subagents_tracker_respects_read_only_cache_no_session_fallback_and_corrupt_expired_recovery() {
+    let root = TempDirGuard::new("subagents-safety");
+    let ro_cache_dir = root.path().join("ro-cache");
+    let rw_cache_dir = root.path().join("rw-cache");
+    let config = Config {
+        lines: vec![LineConfig {
+            widgets: vec![WidgetInstance::new(widget_ids::SUBAGENTS)],
+            ..LineConfig::default()
+        }],
+        ..Config::default()
+    };
+    let t0 = 1_797_015_900_000_u64;
+
+    // 1. read_only_cache=true must not create cache dir or files on disk.
+    let ro_payload = serde_json::to_vec(&json!({
+        "conversation_id": "conv-ro",
+        "subagents": [
+            { "id": "s1", "state": "WORKING" },
+            { "id": "s2", "state": "DONE" }
+        ]
+    }))
+    .unwrap();
+    let ro_ctx = ingest_from_bytes(
+        &ro_payload,
+        &config,
+        RenderTarget::StatusLine,
+        &IngestOptions {
+            cache_dir: Some(ro_cache_dir.clone()),
+            now_epoch_ms: Some(t0),
+            read_only_cache: true,
+            ..IngestOptions::default()
+        },
+    );
+    assert_eq!(
+        ro_ctx.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 2,
+            stale: 0
+        })
+    );
+    assert!(!ro_cache_dir.exists());
+
+    // 2. Absent both conversation_id and session_id falls back deterministically with zero writes.
+    let stateless_payload = serde_json::to_vec(&json!({
+        "subagents": [
+            { "id": "s1", "state": "WORKING" },
+            { "id": "s2", "state": "DONE" }
+        ]
+    }))
+    .unwrap();
+    let stateless_ctx = ingest_from_bytes(
+        &stateless_payload,
+        &config,
+        RenderTarget::StatusLine,
+        &IngestOptions {
+            cache_dir: Some(ro_cache_dir.clone()),
+            now_epoch_ms: Some(t0),
+            ..IngestOptions::default()
+        },
+    );
+    assert_eq!(
+        stateless_ctx.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 2,
+            stale: 0
+        })
+    );
+    assert!(!ro_cache_dir.exists());
+
+    // 3. Corrupt, future-skewed, and expired cache entries recover cleanly and write valid JSON.
+    let cache = DiskCache::new(&rw_cache_dir);
+    let entry_path = cache.entry_path(COLLECTOR_ID_SUBAGENTS_TRACKER, "conv-recover");
+    fs::create_dir_all(&rw_cache_dir).unwrap();
+    fs::write(&entry_path, b"{corrupt").unwrap();
+
+    let recover_payload = serde_json::to_vec(&json!({
+        "conversation_id": "conv-recover",
+        "subagents": [{ "id": "r1", "state": "WORKING" }]
+    }))
+    .unwrap();
+    let recovered = ingest_from_bytes(
+        &recover_payload,
+        &config,
+        RenderTarget::StatusLine,
+        &IngestOptions {
+            cache_dir: Some(rw_cache_dir.clone()),
+            now_epoch_ms: Some(t0),
+            ..IngestOptions::default()
+        },
+    );
+    assert_eq!(
+        recovered.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 1,
+            stale: 0
+        })
+    );
+
+    // read_only_cache=true reads existing cached state without mutating disk.
+    let before_bytes = fs::read(&entry_path).unwrap();
+    let ro_existing = ingest_from_bytes(
+        &serde_json::to_vec(&json!({
+            "conversation_id": "conv-recover",
+            "subagents": []
+        }))
+        .unwrap(),
+        &config,
+        RenderTarget::StatusLine,
+        &IngestOptions {
+            cache_dir: Some(rw_cache_dir.clone()),
+            now_epoch_ms: Some(t0 + 1_000),
+            read_only_cache: true,
+            ..IngestOptions::default()
+        },
+    );
+    assert_eq!(
+        ro_existing.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 0,
+            total: 0,
+            stale: 1
+        })
+    );
+    assert_eq!(fs::read(&entry_path).unwrap(), before_bytes);
+
+    // Future-written entry (clock skew) is treated as miss and overwritten cleanly.
+    let future_state = SubagentsTrackerState {
+        batch_total: 99,
+        stale: 99,
+        ..SubagentsTrackerState::default()
+    };
+    cache
+        .put_ok(
+            COLLECTOR_ID_SUBAGENTS_TRACKER,
+            "conv-recover",
+            &future_state,
+            t0 + 50_000,
+            CachePolicy::default().subagents_tracker_ttl_ms,
+        )
+        .unwrap();
+    let skew_ctx = ingest_from_bytes(
+        &recover_payload,
+        &config,
+        RenderTarget::StatusLine,
+        &IngestOptions {
+            cache_dir: Some(rw_cache_dir.clone()),
+            now_epoch_ms: Some(t0 + 10_000),
+            ..IngestOptions::default()
+        },
+    );
+    assert_eq!(
+        skew_ctx.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 1,
+            stale: 0
+        })
+    );
+
+    // Expired (> 24h) entry is treated as miss and resets cleanly.
+    let expired_ctx = ingest_from_bytes(
+        &recover_payload,
+        &config,
+        RenderTarget::StatusLine,
+        &IngestOptions {
+            cache_dir: Some(rw_cache_dir),
+            now_epoch_ms: Some(t0 + 10_000 + CachePolicy::default().subagents_tracker_ttl_ms),
+            ..IngestOptions::default()
+        },
+    );
+    assert_eq!(
+        expired_ctx.subagents_tracker,
+        Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 1,
+            stale: 0
+        })
     );
 }

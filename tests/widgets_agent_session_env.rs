@@ -183,11 +183,15 @@ fn data_demand_for_phase2_widgets_requests_b1_and_d5_only_when_configured() {
     assert!(title_demand.memory);
     assert!(!title_demand.transcript_start);
 
-    // Remaining 15 Phase 2 widgets demand zero external collectors.
+    // Remaining 14 Phase 2 widgets demand zero external collectors.
     let passive_widgets: Vec<WidgetInstance> = PHASE2_IDS
         .iter()
         .copied()
-        .filter(|&id| id != widget_ids::SESSION_CLOCK && id != widget_ids::MEMORY)
+        .filter(|&id| {
+            id != widget_ids::SESSION_CLOCK
+                && id != widget_ids::MEMORY
+                && id != widget_ids::SUBAGENTS
+        })
         .map(WidgetInstance::new)
         .collect();
     let passive_cfg = Config {
@@ -202,6 +206,17 @@ fn data_demand_for_phase2_widgets_requests_b1_and_d5_only_when_configured() {
             .demand_for_config(&passive_cfg, RenderTarget::StatusLine)
             .is_empty()
     );
+
+    let subagents_cfg = Config {
+        lines: vec![LineConfig {
+            widgets: vec![WidgetInstance::new(widget_ids::SUBAGENTS)],
+            ..LineConfig::default()
+        }],
+        ..Config::default()
+    };
+    let subagents_demand = registry.demand_for_config(&subagents_cfg, RenderTarget::StatusLine);
+    assert!(subagents_demand.subagents_tracker);
+    assert!(!subagents_demand.is_empty());
 }
 
 #[test]

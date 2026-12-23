@@ -8,8 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agy_statusline::config::{Config, LineConfig, TitleConfig, WidgetInstance, widget_ids};
 use agy_statusline::ingest::{
     Collector, CollectorInput, DataDemand, GitEligibility, PayloadDecodeStatus, RenderContext,
-    RenderTarget, StdinPayload, TranscriptStart, VcsPayload, check_git_eligibility,
-    decode_stdin_payload,
+    RenderTarget, StdinPayload, SubagentPayload, SubagentsTrackerSnapshot, TranscriptStart,
+    VcsPayload, advance_subagents_tracker, check_git_eligibility, decode_stdin_payload,
+    is_subagent_active,
 };
 use serde_json::{Value, json};
 
@@ -291,6 +292,7 @@ fn data_demand_scopes_status_line_vs_title_respects_diff_opt_out_and_merges() {
                 WidgetInstance::new(widget_ids::GIT_REMOTE),
                 WidgetInstance::new(widget_ids::SESSION_CLOCK),
                 WidgetInstance::new(widget_ids::MEMORY),
+                WidgetInstance::new(widget_ids::SUBAGENTS),
             ],
             ..LineConfig::default()
         }],
@@ -311,6 +313,7 @@ fn data_demand_scopes_status_line_vs_title_respects_diff_opt_out_and_merges() {
     assert!(status_demand.git_worktree);
     assert!(status_demand.git_remote);
     assert!(status_demand.memory);
+    assert!(status_demand.subagents_tracker);
 
     let title_demand = DataDemand::from_config(&config, RenderTarget::Title);
     assert!(title_demand.is_empty());
@@ -333,10 +336,12 @@ fn data_demand_scopes_status_line_vs_title_respects_diff_opt_out_and_merges() {
 
     demand.merge(&DataDemand {
         memory: true,
+        subagents_tracker: true,
         custom_collectors: BTreeSet::from(["pr_status".to_owned(), "custom_cmd".to_owned()]),
         ..DataDemand::default()
     });
     assert!(demand.memory);
+    assert!(demand.subagents_tracker);
     assert_eq!(
         demand.custom_collectors,
         BTreeSet::from(["custom_cmd".to_owned(), "pr_status".to_owned()])
@@ -484,4 +489,101 @@ fn decodes_live_antigravity_payload_with_sandbox_object_and_vim_mode() {
         Some("NORMAL")
     );
     assert_eq!(res.payload.vim.as_ref().and_then(|v| v.enabled), None);
+}
+
+#[test]
+fn subagents_tracker_contract_handles_mid_batch_spawns_idless_and_idempotence() {
+    let sub = |id: Option<&str>, state: Option<&str>| SubagentPayload {
+        id: id.map(str::to_owned),
+        role: None,
+        state: state.map(str::to_owned),
+        ..SubagentPayload::default()
+    };
+
+    assert!(is_subagent_active(&sub(Some("a"), Some("WORKING"))));
+    assert!(!is_subagent_active(&sub(Some("b"), Some("finished"))));
+
+    // Mid-batch spawn raises high-water total from 2 -> 3, then folds at 0 active.
+    let (s1, snap1) = advance_subagents_tracker(
+        None,
+        &[
+            sub(Some("sub-1"), Some("WORKING")),
+            sub(Some("sub-2"), Some("WORKING")),
+        ],
+    );
+    assert_eq!(
+        snap1,
+        SubagentsTrackerSnapshot {
+            active: 2,
+            total: 2,
+            stale: 0
+        }
+    );
+
+    let (s2, snap2) = advance_subagents_tracker(
+        Some(s1),
+        &[
+            sub(Some("sub-1"), Some("WORKING")),
+            sub(Some("sub-3"), Some("TOOL_USE")),
+        ],
+    );
+    assert_eq!(
+        snap2,
+        SubagentsTrackerSnapshot {
+            active: 2,
+            total: 3,
+            stale: 0
+        }
+    );
+
+    let (s3, snap3) = advance_subagents_tracker(Some(s2), &[]);
+    assert_eq!(
+        snap3,
+        SubagentsTrackerSnapshot {
+            active: 0,
+            total: 0,
+            stale: 3
+        }
+    );
+
+    // Repeated zero-active ticks with lingering DONE/IDLE remain strictly idempotent.
+    let (s4, snap4) = advance_subagents_tracker(
+        Some(s3),
+        &[
+            sub(Some("sub-1"), Some("DONE")),
+            sub(Some("sub-2"), Some("IDLE")),
+        ],
+    );
+    assert_eq!(
+        snap4,
+        SubagentsTrackerSnapshot {
+            active: 0,
+            total: 0,
+            stale: 3
+        }
+    );
+
+    // ID-less high-water fallback when active > 0.
+    let (s5, snap5) = advance_subagents_tracker(
+        Some(s4),
+        &[sub(None, Some("WORKING")), sub(None, Some("WORKING"))],
+    );
+    assert_eq!(
+        snap5,
+        SubagentsTrackerSnapshot {
+            active: 2,
+            total: 2,
+            stale: 3
+        }
+    );
+
+    let (_, snap6) = advance_subagents_tracker(Some(s5), &[sub(None, Some("DONE"))]);
+    assert_eq!(
+        snap6,
+        SubagentsTrackerSnapshot {
+            active: 0,
+            total: 0,
+            stale: 5
+        }
+    );
 }
