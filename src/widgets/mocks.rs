@@ -324,6 +324,7 @@ fn build_idle_context() -> RenderContext {
             remote: Some(mock_remote(false)),
         }),
         memory: Some(mock_memory(12, 32)),
+        subagents_tracker: None,
         extensions: BTreeMap::new(),
     }
 }
@@ -453,6 +454,7 @@ fn build_working_context() -> RenderContext {
             remote: Some(mock_remote(true)),
         }),
         memory: Some(mock_memory(18, 32)),
+        subagents_tracker: None,
         extensions: BTreeMap::new(),
     }
 }
@@ -574,6 +576,7 @@ fn build_tool_confirm_context() -> RenderContext {
             remote: Some(mock_remote(false)),
         }),
         memory: Some(mock_memory(15, 32)),
+        subagents_tracker: None,
         extensions: BTreeMap::new(),
     }
 }
@@ -709,6 +712,7 @@ fn build_high_context() -> RenderContext {
             remote: Some(mock_remote(true)),
         }),
         memory: Some(mock_memory(26, 32)),
+        subagents_tracker: None,
         extensions: BTreeMap::new(),
     }
 }
@@ -825,6 +829,7 @@ fn build_error_context() -> RenderContext {
             remote: Some(mock_remote(false)),
         }),
         memory: Some(mock_memory(29, 32)),
+        subagents_tracker: None,
         extensions: BTreeMap::new(),
     }
 }

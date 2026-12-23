@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ingest::payload::{PayloadDecodeResult, PayloadDecodeStatus, StdinPayload};
+use crate::ingest::subagents::SubagentsTrackerSnapshot;
 
 /// Line-1 transcript start timestamp state (`B1` collector for `session_clock`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -215,6 +216,8 @@ pub struct RenderContext {
     pub git: Option<GitInfo>,
     /// Optional host memory snapshot (`D5`), populated when demanded.
     pub memory: Option<MemoryInfo>,
+    /// Optional rolling subagent batch and stale counts (`subagents`), populated when demanded.
+    pub subagents_tracker: Option<SubagentsTrackerSnapshot>,
     /// Opaque extension map populated by callers or registered v2 [`Collector`] implementations.
     pub extensions: BTreeMap<String, Value>,
 }
@@ -234,6 +237,7 @@ impl RenderContext {
             transcript_start: TranscriptStart::default(),
             git: None,
             memory: None,
+            subagents_tracker: None,
             extensions: BTreeMap::new(),
         }
     }

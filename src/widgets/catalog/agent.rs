@@ -1,7 +1,7 @@
 //! Agent runtime, confirmation, activity, subagents, and task widgets (`A1`, `A2`, `A9`).
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
-use crate::ingest::{RenderContext, SubagentPayload};
+use crate::ingest::{DataDemand, RenderContext, SubagentPayload};
 use crate::widgets::catalog::{clean_non_empty, push_icon_prefix, push_label_prefix};
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
@@ -597,6 +597,13 @@ impl Widget for SubagentsWidget {
 
     fn default_label(&self, _instance: &WidgetInstance) -> &'static str {
         "sub"
+    }
+
+    fn demand(&self, _instance: &WidgetInstance) -> DataDemand {
+        DataDemand {
+            subagents_tracker: true,
+            ..DataDemand::default()
+        }
     }
 
     fn render(

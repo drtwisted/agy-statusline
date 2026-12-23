@@ -32,6 +32,8 @@ pub struct DataDemand {
     pub git_remote: bool,
     /// Requires host system RAM metrics (`D5`, e.g., `memory`).
     pub memory: bool,
+    /// Requires per-session rolling subagent batch/stale state tracking (`subagents`).
+    pub subagents_tracker: bool,
     /// Custom v2 collector IDs requested for this render pass.
     pub custom_collectors: BTreeSet<String>,
 }
@@ -71,6 +73,7 @@ impl DataDemand {
         self.git_worktree |= other.git_worktree;
         self.git_remote |= other.git_remote;
         self.memory |= other.memory;
+        self.subagents_tracker |= other.subagents_tracker;
         self.custom_collectors
             .extend(other.custom_collectors.iter().cloned());
     }
@@ -87,6 +90,7 @@ impl DataDemand {
         !self.transcript_start
             && !self.needs_any_git()
             && !self.memory
+            && !self.subagents_tracker
             && self.custom_collectors.is_empty()
     }
 
@@ -124,6 +128,9 @@ impl DataDemand {
             }
             widget_ids::MEMORY => {
                 self.memory = true;
+            }
+            widget_ids::SUBAGENTS => {
+                self.subagents_tracker = true;
             }
             _ => {}
         }
@@ -234,6 +241,7 @@ mod tests {
                     widget(widget_ids::GIT_WORKTREE),
                     widget(widget_ids::GIT_REMOTE),
                     widget(widget_ids::MEMORY),
+                    widget(widget_ids::SUBAGENTS),
                 ],
                 ..LineConfig::default()
             }],
@@ -251,6 +259,7 @@ mod tests {
         assert!(status_demand.git_worktree);
         assert!(status_demand.git_remote);
         assert!(status_demand.memory);
+        assert!(status_demand.subagents_tracker);
         assert!(status_demand.needs_any_git());
         assert!(!status_demand.is_empty());
 
@@ -258,6 +267,12 @@ mod tests {
         assert_eq!(title_demand, DataDemand::default());
         assert!(!title_demand.needs_any_git());
         assert!(title_demand.is_empty());
+
+        let subagents_only = DataDemand {
+            subagents_tracker: true,
+            ..DataDemand::default()
+        };
+        assert!(!subagents_only.is_empty());
     }
 
     #[test]
@@ -313,6 +328,7 @@ mod tests {
         let extra = DataDemand {
             memory: true,
             git_remote: true,
+            subagents_tracker: true,
             custom_collectors: BTreeSet::from(["a_collector".to_owned(), "b_collector".to_owned()]),
             ..DataDemand::default()
         };
@@ -321,6 +337,7 @@ mod tests {
         assert!(base.git_core);
         assert!(base.git_remote);
         assert!(base.memory);
+        assert!(base.subagents_tracker);
         assert!(!base.transcript_start);
         assert_eq!(
             base.custom_collectors.into_iter().collect::<Vec<_>>(),

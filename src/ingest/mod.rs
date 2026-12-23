@@ -6,6 +6,7 @@ pub mod demand;
 pub mod git;
 pub mod memory;
 pub mod payload;
+pub mod subagents;
 pub mod transcript;
 
 use std::fmt;
@@ -37,6 +38,11 @@ pub use payload::{
     PayloadDecodeResult, PayloadDecodeStatus, QuotaBucketPayload, SandboxObjectPayload,
     SandboxPayload, StdinPayload, SubagentPayload, VcsPayload, VimPayload, WorkspacePayload,
     decode_stdin_payload,
+};
+pub use subagents::{
+    COLLECTOR_ID_SUBAGENTS_TRACKER, SubagentsTrackerSnapshot, SubagentsTrackerState,
+    advance_subagents_tracker, is_subagent_active, resolve_subagents_scope_key,
+    stateless_subagents_snapshot,
 };
 pub use transcript::{MAX_LINE1_BYTES, parse_rfc3339_to_epoch_ms, peek_transcript_start};
 
@@ -376,6 +382,34 @@ pub fn ingest_payload(
         ctx.memory = mem;
     }
 
+    if demand.subagents_tracker {
+        let snapshot = if let Some(scope_key) = resolve_subagents_scope_key(&ctx.payload) {
+            let prev_state = match cache.get::<SubagentsTrackerState>(
+                COLLECTOR_ID_SUBAGENTS_TRACKER,
+                scope_key,
+                now_epoch_ms,
+            ) {
+                CacheLookup::Hit(state) => Some(state),
+                CacheLookup::NegativeHit | CacheLookup::Miss => None,
+            };
+            let (next_state, snapshot) =
+                advance_subagents_tracker(prev_state, &ctx.payload.subagents);
+            if !options.read_only_cache {
+                let _ = cache.put_ok(
+                    COLLECTOR_ID_SUBAGENTS_TRACKER,
+                    scope_key,
+                    &next_state,
+                    now_epoch_ms,
+                    options.cache_policy.subagents_tracker_ttl_ms,
+                );
+            }
+            snapshot
+        } else {
+            stateless_subagents_snapshot(&ctx.payload.subagents)
+        };
+        ctx.subagents_tracker = Some(snapshot);
+    }
+
     for collector in &options.collectors {
         if demand.custom_collectors.contains(collector.id()) {
             ctx.collect_extension(*collector);
@@ -634,5 +668,74 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn subagents_tracker_is_demand_gated_and_persists_per_session() {
+        let cache_dir = unique_temp_dir("subagents-tracker");
+        let payload = serde_json::to_vec(&json!({
+            "conversation_id": "conv-unit-1",
+            "session_id": "sess-unit-1",
+            "subagents": [
+                { "id": "s1", "state": "WORKING" },
+                { "id": "s2", "state": "RUNNING" }
+            ]
+        }))
+        .unwrap();
+
+        let no_subagents_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![WidgetInstance::new(widget_ids::MODEL)],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        let t0 = 1_700_000_000_000_u64;
+        let skipped = ingest_from_bytes(
+            &payload,
+            &no_subagents_cfg,
+            RenderTarget::StatusLine,
+            &IngestOptions {
+                cache_dir: Some(cache_dir.clone()),
+                now_epoch_ms: Some(t0),
+                ..IngestOptions::default()
+            },
+        );
+        assert!(skipped.subagents_tracker.is_none());
+        assert!(!cache_dir.exists());
+
+        let subagents_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![WidgetInstance::new(widget_ids::SUBAGENTS)],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        let tracked = ingest_from_bytes(
+            &payload,
+            &subagents_cfg,
+            RenderTarget::StatusLine,
+            &IngestOptions {
+                cache_dir: Some(cache_dir.clone()),
+                now_epoch_ms: Some(t0),
+                ..IngestOptions::default()
+            },
+        );
+        assert_eq!(
+            tracked.subagents_tracker,
+            Some(SubagentsTrackerSnapshot {
+                active: 2,
+                total: 2,
+                stale: 0,
+            })
+        );
+
+        let cache = DiskCache::new(&cache_dir);
+        assert!(matches!(
+            cache.get::<SubagentsTrackerState>(COLLECTOR_ID_SUBAGENTS_TRACKER, "conv-unit-1", t0),
+            CacheLookup::Hit(_)
+        ));
+
+        let _ = fs::remove_dir_all(&cache_dir);
     }
 }

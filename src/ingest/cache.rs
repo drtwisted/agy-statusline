@@ -33,6 +33,8 @@ pub struct CachePolicy {
     pub git_worktree_ttl_ms: u64,
     /// Positive TTL for Git remote/fork topology (`C3`), in milliseconds.
     pub git_remote_ttl_ms: u64,
+    /// Positive TTL for per-session rolling subagents tracker state, in milliseconds.
+    pub subagents_tracker_ttl_ms: u64,
     /// Negative TTL applied after transient collector failures or timeouts, in milliseconds.
     pub negative_ttl_ms: u64,
 }
@@ -43,6 +45,7 @@ impl Default for CachePolicy {
             git_core_ttl_ms: 2_000,
             git_worktree_ttl_ms: 15_000,
             git_remote_ttl_ms: 15_000,
+            subagents_tracker_ttl_ms: 86_400_000,
             negative_ttl_ms: 5_000,
         }
     }
@@ -427,6 +430,7 @@ mod tests {
         assert_eq!(policy.git_core_ttl_ms, 2_000);
         assert_eq!(policy.git_worktree_ttl_ms, 15_000);
         assert_eq!(policy.git_remote_ttl_ms, 15_000);
+        assert_eq!(policy.subagents_tracker_ttl_ms, 86_400_000);
         assert_eq!(policy.negative_ttl_ms, 5_000);
     }
 
