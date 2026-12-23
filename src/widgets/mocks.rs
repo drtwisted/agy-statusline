@@ -8,7 +8,8 @@ use crate::ingest::{
     AgentPayload, ContextWindowPayload, CostPayload, CurrentUsagePayload, GitCoreInfo, GitInfo,
     GitRemoteEndpoint, GitRemoteInfo, GitWorktreeInfo, MemoryInfo, ModelPayload,
     PayloadDecodeStatus, QuotaBucketPayload, RenderContext, SandboxPayload, StdinPayload,
-    SubagentPayload, TranscriptStart, VcsPayload, VimPayload, WorkspacePayload,
+    SubagentPayload, SubagentsTrackerSnapshot, TranscriptStart, VcsPayload, VimPayload,
+    WorkspacePayload,
 };
 
 /// Fixed UTC evaluation timestamp anchor (`2026-12-12T10:30:00Z`) for deterministic mocks.
@@ -454,7 +455,11 @@ fn build_working_context() -> RenderContext {
             remote: Some(mock_remote(true)),
         }),
         memory: Some(mock_memory(18, 32)),
-        subagents_tracker: None,
+        subagents_tracker: Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 2,
+            stale: 2,
+        }),
         extensions: BTreeMap::new(),
     }
 }
@@ -576,7 +581,11 @@ fn build_tool_confirm_context() -> RenderContext {
             remote: Some(mock_remote(false)),
         }),
         memory: Some(mock_memory(15, 32)),
-        subagents_tracker: None,
+        subagents_tracker: Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 1,
+            stale: 0,
+        }),
         extensions: BTreeMap::new(),
     }
 }
@@ -712,7 +721,11 @@ fn build_high_context() -> RenderContext {
             remote: Some(mock_remote(true)),
         }),
         memory: Some(mock_memory(26, 32)),
-        subagents_tracker: None,
+        subagents_tracker: Some(SubagentsTrackerSnapshot {
+            active: 2,
+            total: 3,
+            stale: 4,
+        }),
         extensions: BTreeMap::new(),
     }
 }
@@ -886,10 +899,19 @@ mod tests {
         let idle = MockScenario::Idle.build_context();
         assert_eq!(idle.payload.agent_state.as_deref(), Some("IDLE"));
         assert_eq!(idle.payload.tool_confirmation_pending, Some(false));
+        assert_eq!(idle.subagents_tracker, None);
 
         let working = MockScenario::Working.build_context();
         assert_eq!(working.payload.agent_state.as_deref(), Some("WORKING"));
         assert!(!working.payload.subagents.is_empty());
+        assert_eq!(
+            working.subagents_tracker,
+            Some(SubagentsTrackerSnapshot {
+                active: 1,
+                total: 2,
+                stale: 2,
+            })
+        );
         assert!(
             working
                 .git
@@ -903,9 +925,25 @@ mod tests {
 
         let confirm = MockScenario::ToolConfirm.build_context();
         assert_eq!(confirm.payload.tool_confirmation_pending, Some(true));
+        assert_eq!(
+            confirm.subagents_tracker,
+            Some(SubagentsTrackerSnapshot {
+                active: 1,
+                total: 1,
+                stale: 0,
+            })
+        );
 
         let high = MockScenario::HighContext.build_context();
         assert_eq!(high.payload.exceeds_200k_tokens, Some(true));
+        assert_eq!(
+            high.subagents_tracker,
+            Some(SubagentsTrackerSnapshot {
+                active: 2,
+                total: 3,
+                stale: 4,
+            })
+        );
         assert!(
             high.payload
                 .context_window
@@ -917,6 +955,7 @@ mod tests {
 
         let err = MockScenario::Error.build_context();
         assert_eq!(err.payload.agent_state.as_deref(), Some("ERROR"));
+        assert_eq!(err.subagents_tracker, None);
         assert!(
             err.payload
                 .agent

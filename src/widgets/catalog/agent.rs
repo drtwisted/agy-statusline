@@ -1,7 +1,7 @@
 //! Agent runtime, confirmation, activity, subagents, and task widgets (`A1`, `A2`, `A9`).
 
 use crate::config::{GlobalConfig, HideCondition, WidgetInstance, widget_ids};
-use crate::ingest::{DataDemand, RenderContext, SubagentPayload};
+use crate::ingest::{DataDemand, RenderContext, is_subagent_active};
 use crate::widgets::catalog::{clean_non_empty, push_icon_prefix, push_label_prefix};
 use crate::widgets::contract::{
     OutputSpan, RenderEvalOptions, RenderedSegment, Severity, Widget, WidgetCapabilities,
@@ -525,6 +525,11 @@ impl Widget for ActivityWidget {
 
 static SUBAGENT_MODES: &[EnumVariant] = &[
     EnumVariant {
+        value: "active_total_stale",
+        label: "Active / Total (Stale)",
+        description: "Show active/total subagents with archived stale count when non-zero (e.g., 1/2 (4)).",
+    },
+    EnumVariant {
         value: "active_total",
         label: "Active / Total",
         description: "Show active/total subagents (e.g., 1/2).",
@@ -555,7 +560,7 @@ static SUBAGENTS_OPTIONS: &[OptionDescriptor] = &[
         kind: OptionKind::Enum {
             variants: SUBAGENT_MODES,
         },
-        default: OptionDefault::Text("active_total"),
+        default: OptionDefault::Text("active_total_stale"),
     },
 ];
 
@@ -578,6 +583,7 @@ static SUBAGENTS_DESCRIPTOR: WidgetDescriptor = WidgetDescriptor {
     capabilities: WidgetCapabilities {
         supports_raw: true,
         supports_label: true,
+        supports_dim_parens: true,
         supports_number_format: true,
         ..WidgetCapabilities::NONE
     },
@@ -618,17 +624,27 @@ impl Widget for SubagentsWidget {
         let raw_mode = effective_raw(instance, globals);
         let mode = bag.get_enum(
             "mode",
-            &["active_total", "total", "active", "roles"],
-            "active_total",
+            &[
+                "active_total_stale",
+                "active_total",
+                "total",
+                "active",
+                "roles",
+            ],
+            "active_total_stale",
         );
 
-        let total = ctx.payload.subagents.len();
-        let active = ctx
-            .payload
-            .subagents
-            .iter()
-            .filter(|sub| is_subagent_active(sub))
-            .count();
+        let (active, total, stale) = if let Some(snap) = ctx.subagents_tracker {
+            (snap.active, snap.total, snap.stale)
+        } else {
+            let active = ctx
+                .payload
+                .subagents
+                .iter()
+                .filter(|sub| is_subagent_active(sub))
+                .count();
+            (active, ctx.payload.subagents.len(), 0)
+        };
 
         let roles: Vec<String> = ctx
             .payload
@@ -639,24 +655,40 @@ impl Widget for SubagentsWidget {
             })
             .collect();
 
-        let (relevant_count, value_text) = match mode {
-            "total" => (total, format_u64(total as u64, nf)),
-            "active" => (active, format_u64(active as u64, nf)),
-            "roles" => (roles.len(), roles.join(", ")),
-            _ => (
-                total,
+        let (relevant_count, value_text, stale_suffix) = match mode {
+            "total" => (total, format_u64(total as u64, nf), None),
+            "active" => (active, format_u64(active as u64, nf), None),
+            "roles" => (roles.len(), roles.join(", "), None),
+            "active_total" => (
+                total.max(active),
                 format!(
                     "{}/{}",
                     format_u64(active as u64, nf),
                     format_u64(total as u64, nf)
                 ),
+                None,
+            ),
+            _ => (
+                total.saturating_add(stale).max(active),
+                format!(
+                    "{}/{}",
+                    format_u64(active as u64, nf),
+                    format_u64(total as u64, nf)
+                ),
+                (stale > 0).then(|| format_u64(stale as u64, nf)),
             ),
         };
 
+        let has_tracker_data = match mode {
+            "active_total_stale" => active > 0 || total > 0 || stale > 0,
+            "roles" => !roles.is_empty(),
+            _ => active > 0 || total > 0,
+        };
+
         let mut signals = HideSignals::from_context(ctx);
-        signals.no_data = ctx.payload.subagents.is_empty();
-        signals.is_empty =
-            ctx.payload.subagents.is_empty() || (mode == "roles" && roles.is_empty());
+        signals.no_data = ctx.payload.subagents.is_empty() && !has_tracker_data;
+        signals.is_empty = (ctx.payload.subagents.is_empty() && !has_tracker_data)
+            || (mode == "roles" && roles.is_empty());
         signals.is_zero = relevant_count == 0;
 
         if should_hide(&instance.hide_when, signals, eval.clone()) {
@@ -670,6 +702,12 @@ impl Widget for SubagentsWidget {
         push_icon_prefix(self, &mut spans, instance, raw_mode, &eval);
         push_label_prefix(self, &mut spans, instance, globals);
         spans.push(OutputSpan::value(value_text));
+        if let Some(stale_text) = stale_suffix {
+            spans.push(OutputSpan::normal(" "));
+            spans.push(OutputSpan::paren("("));
+            spans.push(OutputSpan::muted(stale_text));
+            spans.push(OutputSpan::paren(")"));
+        }
 
         let severity = if active > 0 {
             Severity::Info
@@ -823,22 +861,15 @@ impl Widget for TasksWidget {
     }
 }
 
-fn is_subagent_active(sub: &SubagentPayload) -> bool {
-    clean_non_empty(sub.state.as_deref()).is_none_or(|state| {
-        !matches!(
-            state.to_ascii_uppercase().as_str(),
-            "IDLE" | "DONE" | "COMPLETED" | "STOPPED" | "FINISHED"
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ingest::{AgentPayload, PayloadDecodeStatus, StdinPayload};
-    use crate::widgets::MockScenario;
+    use crate::ingest::{
+        AgentPayload, PayloadDecodeStatus, StdinPayload, SubagentPayload, SubagentsTrackerSnapshot,
+    };
+    use crate::widgets::{MockScenario, SpanRole};
 
     #[test]
     fn agent_state_renders_lifecycle_states_severities_raw_and_hide() {
@@ -1089,7 +1120,27 @@ mod tests {
                 RenderEvalOptions::default()
             )
             .plain_text(),
-            "sub 1/2"
+            "sub 1/2 (2)"
+        );
+        assert_eq!(
+            sub.render(
+                &MockScenario::HighContext.build_context(),
+                &sub_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+            "sub 2/3 (4)"
+        );
+        assert_eq!(
+            sub.render(
+                &MockScenario::ToolConfirm.build_context(),
+                &sub_inst,
+                &globals,
+                RenderEvalOptions::default()
+            )
+            .plain_text(),
+            "sub 1/1"
         );
 
         let mut roles_inst = sub_inst.clone();
@@ -1242,7 +1293,7 @@ mod tests {
                     RenderEvalOptions::default()
                 )
                 .plain_text(),
-            "agents 1/2"
+            "agents 1/2 (2)"
         );
         assert_eq!(
             SubagentsWidget
@@ -1253,7 +1304,7 @@ mod tests {
                     RenderEvalOptions::default()
                 )
                 .plain_text(),
-            "1/2"
+            "1/2 (2)"
         );
 
         // agent_state, activity, tasks honor WidgetInstance.label
@@ -1300,6 +1351,152 @@ mod tests {
                 .render(&confirm, &tc_inst, &globals, RenderEvalOptions::default())
                 .plain_text(),
             "APPROVE (run_command)"
+        );
+    }
+
+    #[test]
+    fn subagents_widget_covers_all_modes_dim_parens_zero_stale_and_archived_hiding() {
+        let widget = SubagentsWidget;
+        let globals = GlobalConfig::default();
+        let eval = RenderEvalOptions::default();
+
+        assert!(widget.demand(&WidgetInstance::new(widget_ids::SUBAGENTS)).subagents_tracker);
+        assert!(widget.descriptor().capabilities.supports_dim_parens);
+        assert_eq!(SUBAGENT_MODES[0].value, "active_total_stale");
+
+        let mut active_with_stale = RenderContext::new(
+            StdinPayload {
+                agent_state: Some("WORKING".to_owned()),
+                subagents: vec![
+                    SubagentPayload {
+                        id: Some("s1".to_owned()),
+                        role: Some("Planner".to_owned()),
+                        state: Some("WORKING".to_owned()),
+                        ..SubagentPayload::default()
+                    },
+                    SubagentPayload {
+                        id: Some("s2".to_owned()),
+                        role: Some("Verifier".to_owned()),
+                        state: Some("DONE".to_owned()),
+                        ..SubagentPayload::default()
+                    },
+                ],
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            1_700_000_000_000,
+        );
+        active_with_stale.subagents_tracker = Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 2,
+            stale: 4,
+        });
+
+        let default_inst = WidgetInstance::new(widget_ids::SUBAGENTS);
+        let default_out = widget.render(&active_with_stale, &default_inst, &globals, eval.clone());
+        let seg = default_out.as_segment().expect("visible segment");
+        assert_eq!(default_out.plain_text(), "sub 1/2 (4)");
+        assert_eq!(seg.severity, Severity::Info);
+        assert_eq!(
+            seg.spans
+                .iter()
+                .map(|s| (s.role, s.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (SpanRole::Label, "sub"),
+                (SpanRole::Normal, " "),
+                (SpanRole::Value, "1/2"),
+                (SpanRole::Normal, " "),
+                (SpanRole::Paren, "("),
+                (SpanRole::Muted, "4"),
+                (SpanRole::Paren, ")"),
+            ]
+        );
+
+        for (mode, expected) in [
+            ("active_total_stale", "sub 1/2 (4)"),
+            ("active_total", "sub 1/2"),
+            ("total", "sub 2"),
+            ("active", "sub 1"),
+            ("roles", "sub Planner, Verifier"),
+        ] {
+            let mut inst = default_inst.clone();
+            inst.options.insert("mode".to_owned(), json!(mode));
+            assert_eq!(
+                widget
+                    .render(&active_with_stale, &inst, &globals, eval.clone())
+                    .plain_text(),
+                expected,
+                "mode={mode}"
+            );
+        }
+
+        // Zero-stale omits parenthesized suffix cleanly.
+        let mut zero_stale = active_with_stale.clone();
+        zero_stale.subagents_tracker = Some(SubagentsTrackerSnapshot {
+            active: 1,
+            total: 2,
+            stale: 0,
+        });
+        let zero_stale_out = widget.render(&zero_stale, &default_inst, &globals, eval.clone());
+        assert_eq!(zero_stale_out.plain_text(), "sub 1/2");
+        assert!(
+            zero_stale_out
+                .as_segment()
+                .unwrap()
+                .spans
+                .iter()
+                .all(|s| s.role != SpanRole::Paren && s.role != SpanRole::Muted)
+        );
+
+        // Archived state (0, 0, 4) stays visible in active_total_stale even with hide_when: zero/no_data/empty.
+        let mut archived_only = RenderContext::new(
+            StdinPayload {
+                agent_state: Some("WORKING".to_owned()),
+                ..StdinPayload::default()
+            },
+            PayloadDecodeStatus::Valid,
+            1_700_000_000_000,
+        );
+        archived_only.subagents_tracker = Some(SubagentsTrackerSnapshot {
+            active: 0,
+            total: 0,
+            stale: 4,
+        });
+
+        let hide_all_zero_nodata = default_inst.clone().with_hide_when(vec![
+            HideCondition::Zero,
+            HideCondition::NoData,
+            HideCondition::Empty,
+        ]);
+        let archived_out =
+            widget.render(&archived_only, &hide_all_zero_nodata, &globals, eval.clone());
+        assert_eq!(archived_out.plain_text(), "sub 0/0 (4)");
+        assert_eq!(archived_out.as_segment().unwrap().severity, Severity::Normal);
+
+        // Non-stale modes hide cleanly on (0, 0, 4) when configured with zero/no_data.
+        for mode in ["active_total", "total", "active"] {
+            let mut inst = hide_all_zero_nodata.clone();
+            inst.options.insert("mode".to_owned(), json!(mode));
+            assert!(
+                widget
+                    .render(&archived_only, &inst, &globals, eval.clone())
+                    .is_hidden(),
+                "mode={mode} should hide on (0, 0, 4)"
+            );
+        }
+
+        // (0, 0, 0) hides cleanly under zero/no_data/empty in default active_total_stale mode.
+        let mut all_zero = archived_only;
+        all_zero.subagents_tracker = Some(SubagentsTrackerSnapshot {
+            active: 0,
+            total: 0,
+            stale: 0,
+        });
+        assert!(
+            widget
+                .render(&all_zero, &hide_all_zero_nodata, &globals, eval)
+                .is_hidden()
         );
     }
 }
