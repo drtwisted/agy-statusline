@@ -31,3 +31,10 @@ When updating `subagents_tracker` state from a payload, the tracker SHALL count 
 #### Scenario: Handling repeated zero-active invocations and lingering inactive entries idempotently
 - **WHEN** `active == 0` is observed across multiple consecutive invocations with either an empty `subagents` array or lingering `IDLE`/`DONE` entries whose IDs were already archived
 - **THEN** `stale` remains unchanged and `batch_total` stays `0` without double-counting completed subagents
+
+### Requirement: Wave 1 three-phase atomic decomposition
+Wave 1 SHALL decompose implementation into three sequential, independently verifiable Tier 3 phase handoffs carrying the full parent wave prefix: `epic-3-ux-and-agents-wave-1-phase-1-subagents-session-tracker`, `epic-3-ux-and-agents-wave-1-phase-2-subagents-widget-and-mocks`, and `epic-3-ux-and-agents-wave-1-phase-3-inspector-three-state-icon`.
+
+#### Scenario: Verifying Wave 1 phase handoff scaffolding
+- **WHEN** Wave 1 planning completes and active OpenSpec changes are listed
+- **THEN** all three proposal-only Tier 3 phase changes exist under `openspec/changes/` with concrete file and verification scopes linked back to `epic-3-ux-and-agents-wave-1-agents-and-icon-fixes`
