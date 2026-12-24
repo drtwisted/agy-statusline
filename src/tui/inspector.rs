@@ -2843,7 +2843,7 @@ mod tests {
             level,
             true,
         );
-        assert_eq!(line_text(&rendered_editing), "> label: [CT_]");
+        assert_eq!(line_text(&rendered_editing), "▸ label: [CT_]");
         assert_eq!(rendered_editing.spans[1].style.fg, Some(Color::Yellow));
         app.text_capture = TextCapture::None;
         app.text_buffer.clear();

@@ -156,7 +156,7 @@ fn e2e_journey_first_launch_welcome_to_settings_save_and_relaunch() {
     let welcome_buf = run_headless_events(&mut app, 120, 35, &[]);
     let welcome_text = harness::buffer_text(&welcome_buf);
     assert!(welcome_text.contains("Welcome to agy-statusline Live Workbench"));
-    assert!(welcome_text.contains("[ ] Don't show again"));
+    assert!(welcome_text.contains("○ Don't show again"));
     assert!(welcome_text.contains("Starter Preset:"));
 
     // 2. Pick starter preset ("Compact") -> verify live preview without mutating config.
@@ -223,7 +223,7 @@ fn e2e_journey_first_launch_welcome_to_settings_save_and_relaunch() {
     let settings_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
     assert!(app.settings.open);
     let settings_text = harness::buffer_text(&settings_buf);
-    assert!(settings_text.contains("[x] Don't show welcome window on startup"));
+    assert!(settings_text.contains("◉ Don't show welcome window on startup"));
     assert!(settings_text.contains("Enable experimental mouse drag-and-drop"));
 
     // Toggle hover_feedback -> false, edit E9 separator, padding left/right, color level, global bold, minimalist, and global fg.
@@ -833,7 +833,7 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
             .all(|(idx, _)| app.themes.catalog.presets[*idx].kind == ThemeKind::Color)
     );
     let color_text = harness::buffer_text(&color_buf);
-    assert!(color_text.contains("* * * * *"));
+    assert!(color_text.contains("● ● ● ● ●"));
     assert!(color_text.contains("Palette Swatches:"));
 
     // Toggle Theme BG live with `b`, undo via Ctrl+Z, redo via Ctrl+Y, and undo again via Ctrl+Z,
@@ -2318,8 +2318,9 @@ fn e2e_journey_nerd_font_chrome_and_welcome_layout_color_composition() {
     assert!(!app.resolved_nerd_font());
     let ascii_themes_text = harness::buffer_text(&ascii_themes_buf);
     assert!(!ascii_themes_text.contains(nf_icons.tab_status_line));
-    assert!(!ascii_themes_text.contains(nf_icons.swatch_dot));
-    assert!(ascii_themes_text.contains("* * * * *"));
+    assert!(!ascii_themes_text.contains(nf_icons.pointer));
+    assert!(ascii_themes_text.contains(TuiIcons::for_nerd_font(false).pointer));
+    assert!(ascii_themes_text.contains("● ● ● ● ●"));
 }
 
 #[test]

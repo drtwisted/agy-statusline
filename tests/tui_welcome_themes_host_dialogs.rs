@@ -93,7 +93,7 @@ fn welcome_startup_live_preview_hooks_and_suppression_across_relaunch() {
     let initial_text = harness::buffer_text(&initial_buf);
     assert!(initial_text.contains("Welcome to agy-statusline Live Workbench"));
     assert!(initial_text.contains("Starter Preset:"));
-    assert!(initial_text.contains("[ ] Don't show again"));
+    assert!(initial_text.contains("○ Don't show again"));
     assert!(initial_text.contains("flaky"));
     assert!(initial_text.contains("tmux"));
     assert!(initial_text.contains("SSH"));
@@ -1090,7 +1090,7 @@ fn themes_kind_filtering_five_dot_swatches_bg_toggle_and_color_apply() {
             .all(|(idx, _)| app.themes.catalog.presets[*idx].kind == ThemeKind::Color)
     );
     assert!(color_text.contains("[Color]"));
-    assert!(color_text.contains("* * * * *"));
+    assert!(color_text.contains("● ● ● ● ●"));
     assert!(color_text.contains("Palette Swatches:"));
     assert!(color_text.contains("FG:"));
     assert!(color_text.contains("BG:"));
@@ -1117,7 +1117,7 @@ fn themes_kind_filtering_five_dot_swatches_bg_toggle_and_color_apply() {
     let expected_kw_bg =
         color_spec_to_ratatui(kw_palette.bg.unwrap(), ResolvedColorLevel::Truecolor).unwrap();
     let dot_cols: Vec<u16> = (kw_rect.x..kw_rect.right())
-        .filter(|&x| color_buf[(x, kw_rect.y)].symbol() == "*")
+        .filter(|&x| color_buf[(x, kw_rect.y)].symbol() == TuiIcons::for_nerd_font(false).swatch_dot)
         .collect();
     assert_eq!(
         dot_cols.len(),
