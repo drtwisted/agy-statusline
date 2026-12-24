@@ -15,6 +15,7 @@ pub mod interaction;
 pub mod layout;
 pub mod render_bridge;
 pub mod settings;
+pub mod style;
 pub mod themes;
 pub mod welcome;
 

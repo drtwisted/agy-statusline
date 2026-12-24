@@ -1,11 +1,12 @@
-//! Centralized 1-cell BMP Private Use Area Nerd Font icon table with deterministic ASCII fallbacks.
+//! Centralized 1-cell BMP Private Use Area Nerd Font icon table with deterministic UTF-8
+//! rounded fallbacks.
 
 use crate::tui::app::WorkbenchTab;
 
-/// Resolved TUI chrome glyph set for either Nerd Font or plain ASCII rendering.
+/// Resolved TUI chrome glyph set for either Nerd Font or standard UTF-8 rounded rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TuiIcons {
-    /// Whether Nerd Font glyphs are active (`false` = strict ASCII fallback).
+    /// Whether Nerd Font PUA glyphs are active (`false` = standard UTF-8 rounded baseline).
     pub enabled: bool,
     /// Tab icon for [`WorkbenchTab::StatusLine`].
     pub tab_status_line: &'static str,
@@ -15,29 +16,39 @@ pub struct TuiIcons {
     pub tab_themes: &'static str,
     /// Tab icon for [`WorkbenchTab::Host`].
     pub tab_host: &'static str,
-    /// Button icon for `[Settings]`.
+    /// Button icon for Settings.
     pub tab_settings: &'static str,
-    /// Search bar icon (`/` fallback).
+    /// Search bar icon (`⌕` fallback).
     pub search: &'static str,
-    /// Checked checkbox glyph (`[x]` fallback).
+    /// Checked check-circle glyph (`◉` fallback, `\u{f058}` Nerd Font).
     pub checked: &'static str,
-    /// Unchecked checkbox glyph (`[ ]` fallback).
+    /// Unchecked check-circle glyph (`○` fallback, `\u{f10c}` Nerd Font).
     pub unchecked: &'static str,
-    /// Healthy / OK status badge (`OK` fallback).
+    /// Binary toggle switch ON glyph (`(─●)` fallback, `\u{f205}` Nerd Font).
+    pub toggle_on: &'static str,
+    /// Binary toggle switch OFF glyph (`(○─)` fallback, `\u{f204}` Nerd Font).
+    pub toggle_off: &'static str,
+    /// Tri-state inherit half-circle glyph (`◐`).
+    pub tri_inherit: &'static str,
+    /// Left rounded pill cap (`\u{e0b6}` when Nerd Font active, `""` otherwise).
+    pub pill_left: &'static str,
+    /// Right rounded pill cap (`\u{e0b4}` when Nerd Font active, `""` otherwise).
+    pub pill_right: &'static str,
+    /// Healthy / OK status badge (`● OK` fallback).
     pub status_ok: &'static str,
-    /// Warning status badge (`WARN` fallback).
+    /// Warning status badge (`▲ WARN` fallback).
     pub status_warn: &'static str,
-    /// Error status badge (`ERR` fallback).
+    /// Error status badge (`× ERR` fallback).
     pub status_error: &'static str,
-    /// Color palette swatch dot (`*` fallback).
+    /// Color palette swatch dot (`●`).
     pub swatch_dot: &'static str,
-    /// Active row selection pointer (`>` fallback).
+    /// Active row selection pointer (`▸` fallback).
     pub pointer: &'static str,
 }
 
 impl TuiIcons {
     /// Returns the icon table for `enabled == true` (1-cell BMP PUA glyphs) or `enabled == false`
-    /// (plain ASCII fallbacks).
+    /// (standard UTF-8 rounded baseline without PUA codepoints).
     #[must_use]
     pub const fn for_nerd_font(enabled: bool) -> Self {
         if enabled {
@@ -49,8 +60,13 @@ impl TuiIcons {
                 tab_host: "\u{f120}",
                 tab_settings: "\u{f013}",
                 search: "\u{f002}",
-                checked: "\u{f046}",
-                unchecked: "\u{f096}",
+                checked: "\u{f058}",
+                unchecked: "\u{f10c}",
+                toggle_on: "\u{f205}",
+                toggle_off: "\u{f204}",
+                tri_inherit: "\u{25d0}",
+                pill_left: "\u{e0b6}",
+                pill_right: "\u{e0b4}",
                 status_ok: "\u{f00c}",
                 status_warn: "\u{f071}",
                 status_error: "\u{f00d}",
@@ -65,14 +81,19 @@ impl TuiIcons {
                 tab_themes: "",
                 tab_host: "",
                 tab_settings: "",
-                search: "/",
-                checked: "[x]",
-                unchecked: "[ ]",
-                status_ok: "OK",
-                status_warn: "WARN",
-                status_error: "ERR",
-                swatch_dot: "*",
-                pointer: ">",
+                search: "\u{2315}",
+                checked: "\u{25c9}",
+                unchecked: "\u{25cb}",
+                toggle_on: "(\u{2500}\u{25cf})",
+                toggle_off: "(\u{25cb}\u{2500})",
+                tri_inherit: "\u{25d0}",
+                pill_left: "",
+                pill_right: "",
+                status_ok: "\u{25cf} OK",
+                status_warn: "\u{25b2} WARN",
+                status_error: "\u{00d7} ERR",
+                swatch_dot: "\u{25cf}",
+                pointer: "\u{25b8}",
             }
         }
     }
@@ -102,13 +123,13 @@ impl TuiIcons {
         }
     }
 
-    /// Returns `"<glyph> "` for `[Settings]` when Nerd Font is active, or `""` when disabled.
+    /// Returns `"<glyph> "` for Settings when Nerd Font is active, or `""` when disabled.
     #[must_use]
     pub const fn settings_prefix(self) -> &'static str {
         if self.enabled { "\u{f013} " } else { "" }
     }
 
-    /// Returns the checked or unchecked glyph for `checked`.
+    /// Returns the checked or unchecked check-circle glyph for `checked`.
     #[must_use]
     pub const fn checkbox(self, checked: bool) -> &'static str {
         if checked {
@@ -116,6 +137,12 @@ impl TuiIcons {
         } else {
             self.unchecked
         }
+    }
+
+    /// Returns the binary toggle switch glyph for `on`.
+    #[must_use]
+    pub const fn toggle_switch(self, on: bool) -> &'static str {
+        if on { self.toggle_on } else { self.toggle_off }
     }
 
     /// Returns the 2-column row selection prefix (`"<pointer> "` when `selected`, `"  "` otherwise).
@@ -126,7 +153,7 @@ impl TuiIcons {
         } else if self.enabled {
             "\u{f0da} "
         } else {
-            "> "
+            "\u{25b8} "
         }
     }
 }
@@ -137,7 +164,7 @@ mod tests {
     use crate::render::display_width_plain;
 
     #[test]
-    fn nerd_font_glyphs_are_strictly_one_cell_bmp_pua_or_swatch_dot() {
+    fn nerd_font_glyphs_are_strictly_one_cell_bmp_pua_or_geometric_symbols() {
         let icons = TuiIcons::for_nerd_font(true);
         assert!(icons.enabled);
 
@@ -150,6 +177,10 @@ mod tests {
             ("search", icons.search),
             ("checked", icons.checked),
             ("unchecked", icons.unchecked),
+            ("toggle_on", icons.toggle_on),
+            ("toggle_off", icons.toggle_off),
+            ("pill_left", icons.pill_left),
+            ("pill_right", icons.pill_right),
             ("status_ok", icons.status_ok),
             ("status_warn", icons.status_warn),
             ("status_error", icons.status_error),
@@ -174,6 +205,8 @@ mod tests {
 
         assert_eq!(display_width_plain(icons.swatch_dot), 1);
         assert_eq!(icons.swatch_dot, "\u{25cf}");
+        assert_eq!(display_width_plain(icons.tri_inherit), 1);
+        assert_eq!(icons.tri_inherit, "\u{25d0}");
 
         for &tab in WorkbenchTab::ALL {
             let prefix = icons.tab_prefix(tab);
@@ -186,12 +219,14 @@ mod tests {
         assert!(icons.settings_prefix().ends_with(' '));
         assert_eq!(display_width_plain(icons.row_prefix(true)), 2);
         assert_eq!(display_width_plain(icons.row_prefix(false)), 2);
-        assert_eq!(icons.checkbox(true), "\u{f046}");
-        assert_eq!(icons.checkbox(false), "\u{f096}");
+        assert_eq!(icons.checkbox(true), "\u{f058}");
+        assert_eq!(icons.checkbox(false), "\u{f10c}");
+        assert_eq!(icons.toggle_switch(true), "\u{f205}");
+        assert_eq!(icons.toggle_switch(false), "\u{f204}");
     }
 
     #[test]
-    fn ascii_fallback_parity_when_nerd_font_disabled() {
+    fn utf8_rounded_baseline_when_nerd_font_disabled() {
         let icons = TuiIcons::for_nerd_font(false);
         assert!(!icons.enabled);
         assert_eq!(icons.tab_status_line, "");
@@ -199,23 +234,81 @@ mod tests {
         assert_eq!(icons.tab_themes, "");
         assert_eq!(icons.tab_host, "");
         assert_eq!(icons.tab_settings, "");
-        assert_eq!(icons.search, "/");
-        assert_eq!(icons.checked, "[x]");
-        assert_eq!(icons.unchecked, "[ ]");
-        assert_eq!(icons.status_ok, "OK");
-        assert_eq!(icons.status_warn, "WARN");
-        assert_eq!(icons.status_error, "ERR");
-        assert_eq!(icons.swatch_dot, "*");
-        assert_eq!(icons.pointer, ">");
+        assert_eq!(icons.search, "⌕");
+        assert_eq!(icons.checked, "◉");
+        assert_eq!(icons.unchecked, "○");
+        assert_eq!(icons.toggle_on, "(─●)");
+        assert_eq!(icons.toggle_off, "(○─)");
+        assert_eq!(icons.tri_inherit, "◐");
+        assert_eq!(icons.pill_left, "");
+        assert_eq!(icons.pill_right, "");
+        assert_eq!(icons.status_ok, "● OK");
+        assert_eq!(icons.status_warn, "▲ WARN");
+        assert_eq!(icons.status_error, "× ERR");
+        assert_eq!(icons.swatch_dot, "●");
+        assert_eq!(icons.pointer, "▸");
+
+        // Verify cell widths and absence of Nerd Font BMP PUA codepoints.
+        let single_cell_glyphs = [
+            ("search", icons.search),
+            ("checked", icons.checked),
+            ("unchecked", icons.unchecked),
+            ("tri_inherit", icons.tri_inherit),
+            ("swatch_dot", icons.swatch_dot),
+            ("pointer", icons.pointer),
+        ];
+        for (name, glyph) in single_cell_glyphs {
+            assert_eq!(
+                display_width_plain(glyph),
+                1,
+                "UTF-8 glyph {name} ({glyph:?}) must measure 1 terminal cell"
+            );
+        }
+        assert_eq!(display_width_plain(icons.toggle_on), 4);
+        assert_eq!(display_width_plain(icons.toggle_off), 4);
+        assert_eq!(display_width_plain(icons.status_ok), 4);
+        assert_eq!(display_width_plain(icons.status_warn), 6);
+        assert_eq!(display_width_plain(icons.status_error), 5);
+
+        let all_fields = [
+            icons.tab_status_line,
+            icons.tab_window_title,
+            icons.tab_themes,
+            icons.tab_host,
+            icons.tab_settings,
+            icons.search,
+            icons.checked,
+            icons.unchecked,
+            icons.toggle_on,
+            icons.toggle_off,
+            icons.tri_inherit,
+            icons.pill_left,
+            icons.pill_right,
+            icons.status_ok,
+            icons.status_warn,
+            icons.status_error,
+            icons.swatch_dot,
+            icons.pointer,
+        ];
+        for field in all_fields {
+            assert!(
+                !field.chars().any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}')),
+                "UTF-8 baseline glyph {field:?} must not contain BMP PUA codepoints"
+            );
+        }
 
         for &tab in WorkbenchTab::ALL {
             assert_eq!(icons.tab_prefix(tab), "");
             assert_eq!(icons.tab_icon(tab), "");
         }
         assert_eq!(icons.settings_prefix(), "");
-        assert_eq!(icons.checkbox(true), "[x]");
-        assert_eq!(icons.checkbox(false), "[ ]");
-        assert_eq!(icons.row_prefix(true), "> ");
+        assert_eq!(icons.checkbox(true), "◉");
+        assert_eq!(icons.checkbox(false), "○");
+        assert_eq!(icons.toggle_switch(true), "(─●)");
+        assert_eq!(icons.toggle_switch(false), "(○─)");
+        assert_eq!(icons.row_prefix(true), "▸ ");
         assert_eq!(icons.row_prefix(false), "  ");
+        assert_eq!(display_width_plain(icons.row_prefix(true)), 2);
+        assert_eq!(display_width_plain(icons.row_prefix(false)), 2);
     }
 }
