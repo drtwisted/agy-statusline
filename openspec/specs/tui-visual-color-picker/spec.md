@@ -40,3 +40,17 @@ While the Visual Color Picker modal is open, `WorkbenchApp` SHALL trap all keybo
 #### Scenario: Live-previewing, quick-hex editing, cancelling, and applying with single-undo integrity
 - **WHEN** the user opens the Color Picker modal, navigates across tabs or clicks cells, presses `#` to type `#a6e3a1` (or invalid `#zzz`), and either cancels with `Esc` or confirms with `Enter`
 - **THEN** `[4] Live Preview` reflects every staged color immediately while `app.config` stays unmodified, invalid `#zzz` shows an inline error without closing the modal, `Esc` restores the prior preview with zero undo entries added, and `Enter` applies the staged color in a single undoable mutation (`Ctrl+Z` restores the original color cleanly)
+
+### Requirement: End-to-end Inspector and Settings Visual Color Picker integration across viewports
+The workbench SHALL integrate the Visual Color Picker modal seamlessly from both Property Inspector and Settings swatch rows across `160x45`, `120x35`, `80x24`, `60x20`, and `40x12` viewports and all `ColorLevel` settings (`Truecolor`, `Ansi256`, `Basic16`, `None`), returning focus cleanly to the originating pane or Settings overlay on apply or cancel.
+
+#### Scenario: Completing full end-to-end color picking flows from Inspector and Settings across viewports
+- **WHEN** automated headless `TestBackend` workflows open the Visual Color Picker from Property Inspector (`fg`, `bg`, `OptionKind::Color`) and Settings (`globals.fg`, `globals.bg`), browse `Swatches`, `256 Grid`, and `Truecolor` + `#` quick-hex, test invalid hex handling, cancel with `Esc`, apply with `Enter`, undo/redo with `Ctrl+Z`/`Ctrl+Y`, and clear via `Backspace`/click `( × )` across `160x45` down to `40x12`
+- **THEN** every flow preserves live preview fidelity, single-undo integrity, accurate WCAG/downsampling footer readouts, clean return to Settings when opened from Settings, and zero layout overlap or panic
+
+### Requirement: Wave 3 three-phase atomic decomposition
+Wave 3 SHALL decompose implementation into three sequential, independently verifiable Tier 3 phase handoffs carrying the full parent wave prefix: `epic-3-ux-and-agents-wave-3-phase-1-color-math-and-picker-state`, `epic-3-ux-and-agents-wave-3-phase-2-picker-modal-rendering-and-input`, and `epic-3-ux-and-agents-wave-3-phase-3-inspector-settings-integration-and-e2e`.
+
+#### Scenario: Verifying Wave 3 phase handoff scaffolding
+- **WHEN** Wave 3 planning completes and active OpenSpec changes are listed
+- **THEN** all three proposal-only Tier 3 phase changes exist under `openspec/changes/` with concrete file and verification scopes linked back to `epic-3-ux-and-agents-wave-3-visual-color-picker`
