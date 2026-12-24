@@ -963,4 +963,51 @@ mod tests {
         assert_eq!(line_plain_text(&section_divider_line("", 5)), "─────");
         assert_eq!(stepper_text("Working"), "‹ Working ›");
     }
+
+    #[test]
+    fn docs_stay_synced_with_public_tui_design_system_helpers() {
+        const AGENTS_MD: &str = include_str!("../../AGENTS.md");
+        const GUIDELINES_MD: &str = include_str!("../../docs/tui-ux-guidelines.md");
+
+        let style_helpers = [
+            "rounded_block",
+            "rounded_block_plain",
+            "soft_pill_spans_on_bg",
+            "soft_pill_spans",
+            "soft_pill_width",
+            "selected_action_pill_spans",
+            "action_button_slot_spans",
+            "action_pill_span",
+            "semantic_switch_spans",
+            "semantic_check_circle_span",
+            "semantic_tri_bool_span",
+            "lift_selected_row_contrast",
+            "selected_row_line",
+            "split_form_row_line",
+            "section_divider_line",
+            "stepper_text",
+        ];
+        let icon_entrypoints = [
+            "TuiIcons::for_nerd_font",
+            "tab_icon",
+            "tab_prefix",
+            "settings_prefix",
+            "checkbox",
+            "toggle_switch",
+            "row_prefix",
+        ];
+
+        for (doc_name, contents) in [
+            ("AGENTS.md", AGENTS_MD),
+            ("docs/tui-ux-guidelines.md", GUIDELINES_MD),
+        ] {
+            for helper in style_helpers.into_iter().chain(icon_entrypoints) {
+                let token = format!("`{helper}`");
+                assert!(
+                    contents.contains(&token),
+                    "{doc_name} is missing documented TUI design-system helper {token}"
+                );
+            }
+        }
+    }
 }
