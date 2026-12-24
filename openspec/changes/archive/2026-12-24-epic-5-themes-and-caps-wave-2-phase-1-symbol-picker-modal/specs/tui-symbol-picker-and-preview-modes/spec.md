@@ -1,0 +1,42 @@
+# Spec Delta
+
+## Purpose
+
+Defines the reusable Option A rounded Symbol Picker modal for the interactive workbench TUI, covering categorized symbol browsing with availability-aware Nerd Font tab and PUA-free parity, live keyword search, custom entry, Default/None quick actions, staged live preview, and undoable commit across `160x45`..`40x12`.
+
+## ADDED Requirements
+
+### Requirement: Reusable Option A rounded Symbol Picker modal chrome and layout
+The workbench TUI SHALL render the Symbol Picker modal using `BorderType::Rounded` (`╭─╮╰─╯`) with zero square-bracket chrome, tight `label + 2` pill tabs (`cap_bg`-blended when nested), uniform `display_width_plain`-aware 2D grid cells, a live staged-symbol readout, and fixed-slot (`label + 4`) modal action buttons across `160x45`..`40x12`.
+
+#### Scenario: Rendering modal chrome and uniform grid alignment across viewports
+- **WHEN** the Symbol Picker modal opens and renders at `(160, 45)`, `(120, 35)`, `(96, 24)`, `(80, 24)`, `(76, 24)`, `(75, 24)`, `(60, 20)`, `(40, 16)`, and `(40, 12)`
+- **THEN** the modal draws a `BorderType::Rounded` frame with tight `label + 2` active tab pills, uniform non-overlapping grid cell hit rects (so 2-cell emojis and 1-cell symbols share identical column pitch without border drift), aligned fixed-slot `( Apply )` / `( Cancel )` hit rects, and zero square-bracket chrome while keeping `[4] Live Preview` visible on standard heights
+
+### Requirement: Availability-aware Nerd Font tab and PUA-free parity
+When Nerd Font is active, the Symbol Picker SHALL expose `Caps`, `Nerd Font`, `Emoji`, and `Symbols` tabs with Powerline PUA glyphs inside `Caps`. When Nerd Font is disabled, it SHALL hide the `Nerd Font` tab and exclude BMP PUA (`U+E000..=U+F8FF`) codepoints from `Caps` and modal chrome.
+
+#### Scenario: Comparing Nerd Font On versus Off tab visibility and PUA-free output
+- **WHEN** the Symbol Picker opens under `NerdFontMode::On` versus `NerdFontMode::Off` across `160x45`..`40x12`
+- **THEN** `NerdFontMode::On` displays `Caps`, `Nerd Font`, `Emoji`, and `Symbols` tabs with PUA Powerline caps available inside `Caps`, whereas `NerdFontMode::Off` hides the `Nerd Font` tab from both rendering and tab cycling, falls back to `Emoji` for icon targets, and emits zero `U+E000..=U+F8FF` codepoints
+
+### Requirement: Smart default tab selection by target kind
+When opened, the Symbol Picker SHALL select its initial active tab by target kind and Nerd Font availability: `Caps` for cap and separator targets, `Nerd Font` for icon/glyph targets when Nerd Font is active, and `Emoji` for icon/glyph targets when Nerd Font is disabled.
+
+#### Scenario: Opening Symbol Picker for cap versus icon targets
+- **WHEN** the Symbol Picker opens for a cap/separator target (`InspectorWidgetCap`, `InspectorWidgetSeparator`, `GlobalCap`, `GlobalDefaultSeparator`) versus an icon/glyph target (`InspectorOptionGlyph`) under Nerd Font On and Off
+- **THEN** cap and separator targets open on `Caps`, icon targets open on `Nerd Font` when Nerd Font is On, and icon targets open on `Emoji` when Nerd Font is Off
+
+### Requirement: Live search filtering, custom text input, and Default/None quick actions
+The Symbol Picker SHALL support `/` live keyword filtering across visible tabs, `c` direct custom symbol entry (sanitizing control characters), and `( Default )` / `( None )` quick actions that distinguish inheriting or restoring a default from explicitly suppressing a symbol.
+
+#### Scenario: Searching, entering custom text, and invoking Default and None quick actions
+- **WHEN** a user filters symbols with `/`, enters an arbitrary string via custom entry (`c`), or activates `( Default )` or `( None )`
+- **THEN** `/` narrows the visible grid dynamically by ASCII keyword/name while respecting Nerd Font Off PUA exclusion, custom entry stages the typed string safely, and `( Default )` / `( None )` stage target-appropriate inheritance (`None` on per-widget/option targets, default separator on global separator) or suppression (`Some("")` on per-widget/option targets, `None` on global cap/separator)
+
+### Requirement: Non-destructive live preview staging and single undoable commit
+While the Symbol Picker is open, all staged edits SHALL render through `WorkbenchApp::effective_preview_config()` without mutating `config`, dirty state, or undo history. Confirming via `( Apply )` or `Enter` SHALL commit one undoable mutation on `HistoryStack`, while `( Cancel )` or `Esc` SHALL discard staged edits.
+
+#### Scenario: Staging live preview, applying with single undo, and cancelling cleanly
+- **WHEN** a user opens the Symbol Picker on a placed widget or global target, previews multiple symbols, confirms `( Apply )`, triggers Undo (`Ctrl+Z`), and separately opens and cancels via `Esc` or the top-right close pill
+- **THEN** `config` remains untouched until `( Apply )`, `effective_preview_config()` reflects every staged selection, `( Apply )` records exactly one undo entry (or zero when unchanged) that `Ctrl+Z` reverts completely, and cancelling restores the original preview with zero history entries
