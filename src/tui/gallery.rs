@@ -4,13 +4,14 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::config::{Config, GlobalConfig, LineConfig, PaddingSpec, WidgetInstance, widget_ids};
 use crate::render::{RenderEngine, RenderOptions};
 use crate::tui::app::{TextCapture, WorkbenchApp, WorkbenchSection};
 use crate::tui::interaction::{ActiveItem, HoverTarget};
 use crate::tui::render_bridge::rendered_line_to_ratatui_line;
+use crate::tui::style::{rounded_block, rounded_block_plain, soft_pill_spans, soft_pill_width};
 use crate::widgets::{MockScenario, WidgetCategory, WidgetDescriptor, WidgetRegistry};
 
 const TILE_HEIGHT: u16 = 3;
@@ -426,7 +427,7 @@ pub fn render_gallery(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect,
 
     if descriptors.is_empty() {
         let empty_msg = Paragraph::new(Line::from(Span::styled(
-            "No widgets match search/category filter (press '/' or click [All] to reset)",
+            "No widgets match search/category filter (press '/' or click All to reset)",
             Style::default().fg(Color::DarkGray),
         )));
         frame.render_widget(empty_msg, grid_area);
@@ -504,12 +505,23 @@ pub fn render_gallery(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect,
                     Style::default().fg(Color::DarkGray)
                 };
 
-                let badge = if is_active { " [ACTIVE]" } else { "" };
-                let title = format!(" {}. {}{} ", item_idx + 1, desc.display_name, badge);
-                let block = Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(border_style)
-                    .title(title);
+                let base_title = format!(" {} \u{00b7} {} ", item_idx + 1, desc.display_name);
+                let block = if is_active {
+                    let title_line = Line::from(vec![
+                        Span::styled(base_title, border_style),
+                        Span::styled(
+                            " ACTIVE ",
+                            Style::default()
+                                .fg(Color::Black)
+                                .bg(Color::Green)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::raw(" "),
+                    ]);
+                    rounded_block_plain(border_style).title(title_line)
+                } else {
+                    rounded_block(base_title, border_style)
+                };
                 frame.render_widget(Paragraph::new(preview_line).block(block), tile_rect);
             } else {
                 let prefix_style = if is_active {
@@ -524,7 +536,7 @@ pub fn render_gallery(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect,
                     Style::default().fg(Color::Gray)
                 };
                 let mut spans = vec![Span::styled(
-                    format!("{}. {}: ", item_idx + 1, desc.display_name),
+                    format!("{} \u{00b7} {}: ", item_idx + 1, desc.display_name),
                     prefix_style,
                 )];
                 spans.extend(preview_line.spans);
@@ -569,11 +581,7 @@ fn render_search_bar(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
         )
     };
 
-    let search_prefix = if icons.enabled {
-        format!("{} Search (/): ", icons.search)
-    } else {
-        String::from("Search (/): ")
-    };
+    let search_prefix = format!("{} Search (/): ", icons.search);
 
     let line = Line::from(vec![
         Span::styled(search_prefix, label_style),
@@ -587,6 +595,7 @@ fn render_search_bar(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
 }
 
 fn render_category_bar(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect) {
+    let icons = app.icons();
     let mut spans = Vec::new();
     let mut cursor_x = area.x;
     let right = area.right();
@@ -605,8 +614,13 @@ fn render_category_bar(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect
             spans.push(Span::raw(" "));
             cursor_x = cursor_x.saturating_add(1);
         }
-        let chip_text = format!("[{label}]");
-        let chip_w = u16::try_from(chip_text.chars().count()).unwrap_or(0);
+        let active = app.gallery.category_filter == cat;
+        let pill_label = if active {
+            format!("\u{25cf} {label}")
+        } else {
+            label.to_owned()
+        };
+        let chip_w = soft_pill_width(&pill_label, false, icons);
         if cursor_x >= right {
             break;
         }
@@ -622,16 +636,12 @@ fn render_category_bar(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect
         ));
         cursor_x = cursor_x.saturating_add(chip_w);
 
-        let active = app.gallery.category_filter == cat;
-        let style = if active {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+        let (fg, bg, bold) = if active {
+            (Color::Black, Color::Cyan, true)
         } else {
-            Style::default().fg(Color::Gray)
+            (Color::Gray, Color::Reset, false)
         };
-        spans.push(Span::styled(chip_text, style));
+        spans.extend(soft_pill_spans(&pill_label, fg, bg, bold, false, icons));
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -739,5 +749,48 @@ mod tests {
         assert_eq!(app.gallery.category_rects.len(), 9);
         assert!(!app.gallery.tile_rects.is_empty());
         assert_eq!(app.gallery.tile_rects[0].0, widget_ids::AGENT_STATE);
+
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Search bar uses UTF-8 ⌕ prefix, category bar uses soft pills without [brackets],
+        // and tiles use rounded borders (╭ 1 · Agent State ─╮).
+        assert!(text.contains("⌕ Search (/):"));
+        assert!(text.contains(" ● All "));
+        assert!(text.contains(" Agent "));
+        assert!(!text.contains("[All]"));
+        assert!(!text.contains("[Agent]"));
+        assert!(text.contains("╭ 1 · Agent State "));
+        assert!(text.contains("╮"));
+        assert!(text.contains("╰"));
+        assert!(text.contains("╯"));
+
+        // Verify category_rects match rendered soft pill bounds exactly.
+        let (all_cat, all_rect) = app.gallery.category_rects[0];
+        assert_eq!(all_cat, None);
+        let all_rendered: String = (all_rect.x..all_rect.right())
+            .map(|x| buf[(x, all_rect.y)].symbol())
+            .collect();
+        assert_eq!(all_rendered, " ● All ");
+        assert_eq!(app.gallery.hit_test_category(all_rect.x, all_rect.y), Some(None));
+
+        let (agent_cat, agent_rect) = app.gallery.category_rects[1];
+        assert_eq!(agent_cat, Some(WidgetCategory::AgentRuntime));
+        let agent_rendered: String = (agent_rect.x..agent_rect.right())
+            .map(|x| buf[(x, agent_rect.y)].symbol())
+            .collect();
+        assert_eq!(agent_rendered, " Agent ");
+        assert_eq!(
+            app.gallery
+                .hit_test_category(agent_rect.right().saturating_sub(1), agent_rect.y),
+            Some(Some(WidgetCategory::AgentRuntime))
+        );
     }
 }

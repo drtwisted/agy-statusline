@@ -9,18 +9,20 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use crate::config::{
     ConfigStatus, ImportMode, LOCAL_METADATA_KEY, SaveOptions, export_portable, import_config,
     save_config,
 };
+use crate::render::display_width_plain;
 use crate::tui::app::{
     ActiveDialog, HelpDialog, HostConflictAction, ImportExportDialog, PendingImportConfirmation,
     QuitGuardDialog, TextCapture, TransferDialogMode, WorkbenchApp,
 };
 use crate::tui::host_tab::{install_host_hook, uninstall_host_hook};
 use crate::tui::interaction::rect_contains;
+use crate::tui::style::{action_pill_span, rounded_block, soft_pill_spans};
 
 /// Opens the Import/Export modal (`F6`, `I`, or `E`).
 pub fn open_import_export_dialog(app: &mut WorkbenchApp, mode: TransferDialogMode) {
@@ -639,8 +641,8 @@ fn centered_modal_rect(bounds: Rect, max_w: u16, desired_h: u16) -> Rect {
 }
 
 fn render_close_button(frame: &mut Frame<'_>, window_rect: Rect) -> Rect {
-    let close_label = "[Close]";
-    let close_w = u16::try_from(close_label.len()).unwrap_or(7);
+    let close_span = action_pill_span("\u{00d7} Close", Color::LightRed, true);
+    let close_w = u16::try_from(display_width_plain(close_span.content.as_ref())).unwrap_or(11);
     if window_rect.width >= close_w.saturating_add(4) {
         let close_rect = Rect {
             x: window_rect
@@ -650,15 +652,7 @@ fn render_close_button(frame: &mut Frame<'_>, window_rect: Rect) -> Rect {
             width: close_w,
             height: 1,
         };
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                close_label,
-                Style::default()
-                    .fg(Color::LightRed)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            close_rect,
-        );
+        frame.render_widget(Paragraph::new(close_span), close_rect);
         close_rect
     } else {
         Rect::default()
@@ -668,6 +662,7 @@ fn render_close_button(frame: &mut Frame<'_>, window_rect: Rect) -> Rect {
 fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rect) {
     let is_typing_path = app.text_capture == TextCapture::DialogPath;
     let typed_buf = app.text_buffer.clone();
+    let icons = app.icons();
     let ActiveDialog::ImportExport(ref mut dlg) = app.dialogs.active else {
         return;
     };
@@ -685,23 +680,27 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
     frame.render_widget(Clear, window_rect);
 
     let title = if dlg.pending_safety_confirmation.is_some() {
-        " Import Safety Confirmation (v2 custom_command) "
-    } else {
+        if window_rect.width >= 60 {
+            " Import Safety Confirmation (v2 custom_command) "
+        } else {
+            " Import Safety Confirmation "
+        }
+    } else if window_rect.width >= 46 {
         " Import / Export Portable JSON "
+    } else {
+        " Portable JSON "
     };
     let border_color = if dlg.pending_safety_confirmation.is_some() {
         Color::Yellow
     } else {
         Color::Cyan
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(
-            Style::default()
-                .fg(border_color)
-                .add_modifier(Modifier::BOLD),
-        )
-        .title(title);
+    let block = rounded_block(
+        title,
+        Style::default()
+            .fg(border_color)
+            .add_modifier(Modifier::BOLD),
+    );
     let inner = block.inner(window_rect);
     frame.render_widget(block, window_rect);
     dlg.close_button_rect = render_close_button(frame, window_rect);
@@ -752,14 +751,14 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
         }
 
         let btn_y = inner.bottom().saturating_sub(1);
-        let confirm_lbl = "[Confirm & Apply]";
-        let cancel_lbl = "[Cancel]";
-        let confirm_w = u16::try_from(confirm_lbl.len())
-            .unwrap_or(17)
+        let confirm_lbl = "( \u{2713} Confirm & Apply )";
+        let cancel_lbl = "( Cancel )";
+        let confirm_w = u16::try_from(display_width_plain(confirm_lbl))
+            .unwrap_or(21)
             .min(inner.width);
-        let cancel_w = u16::try_from(cancel_lbl.len())
-            .unwrap_or(8)
-            .min(inner.width.saturating_sub(confirm_w.saturating_add(2)));
+        let cancel_w = u16::try_from(display_width_plain(cancel_lbl))
+            .unwrap_or(10)
+            .min(inner.width.saturating_sub(confirm_w.saturating_add(1)));
 
         let confirm_rect = Rect {
             x: inner.x,
@@ -768,7 +767,7 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
             height: 1,
         };
         let cancel_rect = Rect {
-            x: inner.x.saturating_add(confirm_w).saturating_add(2),
+            x: inner.x.saturating_add(confirm_w).saturating_add(1),
             y: btn_y,
             width: cancel_w,
             height: 1,
@@ -805,38 +804,133 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
         return;
     }
 
-    let mode_str = match dlg.mode {
-        TransferDialogMode::Export => "< Export Portable JSON >",
-        TransferDialogMode::Import => "< Import JSON >",
-    };
-    let strategy_str = match dlg.mode {
-        TransferDialogMode::Export => "(n/a for Export)",
-        TransferDialogMode::Import => match dlg.import_mode {
-            ImportMode::Replace => "< Replace >",
-            ImportMode::Merge => "< Merge (RFC 7396) >",
-        },
-    };
-    let path_disp = if is_typing_path {
-        format!("[{typed_buf}_]")
-    } else if dlg.path_input.is_empty() {
-        "[(press Enter to type path)]".to_owned()
-    } else {
-        format!("[{}]", dlg.path_input)
-    };
-    let action_lbl = match dlg.mode {
-        TransferDialogMode::Export => "[Export]",
-        TransferDialogMode::Import => "[Import]",
+    let row_mode_spans = {
+        let mut spans = vec![Span::styled("Mode: ", Style::default().fg(Color::Gray))];
+        let is_export = dlg.mode == TransferDialogMode::Export;
+        let (exp_fg, exp_bg) = if is_export {
+            (Color::Black, Color::Cyan)
+        } else {
+            (Color::Gray, Color::Reset)
+        };
+        let (imp_fg, imp_bg) = if !is_export {
+            (Color::Black, Color::Cyan)
+        } else {
+            (Color::Gray, Color::Reset)
+        };
+        spans.extend(soft_pill_spans(
+            "Export", exp_fg, exp_bg, is_export, false, icons,
+        ));
+        spans.push(Span::raw(" "));
+        spans.extend(soft_pill_spans(
+            "Import", imp_fg, imp_bg, !is_export, false, icons,
+        ));
+        spans
     };
 
-    let rows = [
-        format!("Mode: {mode_str}"),
-        format!("Import Mode: {strategy_str}"),
-        format!("File Path: {path_disp}"),
-        action_lbl.to_owned(),
-        "[Cancel]".to_owned(),
+    let row_strategy_spans = match dlg.mode {
+        TransferDialogMode::Export => vec![
+            Span::styled("Import Mode: ", Style::default().fg(Color::Gray)),
+            Span::styled("(n/a for Export)", Style::default().fg(Color::DarkGray)),
+        ],
+        TransferDialogMode::Import => {
+            let mut spans = vec![Span::styled(
+                "Import Mode: ",
+                Style::default().fg(Color::Gray),
+            )];
+            let is_replace = dlg.import_mode == ImportMode::Replace;
+            let (rep_fg, rep_bg) = if is_replace {
+                (Color::Black, Color::Cyan)
+            } else {
+                (Color::Gray, Color::Reset)
+            };
+            let (mrg_fg, mrg_bg) = if !is_replace {
+                (Color::Black, Color::Cyan)
+            } else {
+                (Color::Gray, Color::Reset)
+            };
+            spans.extend(soft_pill_spans(
+                "Replace", rep_fg, rep_bg, is_replace, false, icons,
+            ));
+            spans.push(Span::raw(" "));
+            spans.extend(soft_pill_spans(
+                "Merge (RFC 7396)",
+                mrg_fg,
+                mrg_bg,
+                !is_replace,
+                false,
+                icons,
+            ));
+            spans
+        }
+    };
+
+    let row_path_spans = {
+        let mut spans = vec![Span::styled("File Path: ", Style::default().fg(Color::Gray))];
+        if is_typing_path {
+            spans.push(Span::styled(
+                format!("{typed_buf}_"),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else if dlg.path_input.is_empty() {
+            spans.push(Span::styled(
+                "(press Enter to type path)",
+                Style::default().fg(Color::DarkGray),
+            ));
+        } else {
+            spans.push(Span::styled(
+                dlg.path_input.clone(),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        spans
+    };
+
+    let action_name = match dlg.mode {
+        TransferDialogMode::Export => "Export",
+        TransferDialogMode::Import => "Import",
+    };
+    let action_span = if dlg.selected_row == 3 {
+        Span::styled(
+            format!("( {action_name} )"),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        action_pill_span(action_name, Color::Green, true)
+    };
+    let cancel_span = if dlg.selected_row == 4 {
+        Span::styled(
+            "( Cancel )",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        action_pill_span("Cancel", Color::White, false)
+    };
+    let action_w = u16::try_from(display_width_plain(action_span.content.as_ref()))
+        .unwrap_or(10)
+        .min(inner.width);
+    let cancel_w = u16::try_from(display_width_plain(cancel_span.content.as_ref()))
+        .unwrap_or(10)
+        .min(inner.width);
+
+    let rows: [(Line<'static>, u16); 5] = [
+        (Line::from(row_mode_spans), inner.width),
+        (Line::from(row_strategy_spans), inner.width),
+        (Line::from(row_path_spans), inner.width),
+        (Line::from(action_span), action_w),
+        (Line::from(cancel_span), cancel_w),
     ];
 
-    for (idx, text) in rows.iter().enumerate() {
+    for (idx, (mut line, hit_w)) in rows.into_iter().enumerate() {
         let row_y = inner.y.saturating_add(u16::try_from(idx).unwrap_or(0));
         if row_y >= inner.bottom() {
             break;
@@ -844,20 +938,28 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
         let rect = Rect {
             x: inner.x,
             y: row_y,
+            width: hit_w,
+            height: 1,
+        };
+        let render_rect = Rect {
+            x: inner.x,
+            y: row_y,
             width: inner.width,
             height: 1,
         };
         dlg.row_rects.push((idx, rect));
         let selected = idx == dlg.selected_row;
-        let style = if selected {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+        let bg_style = if selected && idx < 3 {
+            for span in &mut line.spans {
+                if span.style.fg == Some(Color::DarkGray) {
+                    span.style = span.style.fg(Color::Gray);
+                }
+            }
+            Style::default().bg(Color::DarkGray)
         } else {
-            Style::default().fg(Color::White)
+            Style::default()
         };
-        frame.render_widget(Paragraph::new(Span::styled(text.clone(), style)), rect);
+        frame.render_widget(Paragraph::new(line).style(bg_style), render_rect);
     }
 
     if let Some(ref err) = dlg.error {
@@ -887,14 +989,12 @@ fn render_corrupt_overwrite_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp
     dlg.window_rect = window_rect;
     frame.render_widget(Clear, window_rect);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )
-        .title(" F8 Corrupt Config Overwrite Confirmation ");
+    let block = rounded_block(
+        " F8 Corrupt Config Overwrite Confirmation ",
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    );
     let inner = block.inner(window_rect);
     frame.render_widget(block, window_rect);
     dlg.close_button_rect = render_close_button(frame, window_rect);
@@ -926,9 +1026,9 @@ fn render_corrupt_overwrite_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp
     );
 
     let labels = [
-        "[Backup to .corrupt.*.bak & Save]",
-        "[Export Copy Instead]",
-        "[Cancel]",
+        "Backup to .corrupt.*.bak & Save",
+        "Export Copy Instead",
+        "Cancel",
     ];
     let btn_y = inner.bottom().saturating_sub(1);
     render_action_buttons_row(
@@ -953,14 +1053,12 @@ fn render_quit_guard_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bound
     dlg.window_rect = window_rect;
     frame.render_widget(Clear, window_rect);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )
-        .title(" Unsaved Changes ");
+    let block = rounded_block(
+        " Unsaved Changes ",
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    );
     let inner = block.inner(window_rect);
     frame.render_widget(block, window_rect);
     dlg.close_button_rect = render_close_button(frame, window_rect);
@@ -980,7 +1078,7 @@ fn render_quit_guard_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bound
         },
     );
 
-    let labels = ["[Save & Quit]", "[Discard & Quit]", "[Cancel]"];
+    let labels = ["Save & Quit", "Discard & Quit", "Cancel"];
     let btn_y = inner.bottom().saturating_sub(1);
     render_action_buttons_row(
         frame,
@@ -1004,14 +1102,12 @@ fn render_host_force_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bound
     dlg.window_rect = window_rect;
     frame.render_widget(Clear, window_rect);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )
-        .title(" External Hook Conflict ");
+    let block = rounded_block(
+        " External Hook Conflict ",
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    );
     let inner = block.inner(window_rect);
     frame.render_widget(block, window_rect);
     dlg.close_button_rect = render_close_button(frame, window_rect);
@@ -1045,10 +1141,10 @@ fn render_host_force_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bound
     );
 
     let primary = match dlg.action {
-        HostConflictAction::Install => "[Force Overwrite & Backup Previous]",
-        HostConflictAction::Uninstall => "[Force Remove]",
+        HostConflictAction::Install => "Force Overwrite & Backup Previous",
+        HostConflictAction::Uninstall => "Force Remove",
     };
-    let labels = [primary, "[Cancel]"];
+    let labels = [primary, "Cancel"];
     let btn_y = inner.bottom().saturating_sub(1);
     render_action_buttons_row(
         frame,
@@ -1071,19 +1167,19 @@ fn render_help_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rec
     let help_lines = [
         "Mouse Controls:",
         "  - Click Gallery tile or Bar/Title widget to Activate, then hover & click to Place/Swap",
-        "  - Property Inspector clicks stay inside [3] Inspector without triggering Place/Swap",
+        "  - Property Inspector clicks stay inside 3 Inspector without triggering Place/Swap",
         "  - Opt-in Drag-and-Drop is available in Settings (may be flaky in tmux/SSH)",
         "Keyboard Navigation:",
         "  - 1-4: Focus Top Strip / Main Pane / Inspector / Bottom Bar",
         "  - hjkl / Arrows: Navigate tiles, rows, bars, or adjust values",
         "  - Tab / BackTab: Cycle tabs (Status Line, Window Title, Themes, Host: agy)",
-        "  - / : Search widgets in Gallery | Space: Activate | [ / ]: Reorder widgets",
+        "  - / : Search widgets in Gallery · Space: Activate · [ / ]: Reorder widgets",
         "  - + / - / c / x: Add, remove, clone, or clear status bar lines",
         "Global Shortcuts:",
-        "  - Ctrl+S: Safe save | Ctrl+Z / Ctrl+Y: Undo / Redo",
-        "  - F4: Themes | F6 / I / E: Import / Export | F7: Host: agy | F8: Corrupt recovery",
-        "  - [Themes]: f / F: Filter kind | h / l / s: Apply scope | b: Theme BG | Enter: Apply",
-        "  - , : Settings | m / M: Cycle mock scenario | ? : Toggle Help | q: Quit",
+        "  - Ctrl+S: Safe save · Ctrl+Z / Ctrl+Y: Undo / Redo · v: Toggle Ref Preview",
+        "  - F4: Themes · F6 / I / E: Import / Export · F7: Host: agy · F8: Corrupt recovery",
+        "  - Themes: f / F: Filter kind · h / l / s: Apply scope · b: Theme BG · Enter: Apply",
+        "  - , : Settings · m / M: Cycle mock scenario · ? : Toggle Help · q: Quit",
     ];
 
     dlg.last_row_count = help_lines.len();
@@ -1091,14 +1187,12 @@ fn render_help_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rec
     dlg.window_rect = window_rect;
     frame.render_widget(Clear, window_rect);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
-        .title(" Workbench Help (?) ");
+    let block = rounded_block(
+        " Workbench Help (?) ",
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    );
     let inner = block.inner(window_rect);
     frame.render_widget(block, window_rect);
     dlg.close_button_rect = render_close_button(frame, window_rect);
@@ -1129,8 +1223,10 @@ fn render_help_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rec
         );
     }
 
-    let close_lbl = "[Close]";
-    let close_w = u16::try_from(close_lbl.len()).unwrap_or(7).min(inner.width);
+    let close_lbl = "( \u{00d7} Close )";
+    let close_w = u16::try_from(display_width_plain(close_lbl))
+        .unwrap_or(11)
+        .min(inner.width);
     let close_rect = Rect {
         x: inner.x,
         y: inner.bottom().saturating_sub(1),
@@ -1160,7 +1256,8 @@ fn render_action_buttons_row<const N: usize>(
     let mut cursor = row.x;
     let right = row.right();
     for (idx, label) in labels.iter().enumerate() {
-        let w = u16::try_from(label.len())
+        let pill = format!("( {label} )");
+        let w = u16::try_from(display_width_plain(&pill))
             .unwrap_or(0)
             .min(right.saturating_sub(cursor));
         let rect = Rect {
@@ -1171,15 +1268,18 @@ fn render_action_buttons_row<const N: usize>(
         };
         out_rects[idx] = rect;
         if w > 0 {
-            let style = if idx == selected {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
+            let span = if idx == selected {
+                Span::styled(
+                    pill,
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::default().fg(Color::White)
+                action_pill_span(label, Color::White, false)
             };
-            frame.render_widget(Paragraph::new(Span::styled(*label, style)), rect);
+            frame.render_widget(Paragraph::new(span), rect);
         }
         cursor = cursor.saturating_add(w).saturating_add(1).min(right);
     }
@@ -1402,5 +1502,124 @@ mod tests {
         assert_eq!(app.config, original);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn all_modal_dialogs_render_rounded_frames_soft_pills_and_aligned_hit_rects() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        use crate::host::HookKind;
+        use crate::tui::app::HostForceOverwriteDialog;
+
+        let render_and_assert_frame = |app: &mut WorkbenchApp| -> (ratatui::buffer::Buffer, Rect, Rect) {
+            let backend = TestBackend::new(90, 24);
+            let mut terminal = Terminal::new(backend).expect("create TestBackend");
+            terminal
+                .draw(|frame| render_active_dialog(frame, app, frame.area()))
+                .expect("draw dialog");
+            let buf = terminal.backend().buffer().clone();
+            let (win, close) = match &app.dialogs.active {
+                ActiveDialog::ImportExport(d) => (d.window_rect, d.close_button_rect),
+                ActiveDialog::CorruptOverwrite(d) => (d.window_rect, d.close_button_rect),
+                ActiveDialog::QuitGuard(d) => (d.window_rect, d.close_button_rect),
+                ActiveDialog::HostForceOverwrite(d) => (d.window_rect, d.close_button_rect),
+                ActiveDialog::Help(d) => (d.window_rect, d.close_button_rect),
+                ActiveDialog::None => panic!("expected active dialog"),
+            };
+            assert_eq!(buf[(win.x, win.y)].symbol(), "╭");
+            assert_eq!(buf[(win.right() - 1, win.y)].symbol(), "╮");
+            assert_eq!(buf[(win.x, win.bottom() - 1)].symbol(), "╰");
+            assert_eq!(buf[(win.right() - 1, win.bottom() - 1)].symbol(), "╯");
+            let close_text: String = (close.x..close.right())
+                .map(|x| buf[(x, close.y)].symbol())
+                .collect();
+            assert_eq!(close_text, "( × Close )");
+            (buf, win, close)
+        };
+
+        let slice_rect = |buf: &ratatui::buffer::Buffer, rect: Rect| -> String {
+            (rect.x..rect.right())
+                .map(|x| buf[(x, rect.y)].symbol())
+                .collect()
+        };
+
+        // 1. Import/Export
+        let mut app = clean_app(None);
+        open_import_export_dialog(&mut app, TransferDialogMode::Import);
+        let (buf, _, _) = render_and_assert_frame(&mut app);
+        let (action_rect, cancel_rect) = match &app.dialogs.active {
+            ActiveDialog::ImportExport(d) => (d.row_rects[3].1, d.row_rects[4].1),
+            _ => unreachable!(),
+        };
+        assert_eq!(slice_rect(&buf, action_rect), "( Import )");
+        assert_eq!(slice_rect(&buf, cancel_rect), "( Cancel )");
+
+        // 2. Corrupt Overwrite (F8)
+        app.dialogs.active = ActiveDialog::CorruptOverwrite(CorruptOverwriteDialog {
+            diagnostic: ConfigDiagnostic {
+                path: PathBuf::from("/tmp/bad.json"),
+                kind: ConfigDiagnosticKind::ParseError,
+                message: "invalid JSON".to_owned(),
+                requires_overwrite_confirmation: true,
+                piped_badge: "[!CFG]",
+            },
+            selected_action: 0,
+            quit_after_save: false,
+            error: None,
+            window_rect: Rect::default(),
+            close_button_rect: Rect::default(),
+            action_rects: [Rect::default(); 3],
+        });
+        let (buf, _, _) = render_and_assert_frame(&mut app);
+        let rects = match &app.dialogs.active {
+            ActiveDialog::CorruptOverwrite(d) => d.action_rects,
+            _ => unreachable!(),
+        };
+        assert_eq!(slice_rect(&buf, rects[0]), "( Backup to .corrupt.*.bak & Save )");
+        assert_eq!(slice_rect(&buf, rects[1]), "( Export Copy Instead )");
+        assert_eq!(slice_rect(&buf, rects[2]), "( Cancel )");
+
+        // 3. Unsaved Changes Quit Guard
+        open_quit_guard_dialog(&mut app);
+        let (buf, _, _) = render_and_assert_frame(&mut app);
+        let rects = match &app.dialogs.active {
+            ActiveDialog::QuitGuard(d) => d.action_rects,
+            _ => unreachable!(),
+        };
+        assert_eq!(slice_rect(&buf, rects[0]), "( Save & Quit )");
+        assert_eq!(slice_rect(&buf, rects[1]), "( Discard & Quit )");
+        assert_eq!(slice_rect(&buf, rects[2]), "( Cancel )");
+
+        // 4. Host Force Overwrite
+        app.dialogs.active = ActiveDialog::HostForceOverwrite(HostForceOverwriteDialog {
+            hook: HookKind::StatusLine,
+            conflict_summary: "custom command".to_owned(),
+            action: HostConflictAction::Install,
+            selected_action: 1,
+            error: None,
+            window_rect: Rect::default(),
+            close_button_rect: Rect::default(),
+            action_rects: [Rect::default(); 2],
+        });
+        let (buf, _, _) = render_and_assert_frame(&mut app);
+        let rects = match &app.dialogs.active {
+            ActiveDialog::HostForceOverwrite(d) => d.action_rects,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            slice_rect(&buf, rects[0]),
+            "( Force Overwrite & Backup Previous )"
+        );
+        assert_eq!(slice_rect(&buf, rects[1]), "( Cancel )");
+
+        // 5. Help (?)
+        open_help_dialog(&mut app);
+        let (buf, _, _) = render_and_assert_frame(&mut app);
+        let close_action = match &app.dialogs.active {
+            ActiveDialog::Help(d) => d.close_action_rect,
+            _ => unreachable!(),
+        };
+        assert_eq!(slice_rect(&buf, close_action), "( × Close )");
     }
 }

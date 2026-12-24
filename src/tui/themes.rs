@@ -12,11 +12,14 @@ use crate::config::{
     ColorSpec, LOCAL_METADATA_KEY, Preset, PresetApplyResult, PresetNotice, PresetSource,
     ThemeKind, ThemePalette, apply_preset, list_presets, widget_ids,
 };
-use crate::render::ResolvedColorLevel;
+use crate::render::{ResolvedColorLevel, display_width_plain};
 use crate::tui::app::{ThemeApplyMode, ThemeFilterKind, WorkbenchApp};
 use crate::tui::icons::TuiIcons;
 use crate::tui::interaction::rect_contains;
 use crate::tui::render_bridge::color_spec_to_ratatui;
+use crate::tui::style::{
+    action_pill_span, section_divider_line, semantic_switch_spans, soft_pill_spans, soft_pill_width,
+};
 
 /// Applies `preset` onto `current` using `mode` while preserving `_local` metadata.
 #[must_use]
@@ -616,12 +619,12 @@ fn format_preset_row(
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("[{}] ", theme_kind_label(preset.kind)),
+            format!("{} ", theme_kind_label(preset.kind)),
             Style::default().fg(theme_kind_color(preset.kind)),
         ),
     ];
     if matches!(preset.source, PresetSource::User { .. }) {
-        spans.push(Span::styled("[User] ", Style::default().fg(Color::Yellow)));
+        spans.push(Span::styled("User · ", Style::default().fg(Color::Yellow)));
     }
     spans.push(Span::styled(
         preset.name.clone(),
@@ -648,7 +651,7 @@ fn format_preset_row(
         let tags = if preset.tags.is_empty() {
             String::new()
         } else {
-            format!(" [{}]", preset.tags.join(", "))
+            format!(" · {}", preset.tags.join(", "))
         };
         spans.push(Span::styled(
             format!(" ({}){tags}", preset.id),
@@ -660,6 +663,7 @@ fn format_preset_row(
 }
 
 fn render_filter_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
+    let icons = app.icons();
     let counts: [usize; 4] = [
         count_for_filter(app, ThemeFilterKind::All),
         count_for_filter(app, ThemeFilterKind::Layout),
@@ -667,26 +671,45 @@ fn render_filter_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
         count_for_filter(app, ThemeFilterKind::Compound),
     ];
     let full_labels: [String; 4] = [
-        format!("[{} ({})]", ThemeFilterKind::All.label(), counts[0]),
-        format!("[{} ({})]", ThemeFilterKind::Layout.label(), counts[1]),
-        format!("[{} ({})]", ThemeFilterKind::Color.label(), counts[2]),
-        format!("[{} ({})]", ThemeFilterKind::Compound.label(), counts[3]),
+        format!("{} ({})", ThemeFilterKind::All.label(), counts[0]),
+        format!("{} ({})", ThemeFilterKind::Layout.label(), counts[1]),
+        format!("{} ({})", ThemeFilterKind::Color.label(), counts[2]),
+        format!("{} ({})", ThemeFilterKind::Compound.label(), counts[3]),
     ];
     let no_count_labels: [String; 4] = [
-        format!("[{}]", ThemeFilterKind::All.label()),
-        format!("[{}]", ThemeFilterKind::Layout.label()),
-        format!("[{}]", ThemeFilterKind::Color.label()),
-        format!("[{}]", ThemeFilterKind::Compound.label()),
+        ThemeFilterKind::All.label().to_owned(),
+        ThemeFilterKind::Layout.label().to_owned(),
+        ThemeFilterKind::Color.label().to_owned(),
+        ThemeFilterKind::Compound.label().to_owned(),
     ];
     let short_labels: [String; 4] = [
-        format!("[{}]", ThemeFilterKind::All.short_label()),
-        format!("[{}]", ThemeFilterKind::Layout.short_label()),
-        format!("[{}]", ThemeFilterKind::Color.short_label()),
-        format!("[{}]", ThemeFilterKind::Compound.short_label()),
+        ThemeFilterKind::All.short_label().to_owned(),
+        ThemeFilterKind::Layout.short_label().to_owned(),
+        ThemeFilterKind::Color.short_label().to_owned(),
+        ThemeFilterKind::Compound.short_label().to_owned(),
     ];
 
+    let active_idx = ThemeFilterKind::ALL
+        .iter()
+        .position(|&k| k == app.themes.filter_kind)
+        .unwrap_or(0);
+    let pill_label = |base: &str, active: bool| -> String {
+        if active {
+            format!("{} {base}", icons.swatch_dot)
+        } else {
+            base.to_owned()
+        }
+    };
     let total_width = |labels: &[String; 4]| -> usize {
-        labels.iter().map(String::len).sum::<usize>() + labels.len().saturating_sub(1)
+        labels
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let text = pill_label(l, i == active_idx);
+                usize::from(soft_pill_width(&text, false, icons))
+            })
+            .sum::<usize>()
+            + labels.len().saturating_sub(1)
     };
     let row_w = usize::from(row.width);
     let chosen: &[String; 4] = if total_width(&full_labels) <= row_w {
@@ -700,10 +723,9 @@ fn render_filter_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
     let mut cursor = row.x;
     let right = row.right();
     for (idx, &kind) in ThemeFilterKind::ALL.iter().enumerate() {
-        let label = &chosen[idx];
-        let btn_w = u16::try_from(label.len())
-            .unwrap_or(0)
-            .min(right.saturating_sub(cursor));
+        let active = kind == app.themes.filter_kind;
+        let label = pill_label(&chosen[idx], active);
+        let btn_w = soft_pill_width(&label, false, icons).min(right.saturating_sub(cursor));
         if btn_w == 0 {
             break;
         }
@@ -714,25 +736,24 @@ fn render_filter_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
             height: 1,
         };
         app.themes.filter_rects.push((kind, rect));
-        let active = kind == app.themes.filter_kind;
-        let style = if active {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+        let spans = if active {
+            soft_pill_spans(&label, Color::Black, Color::Cyan, true, false, icons)
         } else {
-            Style::default().fg(Color::Gray)
+            soft_pill_spans(&label, Color::Gray, Color::Reset, false, false, icons)
         };
-        frame.render_widget(Paragraph::new(Span::styled(label.clone(), style)), rect);
+        frame.render_widget(Paragraph::new(Line::from(spans)), rect);
         cursor = cursor.saturating_add(btn_w).saturating_add(1).min(right);
     }
 }
 
 fn render_scope_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
+    let icons = app.icons();
     let mut cursor = row.x;
     let right = row.right();
     let label = "Scope: ";
-    let label_w = u16::try_from(label.len()).unwrap_or(7).min(row.width);
+    let label_w = u16::try_from(display_width_plain(label))
+        .unwrap_or(7)
+        .min(row.width);
     frame.render_widget(
         Paragraph::new(Span::styled(label, Style::default().fg(Color::DarkGray))),
         Rect {
@@ -745,10 +766,8 @@ fn render_scope_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
     cursor = cursor.saturating_add(label_w);
 
     for &mode in ThemeApplyMode::ALL {
-        let btn_text = format!("[{}]", mode.label());
-        let btn_w = u16::try_from(btn_text.len())
-            .unwrap_or(0)
-            .min(right.saturating_sub(cursor));
+        let btn_label = mode.label();
+        let btn_w = soft_pill_width(btn_label, false, icons).min(right.saturating_sub(cursor));
         if btn_w == 0 {
             break;
         }
@@ -760,50 +779,67 @@ fn render_scope_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
         };
         app.themes.scope_rects.push((mode, rect));
         let active = mode == app.themes.apply_mode;
-        let style = if active {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+        let spans = if active {
+            soft_pill_spans(btn_label, Color::Black, Color::Cyan, true, false, icons)
         } else {
-            Style::default().fg(Color::Gray)
+            soft_pill_spans(btn_label, Color::Gray, Color::Reset, false, false, icons)
         };
-        frame.render_widget(Paragraph::new(Span::styled(btn_text, style)), rect);
+        frame.render_widget(Paragraph::new(Line::from(spans)), rect);
         cursor = cursor.saturating_add(btn_w).saturating_add(1).min(right);
     }
 }
 
 fn render_action_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
+    let icons = app.icons();
     let use_theme_bg = app.effective_preview_config().globals.use_theme_bg;
-    let bg_label = if use_theme_bg {
-        "[BG: Solid]"
-    } else {
-        "[BG: Transparent]"
+    let switch_spans = semantic_switch_spans(use_theme_bg, "Solid", "Transparent", icons);
+    let switch_w: usize = switch_spans
+        .iter()
+        .map(|s| display_width_plain(s.content.as_ref()))
+        .sum();
+    let prefix_w = display_width_plain("BG: ");
+    let bg_full_w = prefix_w + switch_w;
+
+    let full_buttons: [(&str, Color, usize); 3] = [
+        ("\u{2713} Apply (Enter)", Color::Green, 0),
+        ("Revert (r)", Color::Yellow, 1),
+        ("Reload (R)", Color::Cyan, 2),
+    ];
+    let med_buttons: [(&str, Color, usize); 3] = [
+        ("\u{2713} Apply", Color::Green, 0),
+        ("Revert", Color::Yellow, 1),
+        ("Reload", Color::Cyan, 2),
+    ];
+    let short_buttons: [(&str, Color, usize); 3] = [
+        ("App", Color::Green, 0),
+        ("Rev", Color::Yellow, 1),
+        ("Rel", Color::Cyan, 2),
+    ];
+
+    let buttons_width = |btns: &[(&str, Color, usize); 3]| -> usize {
+        btns.iter()
+            .map(|(l, _, _)| display_width_plain(l) + 4)
+            .sum::<usize>()
+            + btns.len().saturating_sub(1)
     };
-    let buttons: [(&str, Color, usize); 3] = if row.width >= 60 {
-        [
-            ("[Apply (Enter)]", Color::Green, 0),
-            ("[Revert (r)]", Color::Yellow, 1),
-            ("[Reload (R)]", Color::Cyan, 2),
-        ]
-    } else if row.width >= 44 {
-        [
-            ("[Apply]", Color::Green, 0),
-            ("[Revert]", Color::Yellow, 1),
-            ("[Reload]", Color::Cyan, 2),
-        ]
-    } else {
-        [
-            ("[App]", Color::Green, 0),
-            ("[Rev]", Color::Yellow, 1),
-            ("[Rel]", Color::Cyan, 2),
-        ]
-    };
+
+    let row_w = usize::from(row.width);
+    let (buttons, include_bg_prefix): (&[(&str, Color, usize); 3], bool) =
+        if buttons_width(&full_buttons) + 1 + bg_full_w <= row_w {
+            (&full_buttons, true)
+        } else if buttons_width(&med_buttons) + 1 + bg_full_w <= row_w {
+            (&med_buttons, true)
+        } else if buttons_width(&med_buttons) + 1 + switch_w <= row_w {
+            (&med_buttons, false)
+        } else {
+            (&short_buttons, false)
+        };
 
     let mut cursor = row.x;
     let right = row.right();
-    for (label, color, kind) in buttons {
-        let w = u16::try_from(label.len())
+    for &(label, color, kind) in buttons {
+        let span = action_pill_span(label, color, true);
+        let w = u16::try_from(display_width_plain(span.content.as_ref()))
             .unwrap_or(0)
             .min(right.saturating_sub(cursor));
         if w == 0 {
@@ -820,19 +856,22 @@ fn render_action_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
             1 => app.themes.revert_button_rect = rect,
             _ => app.themes.reload_button_rect = rect,
         }
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                label,
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            )),
-            rect,
-        );
+        frame.render_widget(Paragraph::new(span), rect);
         cursor = cursor.saturating_add(w).saturating_add(1).min(right);
     }
 
     let bg_avail = right.saturating_sub(cursor);
     if bg_avail > 0 {
-        let bg_w = u16::try_from(bg_label.len()).unwrap_or(0).min(bg_avail);
+        let mut bg_spans = Vec::with_capacity(switch_spans.len() + 1);
+        if include_bg_prefix {
+            bg_spans.push(Span::styled("BG: ", Style::default().fg(Color::DarkGray)));
+        }
+        bg_spans.extend(switch_spans);
+        let total_bg_w: usize = bg_spans
+            .iter()
+            .map(|s| display_width_plain(s.content.as_ref()))
+            .sum();
+        let bg_w = u16::try_from(total_bg_w).unwrap_or(0).min(bg_avail);
         let bg_x = right.saturating_sub(bg_w).max(cursor);
         let bg_rect = Rect {
             x: bg_x,
@@ -841,17 +880,7 @@ fn render_action_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
             height: 1,
         };
         app.themes.bg_toggle_rect = bg_rect;
-        let bg_style = if use_theme_bg {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        };
-        frame.render_widget(Paragraph::new(Span::styled(bg_label, bg_style)), bg_rect);
+        frame.render_widget(Paragraph::new(Line::from(bg_spans)), bg_rect);
     }
 }
 
@@ -886,14 +915,10 @@ fn append_palette_details(
     icons: TuiIcons,
     level: ResolvedColorLevel,
     use_theme_bg: bool,
+    width: usize,
 ) {
     lines.push(Line::from(String::new()));
-    lines.push(Line::from(Span::styled(
-        "Palette Swatches:",
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )));
+    lines.push(section_divider_line("Palette Swatches", width));
     let swatch_bg = if use_theme_bg {
         palette.bg.and_then(|c| color_spec_to_ratatui(c, level))
     } else {
@@ -921,6 +946,7 @@ pub fn render_themes_details(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Re
     let icons = app.icons();
     let level = app.resolved_color_level();
     let use_theme_bg = app.effective_preview_config().globals.use_theme_bg;
+    let width = usize::from(area.width);
     let mut lines = Vec::new();
     if let Some(preset) = app.themes.catalog.presets.get(app.themes.selected_preset) {
         lines.push(Line::from(Span::styled(
@@ -950,12 +976,16 @@ pub fn render_themes_details(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Re
             "Scope: {}",
             app.themes.apply_mode.label()
         )));
-        lines.push(Line::from(format!(
-            "Theme BG: {}",
-            if use_theme_bg { "Solid" } else { "Transparent" }
-        )));
+        let mut bg_line = vec![Span::raw("Theme BG: ")];
+        bg_line.extend(semantic_switch_spans(
+            use_theme_bg,
+            "Solid",
+            "Transparent",
+            icons,
+        ));
+        lines.push(Line::from(bg_line));
         if let Some(ref palette) = preset.visual_globals.palette {
-            append_palette_details(&mut lines, palette, icons, level, use_theme_bg);
+            append_palette_details(&mut lines, palette, icons, level, use_theme_bg, width);
         }
         lines.push(Line::from(String::new()));
         lines.push(Line::from(preset.description.clone()));
@@ -973,15 +1003,10 @@ pub fn render_themes_details(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Re
 
     if !app.themes.catalog.diagnostics.is_empty() {
         lines.push(Line::from(String::new()));
-        lines.push(Line::from(Span::styled(
-            "Preset Diagnostics:",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )));
+        lines.push(section_divider_line("Preset Diagnostics", width));
         for diag in &app.themes.catalog.diagnostics {
             lines.push(Line::from(Span::styled(
-                format!("- {diag}"),
+                format!("{} {diag}", icons.status_warn),
                 Style::default().fg(Color::Yellow),
             )));
         }
@@ -1096,6 +1121,119 @@ mod tests {
         let app = test_app_with_dir(&dir);
         assert!(!app.themes.catalog.presets.is_empty());
         assert_eq!(app.themes.catalog.diagnostics.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rounded_pills_switches_and_dividers_render_with_aligned_hit_rects() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let dir = temp_dir("rounded-ui");
+        let mut app = test_app_with_dir(&dir);
+        app.set_tab(WorkbenchTab::Themes);
+        // Select a color preset so Theme Details includes Palette Swatches divider.
+        if let Some(idx) = app
+            .themes
+            .catalog
+            .presets
+            .iter()
+            .position(|p| p.visual_globals.palette.is_some())
+        {
+            app.themes.selected_preset = idx;
+        }
+
+        let area = Rect::new(0, 0, 80, 18);
+        let backend = TestBackend::new(area.width, area.height);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        terminal
+            .draw(|frame| {
+                render_themes_pane(frame, &mut app, area);
+            })
+            .expect("draw themes pane");
+        let buf = terminal.backend().buffer();
+        let pane_text: String = (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Filter row active pill uses swatch dot without square brackets.
+        assert!(pane_text.contains("● All"));
+        assert!(!pane_text.contains("[All"));
+        assert!(!pane_text.contains("[Lines Only]"));
+        assert!(pane_text.contains("( ✓ Apply"));
+        assert!(pane_text.contains("( Revert"));
+        assert!(pane_text.contains("( Reload"));
+        assert!(pane_text.contains("(○─) Transparent"));
+
+        // Exact hit rect widths match rendered soft pills.
+        let filter_row_text = |rect: Rect| -> String {
+            (rect.x..rect.right())
+                .map(|x| buf[(x, rect.y)].symbol())
+                .collect()
+        };
+        for &(kind, rect) in &app.themes.filter_rects {
+            let text = filter_row_text(rect);
+            assert!(
+                text.starts_with(' ') && text.ends_with(' '),
+                "filter pill {kind:?}: {text:?}"
+            );
+            assert!(!text.contains('[') && !text.contains(']'));
+        }
+        for &(mode, rect) in &app.themes.scope_rects {
+            let text = filter_row_text(rect);
+            assert!(
+                text.starts_with(' ') && text.ends_with(' '),
+                "scope pill {mode:?}: {text:?}"
+            );
+            assert!(!text.contains('[') && !text.contains(']'));
+        }
+        assert!(filter_row_text(app.themes.apply_button_rect).starts_with("( "));
+        assert!(filter_row_text(app.themes.apply_button_rect).ends_with(" )"));
+        assert!(filter_row_text(app.themes.revert_button_rect).starts_with("( "));
+        assert!(filter_row_text(app.themes.reload_button_rect).starts_with("( "));
+        let bg_rect = app.themes.bg_toggle_rect;
+        assert!(filter_row_text(bg_rect).contains("(○─) Transparent"));
+
+        // Clicking bg_toggle_rect toggles Theme BG to Solid switch.
+        assert!(handle_themes_click(&mut app, bg_rect.x, bg_rect.y));
+        assert!(app.config.globals.use_theme_bg);
+        terminal
+            .draw(|frame| {
+                render_themes_pane(frame, &mut app, area);
+            })
+            .expect("redraw themes pane");
+        let buf2 = terminal.backend().buffer();
+        let bg_text_on: String = (app.themes.bg_toggle_rect.x..app.themes.bg_toggle_rect.right())
+            .map(|x| buf2[(x, app.themes.bg_toggle_rect.y)].symbol())
+            .collect();
+        assert!(bg_text_on.contains("(─●) Solid"));
+
+        // Theme Details renders section divider lines and semantic switch.
+        let det_area = Rect::new(0, 0, 48, 20);
+        let det_backend = TestBackend::new(det_area.width, det_area.height);
+        let mut det_term = Terminal::new(det_backend).expect("create details terminal");
+        det_term
+            .draw(|frame| {
+                render_themes_details(frame, &app, det_area);
+            })
+            .expect("draw themes details");
+        let det_buf = det_term.backend().buffer();
+        let det_text: String = (0..det_area.height)
+            .map(|y| {
+                (0..det_area.width)
+                    .map(|x| det_buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(det_text.contains("── Palette Swatches ──"));
+        assert!(det_text.contains("Theme BG: (─●) Solid"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -5,6 +5,7 @@ use ratatui::layout::Rect;
 use crate::render::display_width_plain;
 use crate::tui::app::{LineAction, PreviewDockMode, WorkbenchTab};
 use crate::tui::icons::TuiIcons;
+use crate::tui::style::soft_pill_width;
 
 /// Minimum supported terminal width before the resize guard activates.
 pub const MIN_VIEWPORT_WIDTH: u16 = 40;
@@ -334,7 +335,7 @@ impl WorkbenchLayout {
         let (main_pane, inspector_pane) =
             compute_middle_panes(middle_area, mode, inspector_overlay_open);
 
-        let show_tab_icons = nerd_font && top_strip.width >= 76;
+        let show_tab_icons = nerd_font && top_strip.width >= 84;
         let (tab_rects, settings_button_rect) =
             compute_top_strip_hit_rects(top_strip, show_tab_icons);
         let line_action_rects = match preview_mode {
@@ -551,15 +552,16 @@ fn compute_top_strip_hit_rects(
     show_tab_icons: bool,
 ) -> (Vec<(WorkbenchTab, Rect)>, Rect) {
     let icons = TuiIcons::for_nerd_font(show_tab_icons);
-    // Prefix "[1] " is 4 columns.
+    // Prefix soft pill " 1 " (3 cols) + 1 space gap = 4 columns.
     let mut cursor = row.x.saturating_add(4);
     let right = row.right();
     let mut tabs = Vec::with_capacity(WorkbenchTab::ALL.len());
 
     for &tab in WorkbenchTab::ALL {
-        let prefix_w = display_width_plain(icons.tab_prefix(tab));
-        let len = u16::try_from(prefix_w.saturating_add(tab.label().len()).saturating_add(2))
-            .unwrap_or(0);
+        let label = format!("{}{}", icons.tab_prefix(tab), tab.label());
+        // Uniform pill pitch: reserve 1-cell Nerd Font rounded cap slots when `show_tab_icons`
+        // is enabled so tabs never jitter horizontally when switching active tabs.
+        let len = soft_pill_width(&label, show_tab_icons, icons);
         let available = right.saturating_sub(cursor);
         let width = len.min(available);
         tabs.push((
@@ -574,12 +576,8 @@ fn compute_top_strip_hit_rects(
         cursor = cursor.saturating_add(len).saturating_add(1).min(right);
     }
 
-    let settings_w = u16::try_from(
-        display_width_plain(icons.settings_prefix())
-            .saturating_add("Settings".len())
-            .saturating_add(2),
-    )
-    .unwrap_or(10); // "[Settings]" or "[<icon> Settings]"
+    let settings_label = format!("{}Settings", icons.settings_prefix());
+    let settings_w = soft_pill_width(&settings_label, false, icons);
     let settings_x = if right.saturating_sub(cursor) >= settings_w.saturating_add(2) {
         right.saturating_sub(settings_w)
     } else {
@@ -1097,22 +1095,30 @@ mod tests {
     }
 
     #[test]
-    fn nerd_font_top_strip_hit_rects_expand_without_overlap_and_collapse_below_76_cols() {
+    fn nerd_font_top_strip_hit_rects_expand_without_overlap_and_collapse_below_84_cols() {
         let mode = PreviewDockMode::StatusLine {
             show_title_ref: false,
             auto_ref: false,
         };
-        for width in [76u16, 80, 120, 160] {
+        let utf8_icons = TuiIcons::for_nerd_font(false);
+        let nf_icons = TuiIcons::for_nerd_font(true);
+
+        for width in [84u16, 96, 120, 160] {
             let area = Rect::new(0, 0, width, 24);
-            let ascii = WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, false);
+            let utf8 = WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, false);
             let nf = WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, true);
-            assert!(!ascii.show_tab_icons);
+            assert!(!utf8.show_tab_icons);
             assert!(nf.show_tab_icons);
             assert_eq!(nf.settings_button_rect.width, 12);
-            assert_eq!(ascii.settings_button_rect.width, 10);
+            assert_eq!(utf8.settings_button_rect.width, 10);
 
-            for ((_, ar), (_, nr)) in ascii.tab_rects.iter().zip(nf.tab_rects.iter()) {
-                assert_eq!(nr.width, ar.width + 2);
+            for ((tab, ar), (_, nr)) in utf8.tab_rects.iter().zip(nf.tab_rects.iter()) {
+                let utf8_label = tab.label().to_owned();
+                let nf_label = format!("{}{}", nf_icons.tab_prefix(*tab), tab.label());
+                assert_eq!(ar.width, soft_pill_width(&utf8_label, false, utf8_icons));
+                assert_eq!(nr.width, soft_pill_width(&nf_label, true, nf_icons));
+                // 2 cols for "<icon> " + 2 cols for left/right rounded pill caps = +4 cols.
+                assert_eq!(nr.width, ar.width + 4);
             }
 
             let mut row1: Vec<Rect> = nf.tab_rects.iter().map(|(_, r)| *r).collect();
@@ -1127,16 +1133,16 @@ mod tests {
             }
         }
 
-        for width in [40u16, 60, 75] {
+        for width in [40u16, 60, 80, 83] {
             let area = Rect::new(0, 0, width, 20);
-            let ascii_narrow =
+            let utf8_narrow =
                 WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, false);
             let nf_narrow = WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, true);
             assert!(!nf_narrow.show_tab_icons);
-            assert_eq!(nf_narrow.tab_rects, ascii_narrow.tab_rects);
+            assert_eq!(nf_narrow.tab_rects, utf8_narrow.tab_rects);
             assert_eq!(
                 nf_narrow.settings_button_rect,
-                ascii_narrow.settings_button_rect
+                utf8_narrow.settings_button_rect
             );
         }
     }

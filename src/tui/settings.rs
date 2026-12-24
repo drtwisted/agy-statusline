@@ -4,10 +4,10 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 
 use crate::config::{ColorLevel, ColorSpec, Config, NerdFontMode, NumberFormatMode};
-use crate::render::ResolvedColorLevel;
+use crate::render::{ResolvedColorLevel, display_width_plain};
 use crate::tui::app::{GlobalColorSlot, SettingsState, TextCapture, WorkbenchApp, WorkbenchTab};
 use crate::tui::icons::TuiIcons;
 use crate::tui::inspector::{
@@ -16,6 +16,9 @@ use crate::tui::inspector::{
 };
 use crate::tui::interaction::rect_contains;
 use crate::tui::render_bridge::color_spec_to_ratatui;
+use crate::tui::style::{
+    action_pill_span, rounded_block, section_divider_line, semantic_switch_spans, stepper_text,
+};
 
 const DEFAULT_SEPARATOR_PRESETS: &[Option<&str>] =
     &[None, Some(" | "), Some(" · "), Some(" / "), Some(" ")];
@@ -92,7 +95,7 @@ pub enum SettingsRow {
         /// Read-only status description.
         value: &'static str,
     },
-    /// Bottom `[Close]` action row.
+    /// Bottom `( × Close )` action row.
     ActionClose,
 }
 
@@ -534,20 +537,18 @@ pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, mid
         " Settings ".to_owned()
     };
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
-        .title(title);
+    let block = rounded_block(
+        title,
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    );
     let inner = block.inner(window_rect);
     frame.render_widget(block, window_rect);
 
-    // Top-right [Close] button on the Settings window header border.
-    let close_label = "[Close]";
-    let close_w = u16::try_from(close_label.len()).unwrap_or(7);
+    // Top-right soft pill `( × Close )` button on the Settings window header border.
+    let close_span = action_pill_span("\u{00d7} Close", Color::LightRed, true);
+    let close_w = u16::try_from(display_width_plain(close_span.content.as_ref())).unwrap_or(11);
     if window_rect.width >= close_w.saturating_add(4) {
         let close_rect = Rect {
             x: window_rect
@@ -558,15 +559,7 @@ pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, mid
             height: 1,
         };
         app.settings.close_button_rect = close_rect;
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                close_label,
-                Style::default()
-                    .fg(Color::LightRed)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            close_rect,
-        );
+        frame.render_widget(Paragraph::new(close_span), close_rect);
     }
 
     if inner.width == 0 || inner.height == 0 {
@@ -595,7 +588,18 @@ pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, mid
         }
 
         let selected = row_idx == app.settings.selected_row;
-        let line = format_settings_row(row, row_idx, &rows, app, level, selected);
+        let mut line = format_settings_row(
+            row,
+            row_idx,
+            &rows,
+            app,
+            level,
+            selected,
+            usize::from(inner.width),
+        );
+        if selected {
+            lift_dark_gray_fg(&mut line);
+        }
         let style = if selected {
             Style::default().bg(Color::DarkGray)
         } else {
@@ -618,6 +622,7 @@ fn format_settings_row(
     app: &WorkbenchApp,
     level: ResolvedColorLevel,
     selected: bool,
+    inner_width: usize,
 ) -> Line<'static> {
     let icons = app.icons();
     let prefix = icons.row_prefix(selected);
@@ -629,68 +634,67 @@ fn format_settings_row(
     let globals = &app.config.globals;
 
     match row {
-        SettingsRow::SectionHeader(title) => Line::from(Span::styled(
-            format!("-- {title} --"),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
+        SettingsRow::SectionHeader(title) => section_divider_line(title, inner_width),
         SettingsRow::InfoNote(note) => Line::from(Span::styled(
             format!("  {note}"),
             Style::default().fg(Color::DarkGray),
         )),
-        SettingsRow::PrefWelcomeDismissed => format_checkbox_row(
+        SettingsRow::PrefWelcomeDismissed => format_switch_row(
             prefix,
             icons,
             prefs.welcome_dismissed,
+            "On",
+            "Off",
             "Don't show welcome window on startup",
             key_style,
-            val_style,
         ),
-        SettingsRow::PrefDragAndDrop => format_checkbox_row(
+        SettingsRow::PrefDragAndDrop => format_switch_row(
             prefix,
             icons,
             prefs.drag_and_drop,
+            "On",
+            "Off",
             "Enable experimental mouse drag-and-drop",
             key_style,
-            val_style,
         ),
-        SettingsRow::PrefHoverFeedback => format_checkbox_row(
+        SettingsRow::PrefHoverFeedback => format_switch_row(
             prefix,
             icons,
             prefs.hover_feedback,
+            "On",
+            "Off",
             "Mouse hover feedback",
             key_style,
-            val_style,
         ),
         SettingsRow::GlobalNerdFont => Line::from(vec![
             Span::styled(format!("{prefix}Nerd Font: "), key_style),
             Span::styled(
-                format!("< {} >", format_nerd_font_mode(globals.nerd_font)),
+                stepper_text(format_nerd_font_mode(globals.nerd_font)),
                 val_style,
             ),
         ]),
-        SettingsRow::GlobalUseThemeBg => Line::from(vec![
-            Span::styled(format!("{prefix}Theme BG: "), key_style),
-            Span::styled(
-                format!(
-                    "< {} >",
-                    if globals.use_theme_bg {
-                        "Solid"
-                    } else {
-                        "Transparent"
-                    }
-                ),
-                val_style,
-            ),
-        ]),
+        SettingsRow::GlobalUseThemeBg => format_switch_row(
+            prefix,
+            icons,
+            globals.use_theme_bg,
+            "Solid",
+            "Transparent",
+            "Theme BG",
+            key_style,
+        ),
         SettingsRow::GlobalPaddingLeft => Line::from(vec![
             Span::styled(format!("{prefix}Default Padding Left: "), key_style),
-            Span::styled(format!("- {} +", globals.default_padding.left), val_style),
+            Span::styled(
+                stepper_text(&globals.default_padding.left.to_string()),
+                val_style,
+            ),
         ]),
         SettingsRow::GlobalPaddingRight => Line::from(vec![
             Span::styled(format!("{prefix}Default Padding Right: "), key_style),
-            Span::styled(format!("- {} +", globals.default_padding.right), val_style),
+            Span::styled(
+                stepper_text(&globals.default_padding.right.to_string()),
+                val_style,
+            ),
         ]),
         SettingsRow::GlobalDefaultSeparator => {
             let editing = app.text_capture == TextCapture::SettingsDefaultSeparator;
@@ -705,7 +709,7 @@ fn format_settings_row(
             Line::from(vec![
                 Span::styled(format!("{prefix}Default Separator: "), key_style),
                 Span::styled(
-                    format!("[{text}]"),
+                    text,
                     if editing {
                         Style::default()
                             .fg(Color::Yellow)
@@ -716,21 +720,29 @@ fn format_settings_row(
                 ),
             ])
         }
-        SettingsRow::GlobalDefaultSeparatorClear => Line::from(Span::styled(
-            format!("{prefix}[Clear Default Separator]"),
-            Style::default().fg(Color::DarkGray),
-        )),
+        SettingsRow::GlobalDefaultSeparatorClear => Line::from(vec![
+            Span::raw(prefix),
+            action_pill_span(
+                "\u{00d7} Clear Default Separator",
+                if selected {
+                    Color::Gray
+                } else {
+                    Color::DarkGray
+                },
+                false,
+            ),
+        ]),
         SettingsRow::GlobalColorLevel => Line::from(vec![
             Span::styled(format!("{prefix}Color Level: "), key_style),
             Span::styled(
-                format!("< {} >", format_color_level(globals.color_level)),
+                stepper_text(format_color_level(globals.color_level)),
                 val_style,
             ),
         ]),
         SettingsRow::GlobalNumberFormatMode => Line::from(vec![
             Span::styled(format!("{prefix}Number Format Mode: "), key_style),
             Span::styled(
-                format!("< {} >", format_number_mode(globals.number_format.mode)),
+                stepper_text(format_number_mode(globals.number_format.mode)),
                 val_style,
             ),
         ]),
@@ -741,39 +753,39 @@ fn format_settings_row(
                 .map_or_else(|| "auto".to_owned(), |d| d.to_string());
             Line::from(vec![
                 Span::styled(format!("{prefix}Number Format Decimals: "), key_style),
-                Span::styled(format!("- {dec} +"), val_style),
+                Span::styled(stepper_text(&dec), val_style),
             ])
         }
-        SettingsRow::GlobalBold => format_checkbox_row(
+        SettingsRow::GlobalBold => format_switch_row(
             prefix,
             icons,
             globals.global_bold,
+            "On",
+            "Off",
             "Global Bold",
             key_style,
-            val_style,
         ),
-        SettingsRow::GlobalMinimalist => format_checkbox_row(
+        SettingsRow::GlobalMinimalist => format_switch_row(
             prefix,
             icons,
             globals.minimalist,
+            "On",
+            "Off",
             "Minimalist",
             key_style,
-            val_style,
         ),
-        SettingsRow::GlobalInheritColors => format_checkbox_row(
+        SettingsRow::GlobalInheritColors => format_switch_row(
             prefix,
             icons,
             globals.inherit_colors,
+            "On",
+            "Off",
             "Inherit Colors",
             key_style,
-            val_style,
         ),
         SettingsRow::GlobalColorMode => Line::from(vec![
             Span::styled(format!("{prefix}Color Picker Mode: "), key_style),
-            Span::styled(
-                format!("< {} >", app.settings.color_mode.label()),
-                val_style,
-            ),
+            Span::styled(stepper_text(app.settings.color_mode.label()), val_style),
         ]),
         SettingsRow::GlobalColorValue { slot } => {
             let label = match slot {
@@ -792,17 +804,14 @@ fn format_settings_row(
                 Style::default().fg(c).add_modifier(Modifier::BOLD)
             });
             let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
-            if icons.enabled
-                && !editing_hex
-                && let Some(c) = swatch
-            {
+            if !editing_hex && let Some(c) = swatch {
                 spans.push(Span::styled(
                     format!("{} ", icons.swatch_dot),
                     Style::default().fg(c),
                 ));
             }
             spans.push(Span::styled(
-                format!("[{display}]"),
+                display,
                 if editing_hex {
                     Style::default()
                         .fg(Color::Yellow)
@@ -832,37 +841,53 @@ fn format_settings_row(
                 GlobalColorSlot::Fg => "Clear Global fg",
                 GlobalColorSlot::Bg => "Clear Global bg",
             };
-            Line::from(Span::styled(
-                format!("{prefix}[{label}]"),
-                Style::default().fg(Color::DarkGray),
-            ))
+            Line::from(vec![
+                Span::raw(prefix),
+                action_pill_span(
+                    &format!("\u{00d7} {label}"),
+                    if selected {
+                        Color::Gray
+                    } else {
+                        Color::DarkGray
+                    },
+                    false,
+                ),
+            ])
         }
         SettingsRow::V2GlobalSlot { label, value } => Line::from(vec![
             Span::styled(format!("{prefix}{label}: "), key_style),
             Span::styled((*value).to_owned(), Style::default().fg(Color::DarkGray)),
         ]),
-        SettingsRow::ActionClose => Line::from(Span::styled(
-            format!("{prefix}[Close]"),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )),
+        SettingsRow::ActionClose => Line::from(vec![
+            Span::raw(prefix),
+            action_pill_span("\u{00d7} Close", Color::Cyan, true),
+        ]),
     }
 }
 
-fn format_checkbox_row(
+fn format_switch_row(
     prefix: &str,
     icons: TuiIcons,
-    checked: bool,
+    on: bool,
+    on_label: &str,
+    off_label: &str,
     label: &str,
     key_style: Style,
-    val_style: Style,
 ) -> Line<'static> {
-    let mark = icons.checkbox(checked);
-    Line::from(vec![
-        Span::styled(format!("{prefix}{mark} "), val_style),
-        Span::styled(label.to_owned(), key_style),
-    ])
+    let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
+    spans.extend(semantic_switch_spans(on, on_label, off_label, icons));
+    Line::from(spans)
+}
+
+fn lift_dark_gray_fg(line: &mut Line<'_>) {
+    for span in &mut line.spans {
+        if span.style.fg == Some(Color::DarkGray) {
+            span.style = span
+                .style
+                .fg(Color::Gray)
+                .remove_modifier(Modifier::DIM);
+        }
+    }
 }
 
 const fn format_nerd_font_mode(mode: NerdFontMode) -> &'static str {
@@ -1153,6 +1178,18 @@ mod tests {
         assert!(!app.settings.row_rects.is_empty());
 
         let buf = terminal.backend().buffer();
+        let win = app.settings.window_rect;
+        assert_eq!(buf[(win.x, win.y)].symbol(), "╭");
+        assert_eq!(buf[(win.right() - 1, win.y)].symbol(), "╮");
+        assert_eq!(buf[(win.x, win.bottom() - 1)].symbol(), "╰");
+        assert_eq!(buf[(win.right() - 1, win.bottom() - 1)].symbol(), "╯");
+
+        let close_rect = app.settings.close_button_rect;
+        let close_text: String = (close_rect.x..close_rect.right())
+            .map(|x| buf[(x, close_rect.y)].symbol())
+            .collect();
+        assert_eq!(close_text, "( × Close )");
+
         let text: String = (0..buf.area.height)
             .map(|y| {
                 (0..buf.area.width)
@@ -1162,8 +1199,63 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("Settings"));
-        assert!(text.contains("[Close]"));
-        assert!(text.contains("Workbench Preferences"));
+        assert!(text.contains("( × Close )"));
+        assert!(text.contains("── Workbench Preferences"));
+        assert!(text.contains("‹ Auto ›"));
+        assert!(text.contains("(○─) Off"));
+        assert!(text.contains("(─●) On"));
+        assert!(text.contains("(○─) Transparent"));
         assert!(text.contains("flaky"));
+    }
+
+    #[test]
+    fn settings_renders_nerd_font_switches_and_semantic_colors() {
+        let mut app = test_app();
+        app.config.globals.nerd_font = NerdFontMode::On;
+        app.config.globals.use_theme_bg = true;
+        app.config.globals.global_bold = true;
+        app.open_settings();
+
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).expect("create TestBackend");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_settings_window(frame, &mut app, area);
+            })
+            .expect("draw settings window with nerd font");
+
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("\u{f205} Solid"));
+        assert!(text.contains("\u{f205} On"));
+        assert!(text.contains("\u{f204} Off"));
+
+        // Verify semantic color coding on an ON toggle glyph (green + bold) and OFF glyph (dark gray).
+        let mut saw_green_on = false;
+        let mut saw_gray_off = false;
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let cell = &buf[(x, y)];
+                if cell.symbol() == "\u{f205}"
+                    && cell.fg == Color::Green
+                    && cell.modifier.contains(Modifier::BOLD)
+                {
+                    saw_green_on = true;
+                }
+                if cell.symbol() == "\u{f204}" && cell.fg == Color::DarkGray {
+                    saw_gray_off = true;
+                }
+            }
+        }
+        assert!(saw_green_on, "expected green+bold ON Nerd Font switch");
+        assert!(saw_gray_off, "expected dark gray OFF Nerd Font switch");
     }
 }
