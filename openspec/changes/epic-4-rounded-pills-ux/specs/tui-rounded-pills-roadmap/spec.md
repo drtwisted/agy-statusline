@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the cross-cutting roadmap contracts for `epic-4-rounded-pills-ux`: tight Nerd Font rounded pill caps (`U+E0B6`/`U+E0B4` without extra inner spaces), uniform cap coverage across all solid-fill active selectors, preview toolbar buttons, swatch chips, and badges, full-width right-capped selected item highlights with contrast lifting and nested cap background blending, Nerd Font Off UTF-8 fallback parity, three-layer UI/UX guideline codification (`openspec/specs/`, repo-root `AGENTS.md`, and `openspec/config.yaml`), and the `epic-4-rounded-pills-ux` Wave-to-Phase cascade convention.
+Defines the cross-cutting roadmap contracts for `epic-4-rounded-pills-ux`: tight Nerd Font rounded pill caps (`U+E0B6`/`U+E0B4` without extra inner spaces), uniform cap coverage across all solid-fill active selectors, preview toolbar buttons, swatch chips, badges, and selected action buttons, full-width right-capped selected item highlights with contrast lifting and nested cap background blending, split-edge form row alignment (flush-left labels, flush-right controls), Nerd Font Off UTF-8 fallback parity, three-layer UI/UX guideline codification (`openspec/specs/`, repo-root `AGENTS.md`, and `openspec/config.yaml`), and the `epic-4-rounded-pills-ux` Wave-to-Phase cascade convention.
 
 ## ADDED Requirements
 
@@ -30,6 +30,20 @@ Selected list rows across workbench panes and modals SHALL render through a shar
 #### Scenario: Rendering selected rows across list views under Nerd Font On versus Off
 - **WHEN** a list row is selected in Property Inspector, Settings, Themes, Host, Welcome, or Import/Export under `NerdFontMode::On` versus `NerdFontMode::Off`
 - **THEN** under `NerdFontMode::On` the highlight bar spans the inner row width with `Color::DarkGray` background and terminates with `U+E0B4` (`fg = Color::DarkGray`) in the final cell without clipping or leaking dimmed dark-gray text, and under `NerdFontMode::Off` it renders a full-width `Color::DarkGray` highlight with zero BMP PUA glyphs
+
+### Requirement: Selected action buttons render as tight rounded-capped pills
+When an action button is selected or focused in either a modal dialog action row or a list-view action row, it SHALL render as a tight rounded-capped pill (`<U+E0B6>Label<U+E0B4>` under Nerd Font ON, `" Label "` solid accent pill under Nerd Font OFF, dropping parentheses when selected) with `cap_bg` blended when nested inside a selected list row, while unselected action buttons remain unboxed `( Label )` text pills.
+
+#### Scenario: Focusing action buttons in modal dialogs and list views
+- **WHEN** an action button is selected in Quit Guard, Import/Export, Corrupt Overwrite, Host Conflict, Help, Property Inspector, Settings, Host, or Welcome under `NerdFontMode::On` versus `NerdFontMode::Off`
+- **THEN** the selected button drops `( )` and renders as a solid accent rounded-capped pill (`U+E0B6`/`U+E0B4` when Nerd Font is ON, padded solid pill when OFF) instead of a rectangular background over `( Label )`, unselected buttons stay `( Label )`, and mouse click hit rects match rendered bounds
+
+### Requirement: Split-edge form row alignment (flush-left labels, flush-right controls)
+Form rows across Property Inspector, Settings, Welcome, Host, and Dialogs SHALL render labels flush-left and interactive controls or values flush-right using a shared layout helper, preserving a clean right margin for the selected-row rounded cap, degrading gracefully on narrow widths (`40x12`) without overlap, and keeping mouse hit targets (such as color clear pills and numeric steppers) aligned to the right-aligned control coordinates.
+
+#### Scenario: Rendering flush-left labels and flush-right controls across viewports
+- **WHEN** Property Inspector, Settings, Welcome, Host, or Import/Export renders switches, steppers, tri-state indicators, text values, and compact color rows across `160x45` down to `40x12`
+- **THEN** each row places its label on the left edge and its control/value flush-right (reserving column `width - 1` for `U+E0B4` on selected rows when Nerd Font is ON), narrow widths truncate the label cleanly before colliding with the control, and color-clear or stepper clicks hit their exact rendered positions
 
 ### Requirement: Three-layer UI/UX guideline codification for future implementers
 All new rounded-cap and row-highlight rules alongside existing Option A TUI design-system conventions SHALL be codified coherently across three durable layers: (1) normative requirements in `openspec/specs/tui-rounded-design-system/spec.md`, (2) repo-root `AGENTS.md` (and any linked reference guide) for automatic coding-agent discovery, and (3) `openspec/config.yaml` (`context` and artifact `rules`) for automatic OpenSpec planning and verification alignment.
