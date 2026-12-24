@@ -16,7 +16,7 @@ use agy_statusline::host::displaced_hooks_sidecar_path;
 use agy_statusline::tui::dialogs::{execute_import_export, open_import_export_dialog};
 use agy_statusline::tui::host_tab::{HostTabRow, build_host_tab_rows};
 use agy_statusline::tui::inspector::{
-    ColorPickerMode, ColorSlot, InspectorRow, TriBoolField, build_inspector_rows,
+    ColorSlot, InspectorRow, TriBoolField, build_inspector_rows,
 };
 use agy_statusline::tui::settings::{SettingsRow, build_settings_rows};
 use agy_statusline::tui::welcome::{WelcomeRow, build_welcome_rows};
@@ -261,11 +261,13 @@ fn e2e_journey_first_launch_welcome_to_settings_save_and_relaunch() {
     events.push(key(KeyCode::Char(' '))); // true (from Compact) -> false so separator renders
     events.extend(settings_nav_events(
         settings_row_index(&SettingsRow::GlobalMinimalist),
-        settings_row_index(&SettingsRow::GlobalColorValue {
+        settings_row_index(&SettingsRow::GlobalColorRow {
             slot: GlobalColorSlot::Fg,
         }),
     ));
-    events.push(key(KeyCode::Char('l'))); // step Basic16 fg color
+    events.push(key(KeyCode::Enter)); // open Visual Color Picker on top of Settings
+    events.push(key(KeyCode::Right)); // Swatches: Black -> Red
+    events.push(key(KeyCode::Enter)); // apply Red and return to Settings
 
     let edited_buf = run_headless_events(&mut app, 120, 35, &events);
     let edited_text = harness::buffer_text(&edited_buf);
@@ -588,47 +590,25 @@ fn e2e_journey_keyboard_mouse_click_activate_place_swap_inspector_undo_and_save(
     );
     assert!(!app.config.lines[0].widgets[target_idx].options.is_empty());
 
-    let fg_mode_row = rows
+    let fg_row = rows
         .iter()
         .position(|r| {
             matches!(
                 r,
-                InspectorRow::ColorMode {
+                InspectorRow::ColorRow {
                     slot: ColorSlot::Fg,
                     ..
                 }
             )
         })
-        .expect("Fg ColorMode row");
-    let fg_val_row = rows
-        .iter()
-        .position(|r| {
-            matches!(
-                r,
-                InspectorRow::ColorValue {
-                    slot: ColorSlot::Fg,
-                    ..
-                }
-            )
-        })
-        .expect("Fg ColorValue row");
-    app.inspector.selected_row = fg_mode_row;
-    // Step Basic16 -> Ansi256 -> TruecolorHex
-    let _ = run_headless_events(
-        &mut app,
-        160,
-        45,
-        &[key(KeyCode::Enter), key(KeyCode::Enter)],
-    );
-    assert_eq!(app.inspector.color_mode, ColorPickerMode::TruecolorHex);
-    app.inspector.selected_row = fg_val_row;
+        .expect("Fg ColorRow");
+    app.inspector.selected_row = fg_row;
     let _ = run_headless_events(
         &mut app,
         160,
         45,
         &[
             key(KeyCode::Enter),
-            key(KeyCode::Backspace),
             key(KeyCode::Char('#')),
             key(KeyCode::Char('1')),
             key(KeyCode::Char('2')),
@@ -636,6 +616,7 @@ fn e2e_journey_keyboard_mouse_click_activate_place_swap_inspector_undo_and_save(
             key(KeyCode::Char('b')),
             key(KeyCode::Char('3')),
             key(KeyCode::Char('4')),
+            key(KeyCode::Enter),
             key(KeyCode::Enter),
         ],
     );
@@ -2697,6 +2678,304 @@ fn e2e_option_a_rounded_chrome_nerd_font_parity_across_viewport_matrix() {
                     "clicking Settings right edge failed at {w}x{h} {nerd_mode:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn e2e_visual_color_picker_inspector_and_settings_full_workflow() {
+    use agy_statusline::tui::ColorPickerTab;
+
+    let tmp = TempDirGuard::new("visual-color-picker-e2e");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    app.welcome.open = false;
+    // Attach Kanagawa Wave palette so Swatches tab exposes Theme Palette swatches.
+    app.config.globals.palette = Some(palette_kanagawa_wave());
+    app.mark_saved();
+    app.history.clear();
+
+    // 1. Inspect placed status-line widget 0 and locate its single Foreground ColorRow.
+    app.inspector.inspect_bar_widget(0, 0);
+    app.focus_section(WorkbenchSection::Inspector);
+    let rows = build_inspector_rows(&app);
+    let fg_row = rows
+        .iter()
+        .position(|r| {
+            matches!(
+                r,
+                InspectorRow::ColorRow {
+                    slot: ColorSlot::Fg,
+                    ..
+                }
+            )
+        })
+        .expect("Foreground ColorRow");
+    app.inspector.selected_row = fg_row;
+    let initial_buf = run_headless_events(&mut app, 120, 35, &[]);
+    let initial_text = harness::buffer_text(&initial_buf);
+    assert!(initial_text.contains("Foreground"));
+    assert!(initial_text.contains("Inherit"));
+    assert!(initial_text.contains("( Pick )"));
+    assert!(initial_text.contains("( × )"));
+
+    // 2. Open Visual Color Picker from Inspector row via Enter -> browse Swatches -> live preview updates
+    //    without dirtying config or adding undo entries -> Esc reverts cleanly.
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[key(KeyCode::Enter), key(KeyCode::Right)],
+    );
+    assert!(app.color_picker.open);
+    assert_eq!(app.color_picker.active_tab, ColorPickerTab::Swatches);
+    assert!(app.effective_preview_config().lines[0].widgets[0].fg.is_some());
+    assert_eq!(app.config.lines[0].widgets[0].fg, None);
+    assert!(!app.is_dirty());
+    assert_eq!(app.history.undo_len(), 0);
+
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Esc)]);
+    assert!(!app.color_picker.open);
+    assert_eq!(app.effective_preview_config().lines[0].widgets[0].fg, None);
+    assert_eq!(app.config.lines[0].widgets[0].fg, None);
+    assert!(!app.is_dirty());
+    assert_eq!(app.history.undo_len(), 0);
+
+    // 3. Re-open from Inspector, test 256 Grid 2D click (cell 196), Truecolor HSL canvas + Hue click,
+    //    invalid '#' quick-hex error, then valid '#89b4fa' + Enter single-undo apply.
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[key(KeyCode::Enter), key(KeyCode::Char('2'))],
+    );
+    assert_eq!(app.color_picker.active_tab, ColorPickerTab::Grid256);
+    let (_, cell_196) = app
+        .color_picker
+        .layout_rects
+        .grid_cell_rects
+        .iter()
+        .copied()
+        .find(|(idx, _)| *idx == 196)
+        .expect("xterm-256 cell 196");
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            cell_196.x,
+            cell_196.y,
+        )],
+    );
+    assert_eq!(
+        app.effective_preview_config().lines[0].widgets[0].fg,
+        Some(ColorSpec::Ansi256(196))
+    );
+
+    // Switch to Truecolor ('3'), click S×L canvas & Hue slider, then test '#' invalid & valid hex.
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('3'))]);
+    assert_eq!(app.color_picker.active_tab, ColorPickerTab::Truecolor);
+    let sl_rect = app.color_picker.layout_rects.sl_canvas_rect;
+    let hue_rect = app.color_picker.layout_rects.hue_slider_rect;
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                sl_rect.x + sl_rect.width / 2,
+                sl_rect.y + sl_rect.height / 2,
+            ),
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                hue_rect.x + hue_rect.width / 3,
+                hue_rect.y,
+            ),
+        ],
+    );
+    assert!(matches!(
+        app.effective_preview_config().lines[0].widgets[0].fg,
+        Some(ColorSpec::Rgb { .. })
+    ));
+
+    // Invalid hex '#xyz' shows inline error without closing modal; Esc exits hex capture; '#89b4fa' applies in 1 undo step.
+    let err_buf = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[
+            key(KeyCode::Char('#')),
+            key(KeyCode::Char('x')),
+            key(KeyCode::Char('y')),
+            key(KeyCode::Char('z')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(app.color_picker.hex_error.is_some());
+    assert!(harness::buffer_text(&err_buf).contains("Expected #RRGGBB"));
+
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[
+            key(KeyCode::Esc),
+            key(KeyCode::Char('#')),
+            key(KeyCode::Char('8')),
+            key(KeyCode::Char('9')),
+            key(KeyCode::Char('b')),
+            key(KeyCode::Char('4')),
+            key(KeyCode::Char('f')),
+            key(KeyCode::Char('a')),
+            key(KeyCode::Enter),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(!app.color_picker.open);
+    assert_eq!(
+        app.config.lines[0].widgets[0].fg,
+        Some(ColorSpec::Rgb {
+            r: 0x89,
+            g: 0xb4,
+            b: 0xfa,
+        })
+    );
+    assert_eq!(app.history.undo_len(), 1);
+
+    // 4. Undo / Redo, then direct click on Inspector `( × )` pill clears fg as an undoable edit.
+    let _ = run_headless_events(&mut app, 120, 35, &[ctrl_key('z')]);
+    assert_eq!(app.config.lines[0].widgets[0].fg, None);
+    let _ = run_headless_events(&mut app, 120, 35, &[ctrl_key('y')]);
+    assert_eq!(
+        app.config.lines[0].widgets[0].fg,
+        Some(ColorSpec::Rgb {
+            r: 0x89,
+            g: 0xb4,
+            b: 0xfa,
+        })
+    );
+
+    let fg_clear_rect = app
+        .inspector
+        .color_clear_rects
+        .iter()
+        .find(|(idx, _)| *idx == fg_row)
+        .expect("Inspector fg clear pill rect")
+        .1;
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            fg_clear_rect.x + 1,
+            fg_clear_rect.y,
+        )],
+    );
+    assert_eq!(app.config.lines[0].widgets[0].fg, None);
+    assert_eq!(app.history.undo_len(), 2);
+
+    // 5. Open Settings (','), open Visual Color Picker on top of Settings from Global Foreground row,
+    //    apply a color, return cleanly to Settings, and clear via Backspace.
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
+    assert!(app.settings.open);
+    let settings_fg_row = settings_row_index(&SettingsRow::GlobalColorRow {
+        slot: GlobalColorSlot::Fg,
+    });
+    let mut nav = settings_nav_events(1, settings_fg_row);
+    nav.push(key(KeyCode::Enter));
+    nav.push(key(KeyCode::Right));
+    nav.push(key(KeyCode::Enter));
+    let _ = run_headless_events(&mut app, 120, 35, &nav);
+    assert!(app.settings.open);
+    assert!(!app.color_picker.open);
+    assert!(app.config.globals.fg.is_some());
+
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Backspace)]);
+    assert_eq!(app.config.globals.fg, None);
+    assert!(app.settings.open);
+}
+
+#[test]
+fn e2e_visual_color_picker_downsampling_and_multi_viewport_matrix() {
+    use agy_statusline::tui::ColorPickerTab;
+
+    let tmp = TempDirGuard::new("visual-color-picker-viewports");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+
+    // 1. Verify Basic16 and None (NO_COLOR) downsampling notices in modal footer.
+    for (level, expected_snippet) in [
+        (ColorLevel::Basic16, "Basic16:"),
+        (ColorLevel::None, "NO_COLOR"),
+    ] {
+        let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+        app.welcome.open = false;
+        app.config.globals.color_level = level;
+        app.config.globals.fg = Some(ColorSpec::Rgb {
+            r: 0x89,
+            g: 0xb4,
+            b: 0xfa,
+        });
+        app.open_settings();
+        app.settings.selected_row = settings_row_index(&SettingsRow::GlobalColorRow {
+            slot: GlobalColorSlot::Fg,
+        });
+        let buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Enter)]);
+        assert!(app.color_picker.open);
+        // Low-color terminals default initial tab to Swatches.
+        assert_eq!(app.color_picker.active_tab, ColorPickerTab::Swatches);
+        let text = harness::buffer_text(&buf);
+        assert!(
+            text.contains(expected_snippet),
+            "expected {expected_snippet:?} in footer for {level:?}, got:\n{text}"
+        );
+    }
+
+    // 2. Zero-overlap, panic-free rendering across all 5 viewports and all 3 tabs.
+    let viewports = [(40, 12), (60, 20), (80, 24), (120, 35), (160, 45)];
+    for (w, h) in viewports {
+        let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+        app.welcome.open = false;
+        app.config.globals.palette = Some(palette_kanagawa_wave());
+        app.open_settings();
+        app.settings.selected_row = settings_row_index(&SettingsRow::GlobalColorRow {
+            slot: GlobalColorSlot::Fg,
+        });
+        let _ = run_headless_events(&mut app, w, h, &[key(KeyCode::Enter)]);
+        assert!(app.color_picker.open);
+
+        for tab_key in ['1', '2', '3'] {
+            let buf = run_headless_events(&mut app, w, h, &[key(KeyCode::Char(tab_key))]);
+            let layout = app.last_layout.as_ref().expect("layout");
+            let modal = app.color_picker.layout_rects.window_rect;
+            assert!(
+                modal.width > 0 && modal.height > 0,
+                "empty picker modal rect at {w}x{h} tab {tab_key}"
+            );
+            assert!(
+                modal.right() <= w && modal.bottom() <= h,
+                "picker modal {modal:?} exceeds frame {w}x{h} on tab {tab_key}"
+            );
+            if layout.middle_area.height >= 12 {
+                assert!(
+                    !rects_overlap(modal, layout.bottom_bar),
+                    "picker modal {modal:?} overlaps [4] Live Preview {:?} at {w}x{h} tab {tab_key}",
+                    layout.bottom_bar
+                );
+            }
+            let text = harness::buffer_text(&buf);
+            assert!(
+                text.contains('╭')
+                    && text.contains('╮')
+                    && text.contains('╰')
+                    && text.contains('╯'),
+                "expected rounded picker borders at {w}x{h} tab {tab_key}"
+            );
         }
     }
 }

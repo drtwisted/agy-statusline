@@ -334,66 +334,60 @@ fn settings_global_fg_bg_colors_16_256_truecolor_invalid_hex_and_clear() {
     let mut app = default_app();
     let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char(','))]);
 
-    // Navigate to GlobalColorValue(Fg) and pick Basic16.
-    let mut events = navigate_to_row_events(
-        1,
-        row_index(&SettingsRow::GlobalColorValue {
-            slot: GlobalColorSlot::Fg,
-        }),
-    );
-    events.push(key(KeyCode::Char('l')));
+    let fg_row = row_index(&SettingsRow::GlobalColorRow {
+        slot: GlobalColorSlot::Fg,
+    });
+    let bg_row = row_index(&SettingsRow::GlobalColorRow {
+        slot: GlobalColorSlot::Bg,
+    });
+
+    // Navigate to GlobalColorRow(Fg), open Visual Color Picker on top of Settings, pick Basic16 Red.
+    let mut events = navigate_to_row_events(1, fg_row);
+    events.push(key(KeyCode::Enter)); // opens Visual Color Picker modal on top of Settings
+    events.push(key(KeyCode::Right)); // Swatches: Black -> Red
+    events.push(key(KeyCode::Enter)); // applies Red and returns cleanly to Settings
     let _ = run_headless_events(&mut app, 160, 45, &events);
+    assert!(app.settings.open);
+    assert!(!app.color_picker.open);
     assert_eq!(
         app.config.globals.fg,
-        Some(ColorSpec::Basic(BasicColor::Cyan))
+        Some(ColorSpec::Basic(BasicColor::Red))
     );
 
-    // Switch mode up to ANSI 256 and step GlobalColorValue(Bg).
-    let mut events = navigate_to_row_events(
-        row_index(&SettingsRow::GlobalColorValue {
-            slot: GlobalColorSlot::Fg,
-        }),
-        row_index(&SettingsRow::GlobalColorMode),
-    );
-    events.push(key(KeyCode::Char('l'))); // Basic16 -> Ansi256
-    events.extend(navigate_to_row_events(
-        row_index(&SettingsRow::GlobalColorMode),
-        row_index(&SettingsRow::GlobalColorValue {
-            slot: GlobalColorSlot::Bg,
-        }),
-    ));
-    events.push(key(KeyCode::Char('l'))); // Ansi256(40)
+    // Move to GlobalColorRow(Bg), open picker, switch to 256 Grid ('2'), step right, apply.
+    let mut events = navigate_to_row_events(fg_row, bg_row);
+    events.push(key(KeyCode::Enter));
+    events.push(key(KeyCode::Char('2')));
+    events.push(key(KeyCode::Right));
+    events.push(key(KeyCode::Enter));
     let _ = run_headless_events(&mut app, 160, 45, &events);
-    assert_eq!(app.config.globals.bg, Some(ColorSpec::Ansi256(40)));
+    assert!(app.settings.open);
+    assert!(matches!(app.config.globals.bg, Some(ColorSpec::Ansi256(_))));
 
-    // Switch mode to #RRGGBB, try invalid hex (shows error, does NOT mutate), then valid hex.
-    let mut events = navigate_to_row_events(
-        row_index(&SettingsRow::GlobalColorValue {
-            slot: GlobalColorSlot::Bg,
-        }),
-        row_index(&SettingsRow::GlobalColorMode),
-    );
-    events.push(key(KeyCode::Char('l'))); // Ansi256 -> TruecolorHex
-    events.push(key(KeyCode::Char('j'))); // GlobalColorValue(Fg)
-    events.push(key(KeyCode::Enter)); // enter SettingsHexColor capture (buffer = "#")
+    // Move back to Fg, open picker, try invalid '#' quick-hex (shows error, does NOT mutate), then valid #a1b2c3.
+    let mut events = navigate_to_row_events(bg_row, fg_row);
+    events.push(key(KeyCode::Enter));
+    events.push(key(KeyCode::Char('#')));
     events.push(key(KeyCode::Char('z')));
     events.push(key(KeyCode::Char('z')));
     events.push(key(KeyCode::Enter)); // invalid hex!
     let err_buf = run_headless_events(&mut app, 160, 45, &events);
-    assert!(app.settings.hex_error.is_some());
-    assert!(harness::buffer_text(&err_buf).contains("Expected #RRGGBB hex"));
+    assert!(app.color_picker.open);
+    assert!(app.color_picker.hex_error.is_some());
+    assert!(harness::buffer_text(&err_buf).contains("Expected #RRGGBB"));
     assert_eq!(
         app.config.globals.fg,
-        Some(ColorSpec::Basic(BasicColor::Cyan))
+        Some(ColorSpec::Basic(BasicColor::Red))
     );
 
-    // Now enter valid hex including literal 'h','j','k','l','q','1',',' check below too.
+    // Cancel invalid hex capture (Esc), re-open '#', commit #a1b2c3, and apply with Enter.
     let valid_buf = run_headless_events(
         &mut app,
         160,
         45,
         &[
-            key(KeyCode::Enter),
+            key(KeyCode::Esc),
+            key(KeyCode::Char('#')),
             key(KeyCode::Char('a')),
             key(KeyCode::Char('1')),
             key(KeyCode::Char('b')),
@@ -401,9 +395,11 @@ fn settings_global_fg_bg_colors_16_256_truecolor_invalid_hex_and_clear() {
             key(KeyCode::Char('c')),
             key(KeyCode::Char('3')),
             key(KeyCode::Enter),
+            key(KeyCode::Enter),
         ],
     );
-    assert!(app.settings.hex_error.is_none());
+    assert!(!app.color_picker.open);
+    assert!(app.settings.open);
     assert_eq!(
         app.config.globals.fg,
         Some(ColorSpec::Rgb {
@@ -412,30 +408,35 @@ fn settings_global_fg_bg_colors_16_256_truecolor_invalid_hex_and_clear() {
             b: 0xc3
         })
     );
-    assert!(harness::buffer_text(&valid_buf).contains("#a1b2c3"));
+    let valid_text = harness::buffer_text(&valid_buf);
+    assert!(valid_text.contains("#a1b2c3"));
+    assert!(valid_text.contains("( Pick )"));
+    assert!(valid_text.contains("( × )"));
 
-    // Clear Global fg and bg via GlobalColorClear rows.
-    let mut clear_events = navigate_to_row_events(
-        row_index(&SettingsRow::GlobalColorValue {
-            slot: GlobalColorSlot::Fg,
-        }),
-        row_index(&SettingsRow::GlobalColorClear {
-            slot: GlobalColorSlot::Fg,
-        }),
-    );
-    clear_events.push(key(KeyCode::Enter));
-    clear_events.extend(navigate_to_row_events(
-        row_index(&SettingsRow::GlobalColorClear {
-            slot: GlobalColorSlot::Fg,
-        }),
-        row_index(&SettingsRow::GlobalColorClear {
-            slot: GlobalColorSlot::Bg,
-        }),
-    ));
-    clear_events.push(key(KeyCode::Enter));
-    let _ = run_headless_events(&mut app, 160, 45, &clear_events);
+    // Clear Global fg via Backspace on GlobalColorRow(Fg), and clear Global bg by clicking its `( × )` pill.
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Backspace)]);
     assert_eq!(app.config.globals.fg, None);
+
+    let bg_clear_rect = app
+        .settings
+        .color_clear_rects
+        .iter()
+        .find(|(slot, _)| *slot == GlobalColorSlot::Bg)
+        .expect("bg clear pill rect")
+        .1;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            bg_clear_rect.x + 1,
+            bg_clear_rect.y,
+        )],
+    );
     assert_eq!(app.config.globals.bg, None);
+    assert!(app.settings.open);
+    assert!(!app.color_picker.open);
 }
 
 #[test]

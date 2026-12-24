@@ -5,7 +5,7 @@ use agy_statusline::config::{
 };
 use agy_statusline::render::RenderOptions;
 use agy_statusline::tui::inspector::{
-    ColorPickerMode, ColorSlot, InspectorRow, TriBoolField, build_inspector_rows,
+    ColorSlot, InspectorRow, TriBoolField, build_inspector_rows,
 };
 use agy_statusline::tui::{
     ActiveItem, LayoutMode, WorkbenchApp, WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
@@ -179,54 +179,62 @@ fn inspector_edits_options_colors_e7_hide_rules_and_v2_slots_with_undo() {
     let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
     assert_eq!(app.config.lines[0].widgets[3].bold, Some(true));
 
-    // Basic 16 fg color -> step right.
-    let fg_val_row = find_row(|r| {
+    // Single compact ColorRow for Foreground: open Visual Color Picker -> Basic 16 Swatch.
+    let fg_row = find_row(|r| {
         matches!(
             r,
-            InspectorRow::ColorValue {
+            InspectorRow::ColorRow {
                 slot: ColorSlot::Fg,
                 ..
             }
         )
     });
-    app.inspector.selected_row = fg_val_row;
-    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
-    assert!(matches!(
-        app.config.lines[0].widgets[3].fg,
-        Some(ColorSpec::Basic(_))
-    ));
-
-    // Switch color mode -> Ansi256 -> TruecolorHex and enter #ff5500.
-    let fg_mode_row = find_row(|r| {
-        matches!(
-            r,
-            InspectorRow::ColorMode {
-                slot: ColorSlot::Fg,
-                ..
-            }
-        )
-    });
-    app.inspector.selected_row = fg_mode_row;
-    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
-    assert_eq!(app.inspector.color_mode, ColorPickerMode::Ansi256);
-    app.inspector.selected_row = fg_val_row;
-    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
-    assert!(matches!(
-        app.config.lines[0].widgets[3].fg,
-        Some(ColorSpec::Ansi256(_))
-    ));
-
-    app.inspector.selected_row = fg_mode_row;
-    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
-    assert_eq!(app.inspector.color_mode, ColorPickerMode::TruecolorHex);
-    app.inspector.selected_row = fg_val_row;
+    assert_eq!(
+        rows.iter()
+            .filter(|r| matches!(r, InspectorRow::ColorRow { .. }))
+            .count(),
+        2
+    );
+    app.inspector.selected_row = fg_row;
     let _ = run_headless_events(
         &mut app,
         160,
         45,
         &[
             key(KeyCode::Enter),
-            key(KeyCode::Backspace),
+            key(KeyCode::Right),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(matches!(
+        app.config.lines[0].widgets[3].fg,
+        Some(ColorSpec::Basic(_))
+    ));
+
+    // Re-open picker -> switch to 256 Grid ('2'), step right, apply.
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Char('2')),
+            key(KeyCode::Right),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(matches!(
+        app.config.lines[0].widgets[3].fg,
+        Some(ColorSpec::Ansi256(_))
+    ));
+
+    // Re-open picker -> press '#' quick-hex, enter #ff5500, commit hex, then Enter to apply.
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
             key(KeyCode::Char('#')),
             key(KeyCode::Char('f')),
             key(KeyCode::Char('f')),
@@ -235,8 +243,22 @@ fn inspector_edits_options_colors_e7_hide_rules_and_v2_slots_with_undo() {
             key(KeyCode::Char('0')),
             key(KeyCode::Char('0')),
             key(KeyCode::Enter),
+            key(KeyCode::Enter),
         ],
     );
+    assert_eq!(
+        app.config.lines[0].widgets[3].fg,
+        Some(ColorSpec::Rgb {
+            r: 0xff,
+            g: 0x55,
+            b: 0x00,
+        })
+    );
+
+    // Direct Backspace on ColorRow clears fg back to None with undo support, then Ctrl+Z restores it.
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Backspace)]);
+    assert_eq!(app.config.lines[0].widgets[3].fg, None);
+    let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
     assert_eq!(
         app.config.lines[0].widgets[3].fg,
         Some(ColorSpec::Rgb {
