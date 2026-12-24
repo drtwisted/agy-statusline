@@ -11,7 +11,7 @@ use crate::tui::color_picker::{
     ColorPickerTab, TruecolorFocus, map_hue_slider_click, map_sl_canvas_click,
 };
 use crate::tui::symbol_picker::{
-    SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerTab, SymbolPickerTarget,
+    CapSide, SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerTab, SymbolPickerTarget,
 };
 use crate::tui::dialogs::{
     commit_dialog_text_capture, handle_dialog_click, handle_dialog_key, handle_dialog_scroll,
@@ -20,7 +20,8 @@ use crate::tui::dialogs::{
 use crate::tui::host_tab::{handle_host_click, handle_host_key};
 use crate::tui::inspector::{
     InspectorRow, InspectorTarget, apply_inspector_row, build_inspector_rows,
-    clear_inspector_color_row, commit_text_capture, handle_inspector_click,
+    clear_inspector_color_row, clear_inspector_symbol_row, commit_text_capture,
+    handle_inspector_click,
 };
 use crate::tui::interaction::{
     ActiveItem, HoverTarget, execute_activation_or_target, handle_mouse_drag, handle_mouse_move,
@@ -376,7 +377,8 @@ fn dispatch_section_key(app: &mut WorkbenchApp, code: KeyCode, uses_overlay: boo
                     apply_inspector_row(app, app.inspector.selected_row, 0);
                 }
                 KeyCode::Backspace | KeyCode::Delete => {
-                    clear_inspector_color_row(app, app.inspector.selected_row);
+                    let _ = clear_inspector_color_row(app, app.inspector.selected_row)
+                        || clear_inspector_symbol_row(app, app.inspector.selected_row);
                 }
                 _ => {}
             }
@@ -1225,6 +1227,12 @@ fn handle_settings_key(app: &mut WorkbenchApp, code: KeyCode) {
             Some(SettingsRow::GlobalDefaultSeparator) => {
                 app.mutate_config(|cfg| cfg.globals.default_separator = None);
             }
+            Some(SettingsRow::GlobalCap { side, .. }) => {
+                app.mutate_config(|cfg| match side {
+                    CapSide::Start => cfg.globals.start_cap = None,
+                    CapSide::End => cfg.globals.end_cap = None,
+                });
+            }
             Some(SettingsRow::GlobalColorRow { slot }) => {
                 clear_settings_color_row(app, *slot);
             }
@@ -1242,6 +1250,7 @@ const fn settings_row_supports_stepper(row: Option<&SettingsRow>) -> bool {
                 | SettingsRow::GlobalPaddingLeft
                 | SettingsRow::GlobalPaddingRight
                 | SettingsRow::GlobalDefaultSeparator
+                | SettingsRow::GlobalCenterMode
                 | SettingsRow::GlobalColorLevel
                 | SettingsRow::GlobalNumberFormatMode
                 | SettingsRow::GlobalNumberFormatDecimals

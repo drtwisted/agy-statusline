@@ -6,17 +6,18 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
-use crate::config::{ColorLevel, ColorSpec, Config, NerdFontMode, NumberFormatMode};
+use crate::config::{CenterMode, ColorLevel, ColorSpec, Config, NerdFontMode, NumberFormatMode};
 use crate::render::{ResolvedColorLevel, display_width_plain};
 use crate::tui::app::{GlobalColorSlot, SettingsState, TextCapture, WorkbenchApp, WorkbenchTab};
 use crate::tui::color_picker::ColorPickerTarget;
 use crate::tui::icons::TuiIcons;
-use crate::tui::inspector::format_compact_color_row;
+use crate::tui::inspector::{format_compact_color_row, format_symbol_display};
 use crate::tui::interaction::rect_contains;
 use crate::tui::style::{
     action_button_slot_spans, action_pill_span, rounded_block, section_divider_line,
     selected_row_line, semantic_switch_spans, split_form_row_line, stepper_text,
 };
+use crate::tui::symbol_picker::{CapSide, SymbolPickerTarget};
 
 const DEFAULT_SEPARATOR_PRESETS: &[Option<&str>] =
     &[None, Some(" | "), Some(" · "), Some(" / "), Some(" ")];
@@ -36,6 +37,8 @@ const NUMBER_FORMAT_MODES: &[NumberFormatMode] = &[
 ];
 
 const NERD_FONT_MODES: &[NerdFontMode] = &[NerdFontMode::Auto, NerdFontMode::On, NerdFontMode::Off];
+
+const CENTER_MODES: &[CenterMode] = &[CenterMode::Off, CenterMode::Literal, CenterMode::Mirror];
 
 /// Single row inside the flat scrollable Settings window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,10 +61,19 @@ pub enum SettingsRow {
     GlobalPaddingLeft,
     /// `config.globals.default_padding.right` stepper (`0..=16`).
     GlobalPaddingRight,
-    /// `config.globals.default_separator` preset cycler and inline text capture trigger.
+    /// `config.globals.default_separator` preset cycler and Symbol Picker trigger.
     GlobalDefaultSeparator,
     /// Clears `config.globals.default_separator` back to `None`.
     GlobalDefaultSeparatorClear,
+    /// `config.globals.start_cap` or `end_cap` Symbol Picker trigger.
+    GlobalCap {
+        /// Leading or trailing global cap side.
+        side: CapSide,
+        /// Human-readable row label.
+        label: &'static str,
+    },
+    /// `config.globals.center_mode` selector (`Off | Literal | Mirror`).
+    GlobalCenterMode,
     /// `config.globals.color_level` selector.
     GlobalColorLevel,
     /// `config.globals.number_format.mode` selector.
@@ -123,6 +135,15 @@ pub fn build_settings_rows() -> Vec<SettingsRow> {
         SettingsRow::GlobalPaddingRight,
         SettingsRow::GlobalDefaultSeparator,
         SettingsRow::GlobalDefaultSeparatorClear,
+        SettingsRow::GlobalCap {
+            side: CapSide::Start,
+            label: "Start Cap",
+        },
+        SettingsRow::GlobalCap {
+            side: CapSide::End,
+            label: "End Cap",
+        },
+        SettingsRow::GlobalCenterMode,
         SettingsRow::GlobalColorLevel,
         SettingsRow::GlobalNumberFormatMode,
         SettingsRow::GlobalNumberFormatDecimals,
@@ -134,6 +155,12 @@ pub fn build_settings_rows() -> Vec<SettingsRow> {
         },
         SettingsRow::GlobalColorRow {
             slot: GlobalColorSlot::Bg,
+        },
+        SettingsRow::GlobalColorRow {
+            slot: GlobalColorSlot::StartCapFg,
+        },
+        SettingsRow::GlobalColorRow {
+            slot: GlobalColorSlot::EndCapFg,
         },
         SettingsRow::SectionHeader("v2 Global Extension Slots (Read-only)".to_owned()),
         SettingsRow::V2GlobalSlot {
@@ -291,13 +318,13 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
         }
         SettingsRow::GlobalDefaultSeparator => {
             if delta == 0 {
-                app.text_capture = TextCapture::SettingsDefaultSeparator;
-                app.text_buffer = app
-                    .config
-                    .globals
-                    .default_separator
-                    .clone()
-                    .unwrap_or_default();
+                let current = app.config.globals.default_separator.clone();
+                app.open_symbol_picker(
+                    SymbolPickerTarget::GlobalDefaultSeparator {
+                        title: "Default Separator".to_owned(),
+                    },
+                    current,
+                );
                 return false;
             }
             let step = if delta < 0 { -1isize } else { 1isize };
@@ -316,6 +343,34 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
         SettingsRow::GlobalDefaultSeparatorClear => app.mutate_config(|cfg| {
             cfg.globals.default_separator = None;
         }),
+        SettingsRow::GlobalCap { side, label } => {
+            if delta != 0 {
+                return false;
+            }
+            let current = match side {
+                CapSide::Start => app.config.globals.start_cap.clone(),
+                CapSide::End => app.config.globals.end_cap.clone(),
+            };
+            app.open_symbol_picker(
+                SymbolPickerTarget::GlobalCap {
+                    side,
+                    title: format!("Global {label}"),
+                },
+                current,
+            );
+            false
+        }
+        SettingsRow::GlobalCenterMode => {
+            let step = if delta < 0 { -1isize } else { 1isize };
+            app.mutate_config(|cfg| {
+                let pos = CENTER_MODES
+                    .iter()
+                    .position(|&m| m == cfg.globals.center_mode)
+                    .unwrap_or(0);
+                let next = (pos as isize + step).rem_euclid(CENTER_MODES.len() as isize) as usize;
+                cfg.globals.center_mode = CENTER_MODES[next];
+            })
+        }
         SettingsRow::GlobalColorLevel => {
             let step = if delta < 0 { -1isize } else { 1isize };
             app.mutate_config(|cfg| {
@@ -360,10 +415,7 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
             if delta != 0 {
                 return false;
             }
-            let title = match slot {
-                GlobalColorSlot::Fg => "Global Foreground",
-                GlobalColorSlot::Bg => "Global Background",
-            };
+            let title = global_color_slot_label(slot);
             let current = get_global_color(&app.config, slot);
             app.open_color_picker(
                 ColorPickerTarget::Settings {
@@ -570,10 +622,7 @@ pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, mid
         let selected = row_idx == app.settings.selected_row;
         let icons = app.icons();
         let line = if let SettingsRow::GlobalColorRow { slot } = row {
-            let label = match slot {
-                GlobalColorSlot::Fg => "Global Foreground",
-                GlobalColorSlot::Bg => "Global Background",
-            };
+            let label = global_color_slot_label(*slot);
             let color = get_global_color(&app.config, *slot);
             let prefix = icons.row_prefix(selected);
             let (line, clear_offset, clear_w) = format_compact_color_row(
@@ -734,7 +783,7 @@ fn format_settings_row(
             } else {
                 match globals.default_separator.as_deref() {
                     None => "(none)".to_owned(),
-                    Some(sep) => format!("{sep:?}"),
+                    Some(sep) => format!("{:?}", format_symbol_display(sep, app.resolved_nerd_font())),
                 }
             };
             split_form_row_line(
@@ -772,6 +821,46 @@ fn format_settings_row(
             ));
             Line::from(spans)
         }
+        SettingsRow::GlobalCap { side, label } => {
+            let raw = match side {
+                CapSide::Start => globals.start_cap.as_deref(),
+                CapSide::End => globals.end_cap.as_deref(),
+            };
+            let (text, style) = match raw {
+                None | Some("") => ("None".to_owned(), Style::default().fg(Color::DarkGray)),
+                Some(s) => (
+                    format_symbol_display(s, app.resolved_nerd_font()),
+                    val_style,
+                ),
+            };
+            split_form_row_line(
+                prefix,
+                label,
+                key_style,
+                vec![
+                    Span::styled(text, style),
+                    Span::raw("  "),
+                    action_pill_span("Pick", Color::Cyan, selected),
+                ],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
+        SettingsRow::GlobalCenterMode => split_form_row_line(
+            prefix,
+            "Center Mode",
+            key_style,
+            vec![Span::styled(
+                stepper_text(format_center_mode(globals.center_mode)),
+                val_style,
+            )],
+            row_w,
+            selected,
+            icons,
+        )
+        .0,
         SettingsRow::GlobalColorLevel => split_form_row_line(
             prefix,
             "Color Level",
@@ -848,10 +937,7 @@ fn format_settings_row(
             selected,
         ),
         SettingsRow::GlobalColorRow { slot } => {
-            let label = match slot {
-                GlobalColorSlot::Fg => "Global Foreground",
-                GlobalColorSlot::Bg => "Global Background",
-            };
+            let label = global_color_slot_label(*slot);
             let color = get_global_color(&app.config, *slot);
             format_compact_color_row(prefix, label, color, level, icons, selected, row_w).0
         }
@@ -918,10 +1004,29 @@ const fn format_nerd_font_mode(mode: NerdFontMode) -> &'static str {
     }
 }
 
+const fn global_color_slot_label(slot: GlobalColorSlot) -> &'static str {
+    match slot {
+        GlobalColorSlot::Fg => "Global Foreground",
+        GlobalColorSlot::Bg => "Global Background",
+        GlobalColorSlot::StartCapFg => "Start Cap Color",
+        GlobalColorSlot::EndCapFg => "End Cap Color",
+    }
+}
+
+const fn format_center_mode(mode: CenterMode) -> &'static str {
+    match mode {
+        CenterMode::Off => "Off",
+        CenterMode::Literal => "Literal",
+        CenterMode::Mirror => "Mirror",
+    }
+}
+
 const fn get_global_color(config: &Config, slot: GlobalColorSlot) -> Option<ColorSpec> {
     match slot {
         GlobalColorSlot::Fg => config.globals.fg,
         GlobalColorSlot::Bg => config.globals.bg,
+        GlobalColorSlot::StartCapFg => config.globals.start_cap_fg,
+        GlobalColorSlot::EndCapFg => config.globals.end_cap_fg,
     }
 }
 
@@ -929,6 +1034,8 @@ const fn set_global_color(config: &mut Config, slot: GlobalColorSlot, color: Opt
     match slot {
         GlobalColorSlot::Fg => config.globals.fg = color,
         GlobalColorSlot::Bg => config.globals.bg = color,
+        GlobalColorSlot::StartCapFg => config.globals.start_cap_fg = color,
+        GlobalColorSlot::EndCapFg => config.globals.end_cap_fg = color,
     }
 }
 
@@ -1094,7 +1201,7 @@ mod tests {
         let mut app = test_app();
         app.open_settings();
 
-        // Single GlobalColorRow for Fg and Bg.
+        // Compact GlobalColorRows for Fg, Bg, StartCapFg, and EndCapFg.
         let fg_row = row_index(&SettingsRow::GlobalColorRow {
             slot: GlobalColorSlot::Fg,
         });
@@ -1106,7 +1213,7 @@ mod tests {
                 .iter()
                 .filter(|r| matches!(r, SettingsRow::GlobalColorRow { .. }))
                 .count(),
-            2
+            4
         );
 
         // Open Visual Color Picker on top of Settings -> pick Basic16 Cyan.
@@ -1174,20 +1281,24 @@ mod tests {
             })
         );
 
-        // Default separator inline capture: non-empty sets Some, empty sets None.
+        // Default separator opens Symbol Picker: custom input sets Some, ( None ) clears to None.
         let sep_row = row_index(&SettingsRow::GlobalDefaultSeparator);
         assert!(!apply_settings_row(&mut app, sep_row, 0));
-        assert_eq!(app.text_capture, TextCapture::SettingsDefaultSeparator);
-        app.text_buffer = " :: ".to_owned();
-        assert!(commit_settings_text_capture(&mut app));
+        assert!(app.symbol_picker.open);
+        app.symbol_picker.begin_custom();
+        app.symbol_picker.custom_buffer = " :: ".to_owned();
+        app.symbol_picker.commit_custom();
+        assert!(app.apply_symbol_picker());
+        assert!(!app.symbol_picker.open);
         assert_eq!(
             app.config.globals.default_separator.as_deref(),
             Some(" :: ")
         );
 
         assert!(!apply_settings_row(&mut app, sep_row, 0));
-        app.text_buffer.clear();
-        assert!(commit_settings_text_capture(&mut app));
+        assert!(app.symbol_picker.open);
+        assert!(app.symbol_picker.select_none());
+        assert!(app.apply_symbol_picker());
         assert_eq!(app.config.globals.default_separator, None);
     }
 

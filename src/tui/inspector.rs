@@ -15,6 +15,7 @@ use crate::config::{
 use crate::render::display_width_plain;
 use crate::tui::app::{TextCapture, WorkbenchApp, WorkbenchSection, WorkbenchTab};
 use crate::tui::color_picker::ColorPickerTarget;
+use crate::tui::symbol_picker::{CapSide, SymbolPickerTarget};
 use crate::tui::interaction::{
     duplicate_bar_widget, duplicate_title_widget, place_gallery_widget_on_bar,
     place_gallery_widget_on_title, remove_bar_widget, remove_title_widget,
@@ -80,6 +81,10 @@ pub enum ColorSlot {
     Fg,
     /// Common `WidgetInstance.bg`.
     Bg,
+    /// Common `WidgetInstance.start_cap_fg`.
+    StartCapFg,
+    /// Common `WidgetInstance.end_cap_fg`.
+    EndCapFg,
     /// Schema `OptionKind::Color` option key.
     Option {
         /// Option key inside `WidgetInstance.options`.
@@ -164,6 +169,10 @@ pub enum InspectorRow {
     },
     /// Single compact rounded color swatch row (`<Label>  ● <value>  ( Pick )  ( × )`).
     ColorRow { slot: ColorSlot, label: String },
+    /// Common `WidgetInstance.start_cap` or `end_cap` override (`None` = inherit global).
+    CommonCap { side: CapSide, label: &'static str },
+    /// Common `WidgetInstance.separator` override (`None` = inherit global).
+    CommonSeparator,
     /// Common `WidgetInstance.label` display label override.
     CommonLabel,
     /// Reset `WidgetInstance.label` back to `None` and remove legacy `options["label"]`.
@@ -513,6 +522,23 @@ pub fn build_inspector_rows(app: &WorkbenchApp) -> Vec<InspectorRow> {
         slot: ColorSlot::Bg,
         label: "Background".to_owned(),
     });
+    rows.push(InspectorRow::CommonCap {
+        side: CapSide::Start,
+        label: "Start Cap",
+    });
+    rows.push(InspectorRow::CommonCap {
+        side: CapSide::End,
+        label: "End Cap",
+    });
+    rows.push(InspectorRow::ColorRow {
+        slot: ColorSlot::StartCapFg,
+        label: "Start Cap Color".to_owned(),
+    });
+    rows.push(InspectorRow::ColorRow {
+        slot: ColorSlot::EndCapFg,
+        label: "End Cap Color".to_owned(),
+    });
+    rows.push(InspectorRow::CommonSeparator);
     rows.push(InspectorRow::CommonTriBool {
         field: TriBoolField::Bold,
         label: "bold",
@@ -807,20 +833,25 @@ pub fn apply_inspector_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize)
         }
         InspectorRow::OptionGlyph {
             key,
+            label,
             presets,
             default,
-            ..
         } => {
+            if delta == 0 {
+                let current = resolve_inspected_instance(&app.inspector, &app.config).and_then(
+                    |inst| inst.options.get(key).and_then(Value::as_str).map(str::to_owned),
+                );
+                app.open_symbol_picker(
+                    SymbolPickerTarget::InspectorOptionGlyph {
+                        key: key.to_owned(),
+                        label: label.to_owned(),
+                        allows_default: true,
+                    },
+                    current,
+                );
+                return false;
+            }
             if presets.is_empty() {
-                let current = resolve_inspected_instance(&app.inspector, &app.config)
-                    .map(|inst| {
-                        OptionBag::from_instance(inst)
-                            .get_str(key, default)
-                            .to_owned()
-                    })
-                    .unwrap_or_default();
-                app.text_capture = TextCapture::InspectorText { row_index: row_idx };
-                app.text_buffer = current;
                 return false;
             }
             let step = if delta < 0 { -1isize } else { 1isize };
@@ -843,6 +874,39 @@ pub fn apply_inspector_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize)
                     }
                 })
             }
+        }
+        InspectorRow::CommonCap { side, label } => {
+            if delta != 0 {
+                return false;
+            }
+            let current = resolve_inspected_instance(&app.inspector, &app.config).and_then(
+                |inst| match side {
+                    CapSide::Start => inst.start_cap.clone(),
+                    CapSide::End => inst.end_cap.clone(),
+                },
+            );
+            app.open_symbol_picker(
+                SymbolPickerTarget::InspectorWidgetCap {
+                    side,
+                    title: label.to_owned(),
+                },
+                current,
+            );
+            false
+        }
+        InspectorRow::CommonSeparator => {
+            if delta != 0 {
+                return false;
+            }
+            let current = resolve_inspected_instance(&app.inspector, &app.config)
+                .and_then(|inst| inst.separator.clone());
+            app.open_symbol_picker(
+                SymbolPickerTarget::InspectorWidgetSeparator {
+                    title: "Separator".to_owned(),
+                },
+                current,
+            );
+            false
         }
         InspectorRow::ColorRow { slot, label } => {
             if delta != 0 {
@@ -1099,6 +1163,22 @@ pub fn clear_inspector_color_row(app: &mut WorkbenchApp, row_idx: usize) -> bool
     })
 }
 
+/// Clears a per-widget cap or separator override at Inspector row `row_idx` back to `None`
+/// (inherit global) via an undoable mutation.
+pub fn clear_inspector_symbol_row(app: &mut WorkbenchApp, row_idx: usize) -> bool {
+    let rows = build_inspector_rows(app);
+    match rows.get(row_idx).cloned() {
+        Some(InspectorRow::CommonCap { side, .. }) => mutate_inspected_widget(app, |inst| match side {
+            CapSide::Start => inst.start_cap = None,
+            CapSide::End => inst.end_cap = None,
+        }),
+        Some(InspectorRow::CommonSeparator) => mutate_inspected_widget(app, |inst| {
+            inst.separator = None;
+        }),
+        _ => false,
+    }
+}
+
 /// Handles a left mouse click inside `inspector_pane` without triggering any bar/title swap.
 pub fn handle_inspector_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
     app.focus_section(WorkbenchSection::Inspector);
@@ -1181,9 +1261,25 @@ pub fn inspector_row_hint(
                         .to_owned(),
                 )
             } else {
-                find_option_desc(key)
+                find_option_desc(key).or_else(|| {
+                    Some("Enter/Space opens Symbol Picker; h/l cycles presets when available.".to_owned())
+                })
             }
         }
+        InspectorRow::CommonCap { side, .. } => Some(match side {
+            CapSide::Start => {
+                "Leading cap override — Enter/Space to open Symbol Picker, Backspace to inherit global."
+                    .to_owned()
+            }
+            CapSide::End => {
+                "Trailing cap override — Enter/Space to open Symbol Picker, Backspace to inherit global."
+                    .to_owned()
+            }
+        }),
+        InspectorRow::CommonSeparator => Some(
+            "Separator override after this widget — Enter/Space to open Symbol Picker, Backspace to inherit global."
+                .to_owned(),
+        ),
         InspectorRow::ColorRow { slot, .. } => match slot {
             ColorSlot::Option { key } => find_option_desc(key).or_else(|| {
                 Some("Open Visual Color Picker (Enter/Space) or clear to Inherit (Backspace).".to_owned())
@@ -1194,6 +1290,14 @@ pub fn inspector_row_hint(
             ),
             ColorSlot::Bg => Some(
                 "Background color override — Enter/Space to pick, Backspace or × to clear to Inherit."
+                    .to_owned(),
+            ),
+            ColorSlot::StartCapFg => Some(
+                "Start cap foreground color — Enter/Space to pick, Backspace or × to clear (auto pill-blend / inherit)."
+                    .to_owned(),
+            ),
+            ColorSlot::EndCapFg => Some(
+                "End cap foreground color — Enter/Space to pick, Backspace or × to clear (auto pill-blend / inherit)."
                     .to_owned(),
             ),
         },
@@ -1302,8 +1406,16 @@ pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
     let rows = build_inspector_rows(app);
     app.inspector.last_row_count = rows.len();
 
-    // Top 2 rows: dedicated live preview of the inspected widget (or title preview).
-    let preview_h = if area.height >= 4 { 2 } else { 1 };
+    // Borderless clean margin around the inspected widget live preview, collapsing cleanly on short viewports.
+    let preview_h: u16 = if area.height >= 10 {
+        4
+    } else if area.height >= 6 {
+        3
+    } else if area.height >= 4 {
+        2
+    } else {
+        1
+    };
     let preview_rect = Rect {
         x: area.x,
         y: area.y,
@@ -1508,23 +1620,33 @@ fn render_inspector_preview(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rec
         None => "Inspector (select a widget)".to_owned(),
     };
 
-    let preview_line = match &app.inspector.target {
+    let preview_cfg = app.effective_preview_config();
+    let inset: u16 = if area.width >= 8 { 2 } else { 0 };
+    let preview_width = usize::from(area.width.saturating_sub(inset.saturating_mul(2))).max(1);
+
+    let mut preview_line = match &app.inspector.target {
         Some(InspectorTarget::TitleSettings) => Line::from(Span::styled(
             app.last_rendered_title.text.clone(),
             Style::default().fg(Color::White),
         )),
-        _ => match resolve_inspected_instance(&app.inspector, &app.config) {
+        _ => match app.effective_inspected_instance() {
             Some(inst) => render_instance_preview_line(
                 &app.render_engine,
-                &app.config.globals,
+                &preview_cfg.globals,
                 app.mock_scenario,
                 &app.render_options,
-                inst,
-                usize::from(area.width),
+                &inst,
+                preview_width,
             ),
             None => Line::from(Span::styled("(none)", Style::default().fg(Color::DarkGray))),
         },
     };
+    if inset > 0 {
+        let mut spans = Vec::with_capacity(preview_line.spans.len() + 1);
+        spans.push(Span::raw(" ".repeat(usize::from(inset))));
+        spans.extend(preview_line.spans);
+        preview_line = Line::from(spans);
+    }
 
     let mut lines = vec![Line::from(Span::styled(
         header_text,
@@ -1532,7 +1654,14 @@ fn render_inspector_preview(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rec
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
     ))];
-    if area.height >= 2 {
+    if area.height >= 4 {
+        lines.push(Line::raw(""));
+        lines.push(preview_line);
+        lines.push(Line::raw(""));
+    } else if area.height == 3 {
+        lines.push(preview_line);
+        lines.push(Line::raw(""));
+    } else if area.height == 2 {
         lines.push(preview_line);
     }
     frame.render_widget(Paragraph::new(lines), area);
@@ -1820,7 +1949,9 @@ fn format_inspector_row(
                         }
                     }
                     IconOptionState::None => "None".to_owned(),
-                    IconOptionState::Custom(s) => s.to_owned(),
+                    IconOptionState::Custom(s) => {
+                        format_symbol_display(s, app.resolved_nerd_font())
+                    }
                 }
             } else {
                 let v = instance
@@ -1829,7 +1960,7 @@ fn format_inspector_row(
                 if v.is_empty() {
                     "(none)".to_owned()
                 } else {
-                    v.to_owned()
+                    format_symbol_display(v, app.resolved_nerd_font())
                 }
             };
             split_form_row_line(
@@ -1855,6 +1986,59 @@ fn format_inspector_row(
         InspectorRow::ColorRow { slot, label } => {
             let color = instance.and_then(|i| get_color_slot(i, slot));
             format_compact_color_row(prefix, label, color, level, icons, highlighted, row_w).0
+        }
+        InspectorRow::CommonCap { side, label } => {
+            let raw = instance.and_then(|i| match side {
+                CapSide::Start => i.start_cap.as_deref(),
+                CapSide::End => i.end_cap.as_deref(),
+            });
+            let (text, style) = match raw {
+                None => ("Inherit".to_owned(), Style::default().fg(Color::DarkGray)),
+                Some("") => ("None".to_owned(), Style::default().fg(Color::Gray)),
+                Some(s) => (
+                    format_symbol_display(s, app.resolved_nerd_font()),
+                    val_style,
+                ),
+            };
+            split_form_row_line(
+                prefix,
+                label,
+                key_style,
+                vec![
+                    Span::styled(text, style),
+                    Span::raw("  "),
+                    action_pill_span("Pick", Color::Cyan, highlighted),
+                ],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
+        }
+        InspectorRow::CommonSeparator => {
+            let raw = instance.and_then(|i| i.separator.as_deref());
+            let (text, style) = match raw {
+                None => ("Inherit".to_owned(), Style::default().fg(Color::DarkGray)),
+                Some("") => ("None".to_owned(), Style::default().fg(Color::Gray)),
+                Some(s) => (
+                    format_symbol_display(s, app.resolved_nerd_font()),
+                    val_style,
+                ),
+            };
+            split_form_row_line(
+                prefix,
+                "Separator",
+                key_style,
+                vec![
+                    Span::styled(text, style),
+                    Span::raw("  "),
+                    action_pill_span("Pick", Color::Cyan, highlighted),
+                ],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::CommonLabel => {
             let editing = app.text_capture == TextCapture::InspectorText { row_index: row_idx };
@@ -2234,10 +2418,28 @@ where
     }
 }
 
+/// Formats a stored symbol/cap/separator string for display in Inspector and Settings rows,
+/// guaranteeing zero BMP PUA (`U+E000..=U+F8FF`) codepoints when `nerd_font` is `false`.
+#[must_use]
+pub(crate) fn format_symbol_display(value: &str, nerd_font: bool) -> String {
+    let has_pua = value.chars().any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}'));
+    if nerd_font || !has_pua {
+        return value.to_owned();
+    }
+    let degraded = crate::render::degrade_separator_for_nerd_font_off(value);
+    if !degraded.trim().is_empty() {
+        degraded
+    } else {
+        "(NF)".to_owned()
+    }
+}
+
 fn get_color_slot(inst: &WidgetInstance, slot: &ColorSlot) -> Option<ColorSpec> {
     match slot {
         ColorSlot::Fg => inst.fg,
         ColorSlot::Bg => inst.bg,
+        ColorSlot::StartCapFg => inst.start_cap_fg,
+        ColorSlot::EndCapFg => inst.end_cap_fg,
         ColorSlot::Option { key } => OptionBag::from_instance(inst).get_color(key),
     }
 }
@@ -2246,6 +2448,8 @@ fn set_color_slot(inst: &mut WidgetInstance, slot: &ColorSlot, value: Option<Col
     match slot {
         ColorSlot::Fg => inst.fg = value,
         ColorSlot::Bg => inst.bg = value,
+        ColorSlot::StartCapFg => inst.start_cap_fg = value,
+        ColorSlot::EndCapFg => inst.end_cap_fg = value,
         ColorSlot::Option { key } => match value {
             Some(color) => {
                 if let Ok(json_val) = serde_json::to_value(color) {
@@ -2686,7 +2890,7 @@ mod tests {
         let added_idx = app.config.lines[0].widgets.len() - 1;
 
         let rows2 = build_inspector_rows(&app);
-        // Exactly one compact ColorRow for OptionKind::Color ("accent"), fg, and bg.
+        // Compact ColorRows for OptionKind::Color ("accent"), fg, bg, start_cap_fg, and end_cap_fg.
         let opt_color_idx = rows2
             .iter()
             .position(|r| {
@@ -2704,7 +2908,7 @@ mod tests {
                 .iter()
                 .filter(|r| matches!(r, InspectorRow::ColorRow { .. }))
                 .count(),
-            3
+            5
         );
 
         // Set Basic 16 color on OptionKind::Color slot via Visual Color Picker.
@@ -3326,15 +3530,15 @@ mod tests {
             terminal.backend().buffer().clone()
         };
 
-        // Tall pane (46x15): 128-char notice wraps to 3 lines -> footer_h=3, vis_rows=10.
+        // Tall pane (46x15): preview_h=4 (borderless clean margin), footer_h=3 -> vis_rows=8.
         let tall_buf = render_at(&mut app, 46, 15);
-        assert_eq!(app.inspector.last_visible_rows, 10);
+        assert_eq!(app.inspector.last_visible_rows, 8);
         assert!(
             app.inspector
                 .row_rects
                 .iter()
-                .all(|(_, r)| r.bottom() <= 12),
-            "row_rects must not overlap 3-row footer"
+                .all(|(_, r)| r.y >= 4 && r.bottom() <= 12),
+            "row_rects must sit below 4-row preview margin and not overlap 3-row footer"
         );
         let tall_text = buffer_text(&tall_buf);
         assert!(tall_text.contains("lowest remaining in active family."));
@@ -3342,15 +3546,15 @@ mod tests {
         assert_eq!(footer_cell.fg, Color::DarkGray);
         assert!(footer_cell.modifier.contains(Modifier::DIM));
 
-        // Medium pane (46x9, 8..=11): footer_h=2, vis_rows=5.
+        // Medium pane (46x9, 6..=9): preview_h=3, footer_h=2 -> vis_rows=4.
         let _med_buf = render_at(&mut app, 46, 9);
-        assert_eq!(app.inspector.last_visible_rows, 5);
-        assert!(app.inspector.row_rects.iter().all(|(_, r)| r.bottom() <= 7));
+        assert_eq!(app.inspector.last_visible_rows, 4);
+        assert!(app.inspector.row_rects.iter().all(|(_, r)| r.y >= 3 && r.bottom() <= 7));
 
-        // Compact pane (46x6, 6..=7): footer_h=1, vis_rows=3.
+        // Compact pane (46x6, 6..=7): preview_h=3, footer_h=1 -> vis_rows=2.
         let _compact_buf = render_at(&mut app, 46, 6);
-        assert_eq!(app.inspector.last_visible_rows, 3);
-        assert!(app.inspector.row_rects.iter().all(|(_, r)| r.bottom() <= 5));
+        assert_eq!(app.inspector.last_visible_rows, 2);
+        assert!(app.inspector.row_rects.iter().all(|(_, r)| r.y >= 3 && r.bottom() <= 5));
 
         // Ultra-short pane (46x5, <6): footer_h=0, vis_rows=3, no footer rendered.
         let short_buf = render_at(&mut app, 46, 5);

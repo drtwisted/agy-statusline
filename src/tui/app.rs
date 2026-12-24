@@ -424,6 +424,10 @@ pub enum GlobalColorSlot {
     Fg,
     /// Global background color (`config.globals.bg`).
     Bg,
+    /// Global leading cap foreground color (`config.globals.start_cap_fg`).
+    StartCapFg,
+    /// Global trailing cap foreground color (`config.globals.end_cap_fg`).
+    EndCapFg,
 }
 
 /// Interactive state for the dedicated modal Settings window.
@@ -1389,6 +1393,8 @@ impl WorkbenchApp {
             Some(ColorPickerTarget::Settings { slot, .. }) => self.mutate_config(|cfg| match slot {
                 GlobalColorSlot::Fg => cfg.globals.fg = staged,
                 GlobalColorSlot::Bg => cfg.globals.bg = staged,
+                GlobalColorSlot::StartCapFg => cfg.globals.start_cap_fg = staged,
+                GlobalColorSlot::EndCapFg => cfg.globals.end_cap_fg = staged,
             }),
             Some(ColorPickerTarget::Inspector { slot, .. }) => match self.inspector.target.clone() {
                 Some(InspectorTarget::GalleryWidget { widget_type }) => {
@@ -1615,6 +1621,49 @@ impl WorkbenchApp {
             Some(ColorPickerTarget::Settings { .. }) | None => None,
         };
         (explicit_opposite, global_opposite, theme_opposite)
+    }
+
+    /// Returns the currently inspected [`WidgetInstance`] with any active staged Symbol Picker
+    /// or Visual Color Picker edits overlaid (including `GalleryWidget` draft instances).
+    #[must_use]
+    pub(crate) fn effective_inspected_instance(&self) -> Option<WidgetInstance> {
+        let preview_cfg = self.effective_preview_config();
+        match self.inspector.target.as_ref()? {
+            InspectorTarget::GalleryWidget { widget_type } => {
+                if self.inspector.draft_widget.widget_type != *widget_type {
+                    return None;
+                }
+                let mut draft = self.inspector.draft_widget.clone();
+                if self.symbol_picker.open
+                    && let Some(ref target) = self.symbol_picker.target
+                {
+                    apply_symbol_target_to_widget(
+                        &mut draft,
+                        target,
+                        self.symbol_picker.staged_value.clone(),
+                    );
+                }
+                if self.color_picker.open
+                    && let Some(ColorPickerTarget::Inspector { ref slot, .. }) =
+                        self.color_picker.target
+                {
+                    apply_color_slot_to_widget(&mut draft, slot, self.color_picker.staged_color);
+                }
+                Some(draft)
+            }
+            InspectorTarget::StatusLineWidget {
+                line_index,
+                widget_index,
+            } => preview_cfg
+                .lines
+                .get(*line_index)
+                .and_then(|l| l.widgets.get(*widget_index))
+                .cloned(),
+            InspectorTarget::TitleWidget { widget_index } => {
+                preview_cfg.title.widgets.get(*widget_index).cloned()
+            }
+            InspectorTarget::TitleSettings => None,
+        }
     }
 
     /// Returns the configuration that should drive the live Bottom Status Line and Top Window Title
@@ -2286,6 +2335,8 @@ fn apply_color_picker_target_to_config(
         ColorPickerTarget::Settings { slot, .. } => match slot {
             GlobalColorSlot::Fg => cfg.globals.fg = value,
             GlobalColorSlot::Bg => cfg.globals.bg = value,
+            GlobalColorSlot::StartCapFg => cfg.globals.start_cap_fg = value,
+            GlobalColorSlot::EndCapFg => cfg.globals.end_cap_fg = value,
         },
         ColorPickerTarget::Inspector { slot, .. } => match inspector_target {
             Some(InspectorTarget::StatusLineWidget {
@@ -2319,6 +2370,8 @@ fn apply_color_slot_to_widget(
     match slot {
         ColorSlot::Fg => inst.fg = value,
         ColorSlot::Bg => inst.bg = value,
+        ColorSlot::StartCapFg => inst.start_cap_fg = value,
+        ColorSlot::EndCapFg => inst.end_cap_fg = value,
         ColorSlot::Option { key } => match value {
             Some(color) => {
                 if let Ok(json_val) = serde_json::to_value(color) {
