@@ -156,8 +156,9 @@ fn e2e_journey_first_launch_welcome_to_settings_save_and_relaunch() {
     let welcome_buf = run_headless_events(&mut app, 120, 35, &[]);
     let welcome_text = harness::buffer_text(&welcome_buf);
     assert!(welcome_text.contains("Welcome to agy-statusline Live Workbench"));
-    assert!(welcome_text.contains("○ Don't show again"));
+    assert!(welcome_text.contains("Don't show again: (\u{25cb}\u{2500}) Off"));
     assert!(welcome_text.contains("Starter Preset:"));
+    assert!(welcome_text.contains('╭') && welcome_text.contains('╯'));
 
     // 2. Pick starter preset ("Compact") -> verify live preview without mutating config.
     let welcome_rows = build_welcome_rows();
@@ -179,7 +180,7 @@ fn e2e_journey_first_launch_welcome_to_settings_save_and_relaunch() {
     );
     assert!(app.welcome.staged_preview.is_some());
     assert_eq!(app.config, original_cfg);
-    assert!(harness::buffer_text(&preview_buf).contains("[PREVIEW:"));
+    assert!(harness::buffer_text(&preview_buf).contains(" PREVIEW:"));
 
     // 3. Check "Don't show again" and click [Start Editing] to dismiss Welcome.
     let dismiss_idx = welcome_rows
@@ -223,7 +224,7 @@ fn e2e_journey_first_launch_welcome_to_settings_save_and_relaunch() {
     let settings_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
     assert!(app.settings.open);
     let settings_text = harness::buffer_text(&settings_buf);
-    assert!(settings_text.contains("◉ Don't show welcome window on startup"));
+    assert!(settings_text.contains("Don't show welcome window on startup: (\u{2500}\u{25cf}) On"));
     assert!(settings_text.contains("Enable experimental mouse drag-and-drop"));
 
     // Toggle hover_feedback -> false, edit E9 separator, padding left/right, color level, global bold, minimalist, and global fg.
@@ -407,8 +408,8 @@ fn e2e_journey_keyboard_mouse_click_activate_place_swap_inspector_undo_and_save(
         })
     );
     let place_hover_text = harness::buffer_text(&place_hover_buf);
-    assert!(place_hover_text.contains("[ACTIVE]"));
-    assert!(place_hover_text.contains("[PLACE]"));
+    assert!(place_hover_text.contains(" ACTIVE "));
+    assert!(place_hover_text.contains(" PLACE "));
 
     let count_before_place = app.config.lines[0].widgets.len();
     let _ = run_headless_events(
@@ -454,7 +455,7 @@ fn e2e_journey_keyboard_mouse_click_activate_place_swap_inspector_undo_and_save(
             mouse(MouseEventKind::Moved, col2, line_rect.y),
         ],
     );
-    assert!(harness::buffer_text(&swap_hover_buf).contains("[SWAP]"));
+    assert!(harness::buffer_text(&swap_hover_buf).contains(" SWAP "));
 
     let _ = run_headless_events(
         &mut app,
@@ -711,10 +712,10 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
     let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
     let original = app.config.clone();
 
-    // 1. Open [Themes] via F4 -> live preview active with [PREVIEW: ...] badge, config clean.
+    // 1. Open [Themes] via F4 -> live preview active with PREVIEW: ... pill, config clean.
     let f4_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
     assert_eq!(app.active_tab, WorkbenchTab::Themes);
-    assert!(harness::buffer_text(&f4_buf).contains("[PREVIEW:"));
+    assert!(harness::buffer_text(&f4_buf).contains(" PREVIEW:"));
     assert_eq!(app.config, original);
     assert!(!app.is_dirty());
 
@@ -751,7 +752,7 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
             nordic_rect.y,
         )],
     );
-    assert!(harness::buffer_text(&preview_buf).contains("[PREVIEW: Nordic]"));
+    assert!(harness::buffer_text(&preview_buf).contains(" PREVIEW: Nordic "));
     assert_eq!(app.config, original);
     assert!(!app.is_dirty());
 
@@ -759,7 +760,7 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
     let left_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Tab)]);
     assert_ne!(app.active_tab, WorkbenchTab::Themes);
     assert!(app.themes.staged_preview.is_none());
-    assert!(!harness::buffer_text(&left_buf).contains("[PREVIEW:"));
+    assert!(!harness::buffer_text(&left_buf).contains(" PREVIEW:"));
     assert_eq!(app.effective_preview_config(), &original);
     assert!(!app.is_dirty());
 
@@ -797,7 +798,7 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
             key(KeyCode::Enter),
         ],
     );
-    assert!(!harness::buffer_text(&applied_buf).contains("[PREVIEW:"));
+    assert!(!harness::buffer_text(&applied_buf).contains(" PREVIEW:"));
     assert!(app.is_dirty());
     assert_eq!(app.config.title.separator.as_deref(), Some(" :: "));
     assert_eq!(app.config.globals.default_separator.as_deref(), Some(" · "));
@@ -813,10 +814,10 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
     //    5-dot swatches, `b` Theme BG toggle + undo, and kind-aware Color apply.
     let f4_again = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
     let f4_again_text = harness::buffer_text(&f4_again);
-    assert!(f4_again_text.contains("[All (27)]"));
-    assert!(f4_again_text.contains("[Layout (6)]"));
-    assert!(f4_again_text.contains("[Color (16)]"));
-    assert!(f4_again_text.contains("[Compound (5)]"));
+    assert!(f4_again_text.contains(" \u{25cf} All (27) "));
+    assert!(f4_again_text.contains(" Layout (6) "));
+    assert!(f4_again_text.contains(" Color (16) "));
+    assert!(f4_again_text.contains(" Compound (5) "));
 
     // Cycle `f` twice: All -> Layout -> Color; verify 5-dot swatches and `[3] Theme Details`.
     let color_buf = run_headless_events(
@@ -834,26 +835,26 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
     );
     let color_text = harness::buffer_text(&color_buf);
     assert!(color_text.contains("● ● ● ● ●"));
-    assert!(color_text.contains("Palette Swatches:"));
+    assert!(color_text.contains("\u{2500}\u{2500} Palette Swatches"));
 
     // Toggle Theme BG live with `b`, undo via Ctrl+Z, redo via Ctrl+Y, and undo again via Ctrl+Z,
     // then apply Kanagawa Wave (`LinesOnly`).
     let solid_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('b'))]);
     assert!(app.config.globals.use_theme_bg);
     assert!(app.effective_preview_config().globals.use_theme_bg);
-    assert!(harness::buffer_text(&solid_buf).contains("[BG: Solid]"));
+    assert!(harness::buffer_text(&solid_buf).contains("BG: (\u{2500}\u{25cf}) Solid"));
     let undo_buf = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
     assert!(!app.config.globals.use_theme_bg);
     assert!(!app.effective_preview_config().globals.use_theme_bg);
-    assert!(harness::buffer_text(&undo_buf).contains("[BG: Transparent]"));
+    assert!(harness::buffer_text(&undo_buf).contains("BG: (\u{25cb}\u{2500}) Transparent"));
     let redo_buf = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
     assert!(app.config.globals.use_theme_bg);
     assert!(app.effective_preview_config().globals.use_theme_bg);
-    assert!(harness::buffer_text(&redo_buf).contains("[BG: Solid]"));
+    assert!(harness::buffer_text(&redo_buf).contains("BG: (\u{2500}\u{25cf}) Solid"));
     let undo_again_buf = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
     assert!(!app.config.globals.use_theme_bg);
     assert!(!app.effective_preview_config().globals.use_theme_bg);
-    assert!(harness::buffer_text(&undo_again_buf).contains("[BG: Transparent]"));
+    assert!(harness::buffer_text(&undo_again_buf).contains("BG: (\u{25cb}\u{2500}) Transparent"));
 
     // Select Kanagawa Wave and Apply -> preserves lines & title with zero TitlePreserved notice.
     let kw_idx = app
@@ -1254,8 +1255,10 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
                 assert!(tab_text.contains("Terminal too small"));
             } else {
                 assert_layout_non_overlapping(layout, expected_mode);
-                assert!(tab_text.contains("[1]"));
-                assert!(tab_text.contains("[2] "));
+                assert!(tab_text.contains(" 1 "));
+                assert!(tab_text.contains(" 2 "));
+                assert!(tab_text.contains('╭') && tab_text.contains('╮') && tab_text.contains('╰') && tab_text.contains('╯'));
+                assert!(!tab_text.contains('┌') && !tab_text.contains('┐') && !tab_text.contains('└') && !tab_text.contains('┘'));
                 assert!(!tab_text.contains("Wide Split (3-col)"));
                 assert!(!tab_text.contains("Medium Split (2-col)"));
                 assert!(!tab_text.contains("Narrow Overlay (2-col)"));
@@ -1459,7 +1462,7 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
     let insp_rect = open_layout.inspector_pane.expect("overlay inspector rect");
     assert!(rect_within(insp_rect, open_layout.middle_area));
     let open_text = harness::buffer_text(&open_buf);
-    assert!(open_text.contains("[3] Inspector Overlay"));
+    assert!(open_text.contains("3 Inspector Overlay"));
     assert!(!open_text.contains("Title:"));
     assert!(open_text.contains("4 Live Preview"));
 
@@ -1474,7 +1477,7 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
             .is_none()
     );
     let dismissed_text = harness::buffer_text(&dismissed_buf);
-    assert!(!dismissed_text.contains("[3] Inspector Overlay"));
+    assert!(!dismissed_text.contains("3 Inspector Overlay"));
     assert!(!dismissed_text.contains("Title:"));
     assert!(dismissed_text.contains("4 Live Preview"));
 }
@@ -1841,11 +1844,11 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
     let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
     assert!(!app.welcome.open);
 
-    // 1. Inspect `context_window` (#0): default `[ctx (default)]`, edit to `"CTX"`.
+    // 1. Inspect `context_window` (#0): default `ctx (default)`, edit to `"CTX"`.
     app.inspector.inspect_bar_widget(0, 0);
     let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let init_text = harness::buffer_text(&init_buf);
-    assert!(init_text.contains("label: [ctx (default)]"));
+    assert!(init_text.contains("label: ctx (default)"));
     assert!(init_text.contains("ctx "));
 
     let cw_rows = build_inspector_rows(&app);
@@ -1871,12 +1874,12 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
     );
     assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CTX"));
     let cw_text = harness::buffer_text(&cw_buf);
-    assert!(cw_text.contains("label: [CTX]"));
+    assert!(cw_text.contains("label: CTX"));
     assert!(cw_text.contains("CTX "));
     assert!(app.last_rendered_status.lines[0].plain.contains("CTX "));
     assert!(!app.last_rendered_status.lines[0].plain.contains("ctx "));
 
-    // 2. Inspect `memory` (#1): default `[RAM (default)]`, clear to `""` to hide label.
+    // 2. Inspect `memory` (#1): default `RAM (default)`, clear to `""` to hide label.
     app.inspector.inspect_bar_widget(0, 1);
     let mem_rows = build_inspector_rows(&app);
     let mem_label_row = mem_rows
@@ -1884,7 +1887,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
         .position(|r| matches!(r, InspectorRow::CommonLabel))
         .expect("CommonLabel row");
     let mem_init_buf = run_headless_events(&mut app, 160, 45, &[]);
-    assert!(harness::buffer_text(&mem_init_buf).contains("label: [RAM (default)]"));
+    assert!(harness::buffer_text(&mem_init_buf).contains("label: RAM (default)"));
     assert!(app.last_rendered_status.lines[0].plain.contains("RAM "));
 
     app.inspector.selected_row = mem_label_row;
@@ -1902,7 +1905,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
     );
     assert_eq!(app.config.lines[0].widgets[1].label.as_deref(), Some(""));
     let mem_hidden_text = harness::buffer_text(&mem_hidden_buf);
-    assert!(mem_hidden_text.contains("label: [(hidden)]"));
+    assert!(mem_hidden_text.contains("label: (hidden)"));
     assert!(!app.last_rendered_status.lines[0].plain.contains("RAM"));
 
     // 3. Inspect `cli_version` (#2): clear `prefix` ("v") to `""`, live preview switches v2.4.0 -> 2.4.0.
@@ -1930,7 +1933,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
         Some(&json!(""))
     );
     let cv_cleared_text = harness::buffer_text(&cv_cleared_buf);
-    assert!(cv_cleared_text.contains("[<v>]"));
+    assert!(cv_cleared_text.contains("Prefix: (v)"));
     assert!(app.last_rendered_status.lines[0].plain.contains("2.4.0"));
     assert!(!app.last_rendered_status.lines[0].plain.contains("v2.4.0"));
 
@@ -1987,7 +1990,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
         &[key(KeyCode::Char('3')), key(KeyCode::Enter)],
     );
     assert_eq!(relaunched.config.lines[0].widgets[0].label, None);
-    assert!(harness::buffer_text(&reset_cw_buf).contains("label: [ctx (default)]"));
+    assert!(harness::buffer_text(&reset_cw_buf).contains("label: ctx (default)"));
     assert!(
         relaunched.last_rendered_status.lines[0]
             .plain
@@ -2003,7 +2006,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
     relaunched.inspector.selected_row = r_mem_reset;
     let reset_mem_buf = run_headless_events(&mut relaunched, 160, 45, &[key(KeyCode::Enter)]);
     assert_eq!(relaunched.config.lines[0].widgets[1].label, None);
-    assert!(harness::buffer_text(&reset_mem_buf).contains("label: [RAM (default)]"));
+    assert!(harness::buffer_text(&reset_mem_buf).contains("label: RAM (default)"));
     assert!(
         relaunched.last_rendered_status.lines[0]
             .plain
@@ -2080,14 +2083,14 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
     assert!(init_norm.contains(
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
-    assert!(init_text.contains("label: [5h (default)]"));
+    assert!(init_text.contains("label: 5h (default)"));
     assert!(
         app.last_rendered_status.lines[0]
             .plain
             .contains("5h 84% (3h15m)")
     );
 
-    // Toggle window -> "weekly": notice remains, CommonLabel updates to [7d (default)], preview -> 7d 79% (4d).
+    // Toggle window -> "weekly": notice remains, CommonLabel updates to 7d (default), preview -> 7d 79% (4d).
     let weekly_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
     let weekly_text = harness::buffer_text(&weekly_buf);
     let weekly_norm = inspector_norm_text(&app, &weekly_buf);
@@ -2101,7 +2104,7 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
     assert!(weekly_norm.contains(
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
-    assert!(weekly_text.contains("label: [7d (default)]"));
+    assert!(weekly_text.contains("label: 7d (default)"));
     assert!(
         app.last_rendered_status.lines[0]
             .plain
@@ -2127,7 +2130,7 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
         ],
     );
     assert_eq!(app.config.lines[0].widgets[1].label.as_deref(), Some(""));
-    assert!(harness::buffer_text(&hidden_buf).contains("label: [(hidden)]"));
+    assert!(harness::buffer_text(&hidden_buf).contains("label: (hidden)"));
     assert!(app.last_rendered_status.lines[0].plain.contains("79% (4d)"));
     assert!(!app.last_rendered_status.lines[0].plain.contains("7d "));
 
@@ -2190,7 +2193,7 @@ fn e2e_journey_inspector_duplicate_quota_pairs_5h_and_weekly_save_and_reload() {
     let placed_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let placed_text = harness::buffer_text(&placed_buf);
     assert!(placed_text.contains("Placed: Quota (Line 1 #2)"));
-    assert!(placed_text.contains("[+ Duplicate]"));
+    assert!(placed_text.contains("( + Duplicate )"));
 
     let dup_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
     assert!(harness::buffer_text(&dup_buf).contains("Placed: Quota (Line 1 #3)"));
@@ -2246,11 +2249,11 @@ fn e2e_journey_nerd_font_chrome_and_welcome_layout_color_composition() {
     assert!(app.welcome.open);
     let original = app.config.clone();
 
-    // Welcome begins in ASCII mode with StarterPreset and StarterColor at Keep Current.
+    // Welcome begins in UTF-8 rounded mode with StarterPreset and StarterColor at Keep Current.
     let ascii_welcome = run_headless_events(&mut app, 160, 45, &[]);
     let ascii_welcome_text = harness::buffer_text(&ascii_welcome);
-    assert!(ascii_welcome_text.contains("Starter Preset: < Keep Current >"));
-    assert!(ascii_welcome_text.contains("Starter Color: < Keep Current >"));
+    assert!(ascii_welcome_text.contains("Starter Preset:  \u{2039} Keep Current \u{203a} "));
+    assert!(ascii_welcome_text.contains("Starter Color:  \u{2039} Keep Current \u{203a} "));
     assert!(!ascii_welcome_text.contains(nf_icons.tab_status_line));
 
     let rows = build_welcome_rows();
@@ -2289,10 +2292,10 @@ fn e2e_journey_nerd_font_chrome_and_welcome_layout_color_composition() {
     app.welcome.selected_row = nf_idx;
     let nf_welcome = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Right)]);
     let nf_welcome_text = harness::buffer_text(&nf_welcome);
-    assert!(nf_welcome_text.contains("[PREVIEW: Detailed + Kanagawa Wave]"));
+    assert!(nf_welcome_text.contains(" PREVIEW: Detailed + Kanagawa Wave "));
     assert!(nf_welcome_text.contains(nf_icons.tab_status_line));
     assert!(nf_welcome_text.contains(nf_icons.swatch_dot));
-    assert!(nf_welcome_text.contains(nf_icons.unchecked));
+    assert!(nf_welcome_text.contains(nf_icons.toggle_off));
 
     // Dismiss Welcome -> commits Detailed + Kanagawa Wave atomically with NerdFontMode::On.
     let start_rect = app
@@ -2405,7 +2408,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
 
     let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let init_insp = inspector_pane_text(&app, &init_buf);
-    assert!(init_insp.contains("Icon: < Default (\u{f135}) >"));
+    assert!(init_insp.contains("Icon: \u{2039} Default (\u{f135}) \u{203a}"));
     assert!(init_insp.contains("\u{f135} WORKING"));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f2db}'));
@@ -2417,7 +2420,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
         Some(&json!(""))
     );
     let none_insp = inspector_pane_text(&app, &none_buf);
-    assert!(none_insp.contains("Icon: < None >"));
+    assert!(none_insp.contains("Icon: \u{2039} None \u{203a}"));
     assert!(!none_insp.contains('\u{f135}'));
     assert!(none_insp.contains("WORKING"));
     assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
@@ -2455,7 +2458,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
     let reloaded_as_buf =
         run_headless_events(&mut relaunched, 160, 45, &[key(KeyCode::Char('3'))]);
     let reloaded_as_insp = inspector_pane_text(&relaunched, &reloaded_as_buf);
-    assert!(reloaded_as_insp.contains("Icon: < None >"));
+    assert!(reloaded_as_insp.contains("Icon: \u{2039} None \u{203a}"));
     assert!(!reloaded_as_insp.contains('\u{f135}'));
     assert!(
         !relaunched.last_rendered_status.lines[0]
@@ -2478,7 +2481,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
     let reloaded_model_buf = run_headless_events(&mut relaunched, 160, 45, &[]);
     assert!(
         inspector_pane_text(&relaunched, &reloaded_model_buf)
-            .contains("Icon: < Default (\u{f2db}) >")
+            .contains("Icon: \u{2039} Default (\u{f2db}) \u{203a}")
     );
 
     // 4. Step `agent_state` back from `None` -> `Default` ('h') -> restores \u{f135} cleanly.
@@ -2491,7 +2494,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
             .contains_key("icon")
     );
     let restored_insp = inspector_pane_text(&relaunched, &restored_buf);
-    assert!(restored_insp.contains("Icon: < Default (\u{f135}) >"));
+    assert!(restored_insp.contains("Icon: \u{2039} Default (\u{f135}) \u{203a}"));
     assert!(restored_insp.contains("\u{f135} WORKING"));
     assert!(
         relaunched.last_rendered_status.lines[0]
@@ -2587,4 +2590,113 @@ fn e2e_separated_live_preview_reference_toggle_and_themes_auto_reveal_matrix() {
     assert!(harness::buffer_text(&auto_buf).contains("Ref Title │"));
     let left_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Tab)]);
     assert!(!harness::buffer_text(&left_buf).contains("Ref Title │"));
+}
+
+#[test]
+fn e2e_option_a_rounded_chrome_nerd_font_parity_across_viewport_matrix() {
+    let tmp = TempDirGuard::new("option-a-matrix");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+
+    let mut cfg = Config::default();
+    WorkbenchPrefs {
+        welcome_dismissed: true,
+        ..WorkbenchPrefs::default()
+    }
+    .write_to_config(&mut cfg);
+    save_config(&cfg_path, &cfg, SaveOptions::default()).expect("seed config");
+
+    let viewports = [
+        (40, 12, LayoutMode::CompactOverlay),
+        (60, 20, LayoutMode::CompactOverlay),
+        (80, 24, LayoutMode::NarrowOverlay),
+        (120, 35, LayoutMode::MediumSplit),
+        (160, 45, LayoutMode::WideSplit),
+    ];
+
+    for nerd_mode in [NerdFontMode::Off, NerdFontMode::On] {
+        let nf_icons = TuiIcons::for_nerd_font(true);
+        for &(w, h, expected_mode) in &viewports {
+            let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+            app.config.globals.nerd_font = nerd_mode;
+            app.welcome.open = false;
+
+            for tab in [
+                WorkbenchTab::StatusLine,
+                WorkbenchTab::WindowTitle,
+                WorkbenchTab::Themes,
+                WorkbenchTab::Host,
+            ] {
+                app.set_tab(tab);
+                let buf = run_headless_events(&mut app, w, h, &[]);
+                let layout = app.last_layout.as_ref().expect("layout");
+                assert_layout_non_overlapping(layout, expected_mode);
+                assert!(layout.middle_area.height >= 3);
+
+                let text = harness::buffer_text(&buf);
+                assert!(
+                    text.contains('╭')
+                        && text.contains('╮')
+                        && text.contains('╰')
+                        && text.contains('╯'),
+                    "expected rounded borders at {w}x{h} {tab:?} {nerd_mode:?}"
+                );
+                assert!(
+                    !text.contains('┌')
+                        && !text.contains('┐')
+                        && !text.contains('└')
+                        && !text.contains('┘'),
+                    "unexpected plain sharp corners at {w}x{h} {tab:?} {nerd_mode:?}"
+                );
+
+                // Footer uses middle-dot `·` separators on wide enough viewports.
+                if w >= 60 {
+                    let footer_row = &harness::buffer_lines(&buf)[usize::from(layout.footer.y)];
+                    assert!(
+                        footer_row.contains(" \u{00b7} "),
+                        "expected ·-delimited footer at {w}x{h}, got: {footer_row:?}"
+                    );
+                }
+
+                // Active tab renders 1-cell Nerd Font rounded pill caps when `show_tab_icons` is true.
+                let active_rect = layout
+                    .tab_rects
+                    .iter()
+                    .find(|(t, _)| *t == tab)
+                    .expect("active tab rect")
+                    .1;
+                if layout.show_tab_icons && active_rect.width >= 4 {
+                    assert_eq!(
+                        buf[(active_rect.x, active_rect.y)].symbol(),
+                        nf_icons.pill_left,
+                        "expected left Nerd Font pill cap on {tab:?} at {w}x{h}"
+                    );
+                    assert_eq!(
+                        buf[(active_rect.right() - 1, active_rect.y)].symbol(),
+                        nf_icons.pill_right,
+                        "expected right Nerd Font pill cap on {tab:?} at {w}x{h}"
+                    );
+                }
+            }
+
+            // Clicking the rightmost edge of Settings button opens Settings cleanly in both modes.
+            let settings_rect = app.last_layout.as_ref().unwrap().settings_button_rect;
+            if settings_rect.width > 0 {
+                let _ = run_headless_events(
+                    &mut app,
+                    w,
+                    h,
+                    &[mouse(
+                        MouseEventKind::Down(MouseButton::Left),
+                        settings_rect.right().saturating_sub(1),
+                        settings_rect.y,
+                    )],
+                );
+                assert!(
+                    app.settings.open,
+                    "clicking Settings right edge failed at {w}x{h} {nerd_mode:?}"
+                );
+            }
+        }
+    }
 }

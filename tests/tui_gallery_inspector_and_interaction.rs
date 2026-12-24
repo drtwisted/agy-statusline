@@ -50,7 +50,9 @@ fn gallery_search_category_filtering_and_live_mock_updates() {
     let mut app = default_app();
     let initial_buf = run_headless_events(&mut app, 160, 45, &[]);
     let initial_text = harness::buffer_text(&initial_buf);
-    assert!(initial_text.contains("1. Agent State"));
+    assert!(initial_text.contains("1 \u{00b7} Agent State"));
+    assert!(initial_text.contains("\u{2315}"));
+    assert!(initial_text.contains('╭') && initial_text.contains('╯'));
     assert!(initial_text.contains("WORKING"));
 
     // Activate '/' search and type "git".
@@ -299,14 +301,14 @@ fn narrow_80x24_inspector_opens_as_overlay_preserving_title_and_bottom_and_dismi
     );
     assert!(app.inspector_overlay_open);
     let open_text = harness::buffer_text(&open_buf);
-    assert!(open_text.contains("[3] Inspector Overlay"));
+    assert!(open_text.contains("3 Inspector Overlay"));
     assert!(open_text.contains("Ref Title │"));
     assert!(open_text.contains("4 Live Preview"));
 
     // Dismiss with Tab.
     let after_tab = run_headless_events(&mut app, 80, 24, &[key(KeyCode::Tab)]);
     assert!(!app.inspector_overlay_open);
-    assert!(!harness::buffer_text(&after_tab).contains("[3] Inspector Overlay"));
+    assert!(!harness::buffer_text(&after_tab).contains("3 Inspector Overlay"));
     assert_eq!(app.active_tab, WorkbenchTab::StatusLine);
 
     // Click a widget on the Bottom Preview Bar -> overlay opens; Esc dismisses it.
@@ -323,12 +325,12 @@ fn narrow_80x24_inspector_opens_as_overlay_preserving_title_and_bottom_and_dismi
         )],
     );
     assert!(app.inspector_overlay_open);
-    assert!(harness::buffer_text(&open_from_bar).contains("[3] Inspector Overlay"));
+    assert!(harness::buffer_text(&open_from_bar).contains("3 Inspector Overlay"));
 
     let after_esc = run_headless_events(&mut app, 80, 24, &[key(KeyCode::Esc)]);
     assert!(!app.inspector_overlay_open);
     assert!(app.interaction.active.is_none());
-    assert!(!harness::buffer_text(&after_esc).contains("[3] Inspector Overlay"));
+    assert!(!harness::buffer_text(&after_esc).contains("3 Inspector Overlay"));
 }
 
 #[test]
@@ -428,8 +430,8 @@ fn click_activate_hover_swap_place_deselect_and_inspector_click_while_active() {
     let col2 = line_rect.x + u16::try_from(span2.start_col).unwrap();
     let row = line_rect.y;
 
-    // 1. Click widget A -> activates ([ACTIVE] shown, no [SWAP]/[PLACE]);
-    //    hover widget B -> shows [SWAP]; click B -> swaps with undo.
+    // 1. Click widget A -> activates (ACTIVE pill shown, no SWAP/PLACE);
+    //    hover widget B -> shows SWAP pill; click B -> swaps with undo.
     let active_buf = run_headless_events(
         &mut app,
         160,
@@ -437,9 +439,9 @@ fn click_activate_hover_swap_place_deselect_and_inspector_click_while_active() {
         &[mouse(MouseEventKind::Down(MouseButton::Left), col0, row)],
     );
     let active_text = harness::buffer_text(&active_buf);
-    assert!(active_text.contains("[ACTIVE]"));
-    assert!(!active_text.contains("[SWAP]"));
-    assert!(!active_text.contains("[PLACE]"));
+    assert!(active_text.contains(" ACTIVE "));
+    assert!(!active_text.contains(" SWAP "));
+    assert!(!active_text.contains(" PLACE "));
     assert_eq!(
         app.interaction.active,
         Some(ActiveItem::BarWidget {
@@ -454,7 +456,7 @@ fn click_activate_hover_swap_place_deselect_and_inspector_click_while_active() {
         45,
         &[mouse(MouseEventKind::Moved, col2, row)],
     );
-    assert!(harness::buffer_text(&hovered_buf).contains("[SWAP]"));
+    assert!(harness::buffer_text(&hovered_buf).contains(" SWAP "));
 
     let _ = run_headless_events(
         &mut app,
@@ -499,7 +501,7 @@ fn click_activate_hover_swap_place_deselect_and_inspector_click_while_active() {
             mouse(MouseEventKind::Moved, empty_col, row),
         ],
     );
-    assert!(harness::buffer_text(&place_hover_buf).contains("[PLACE]"));
+    assert!(harness::buffer_text(&place_hover_buf).contains(" PLACE "));
 
     let count_before = app.config.lines[0].widgets.len();
     let _ = run_headless_events(
@@ -829,9 +831,9 @@ fn shift_arrow_reordering_and_hover_feedback_preference_suppression() {
         ],
     );
     let swap_text = harness::buffer_text(&hover_swap_suppressed);
-    assert!(swap_text.contains("[ACTIVE]"));
-    assert!(!swap_text.contains("[SWAP]"));
-    assert!(!swap_text.contains("[PLACE]"));
+    assert!(swap_text.contains(" ACTIVE "));
+    assert!(!swap_text.contains(" SWAP "));
+    assert!(!swap_text.contains(" PLACE "));
 
     let hover_place_suppressed = run_headless_events(
         &mut app,
@@ -840,9 +842,9 @@ fn shift_arrow_reordering_and_hover_feedback_preference_suppression() {
         &[mouse(MouseEventKind::Moved, empty_col, row)],
     );
     let place_text = harness::buffer_text(&hover_place_suppressed);
-    assert!(place_text.contains("[ACTIVE]"));
-    assert!(!place_text.contains("[PLACE]"));
-    assert!(!place_text.contains("[SWAP]"));
+    assert!(place_text.contains(" ACTIVE "));
+    assert!(!place_text.contains(" PLACE "));
+    assert!(!place_text.contains(" SWAP "));
 }
 
 #[test]
@@ -905,14 +907,14 @@ fn inspector_label_gating_dynamic_tokens_badge_and_editing_with_undo() {
         .expect("tokens mode row");
 
     let split_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
-    assert!(harness::buffer_text(&split_buf).contains("label: [(none)]"));
+    assert!(harness::buffer_text(&split_buf).contains("label: (none)"));
 
     app.inspector.selected_row = mode_row;
     for expected_badge in [
-        "label: [tok (default)]",
-        "label: [in (default)]",
-        "label: [out (default)]",
-        "label: [cached (default)]",
+        "label: tok (default)",
+        "label: in (default)",
+        "label: out (default)",
+        "label: cached (default)",
     ] {
         let buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
         assert!(
@@ -936,12 +938,12 @@ fn inspector_label_gating_dynamic_tokens_badge_and_editing_with_undo() {
         .expect("CommonLabelReset row");
 
     let init_buf = run_headless_events(&mut app, 160, 45, &[]);
-    assert!(harness::buffer_text(&init_buf).contains("label: [ctx (default)]"));
+    assert!(harness::buffer_text(&init_buf).contains("label: ctx (default)"));
 
-    // Open label editor (pre-filled "ctx"), verify [ctx_] active capture, replace with "CTX".
+    // Open label editor (pre-filled "ctx"), verify ctx_ active capture, replace with "CTX".
     app.inspector.selected_row = label_row;
     let capturing_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
-    assert!(harness::buffer_text(&capturing_buf).contains("label: [ctx_]"));
+    assert!(harness::buffer_text(&capturing_buf).contains("label: ctx_"));
 
     let custom_buf = run_headless_events(
         &mut app,
@@ -958,9 +960,9 @@ fn inspector_label_gating_dynamic_tokens_badge_and_editing_with_undo() {
         ],
     );
     assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CTX"));
-    assert!(harness::buffer_text(&custom_buf).contains("label: [CTX]"));
+    assert!(harness::buffer_text(&custom_buf).contains("label: CTX"));
 
-    // Clear label to "" -> persists Some(""), displays [(hidden)], raw stays None.
+    // Clear label to "" -> persists Some(""), displays (hidden), raw stays None.
     app.inspector.selected_row = label_row;
     let hidden_buf = run_headless_events(
         &mut app,
@@ -976,28 +978,28 @@ fn inspector_label_gating_dynamic_tokens_badge_and_editing_with_undo() {
     );
     assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
     assert_eq!(app.config.lines[0].widgets[0].raw, None);
-    assert!(harness::buffer_text(&hidden_buf).contains("label: [(hidden)]"));
+    assert!(harness::buffer_text(&hidden_buf).contains("label: (hidden)"));
 
-    // Pressing 'l' on [Reset label] is a no-op; Enter resets label to None.
+    // Pressing 'l' on ( Reset label ) is a no-op; Enter resets label to None.
     app.inspector.selected_row = reset_row;
     let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
     assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
     let reset_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
     assert_eq!(app.config.lines[0].widgets[0].label, None);
-    assert!(harness::buffer_text(&reset_buf).contains("label: [ctx (default)]"));
+    assert!(harness::buffer_text(&reset_buf).contains("label: ctx (default)"));
 
     // Undo / redo steps cleanly across reset -> hidden -> custom.
     let undo1 = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
     assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
-    assert!(harness::buffer_text(&undo1).contains("label: [(hidden)]"));
+    assert!(harness::buffer_text(&undo1).contains("label: (hidden)"));
 
     let undo2 = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
     assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CTX"));
-    assert!(harness::buffer_text(&undo2).contains("label: [CTX]"));
+    assert!(harness::buffer_text(&undo2).contains("label: CTX"));
 
     let redo1 = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
     assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some(""));
-    assert!(harness::buffer_text(&redo1).contains("label: [(hidden)]"));
+    assert!(harness::buffer_text(&redo1).contains("label: (hidden)"));
 }
 
 #[test]
@@ -1023,7 +1025,7 @@ fn inspector_legacy_options_label_cleanup_and_cli_version_prefix_empty_override(
         .position(|r| matches!(r, InspectorRow::CommonLabel))
         .expect("CommonLabel");
     let cw_init = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
-    assert!(harness::buffer_text(&cw_init).contains("label: [old]"));
+    assert!(harness::buffer_text(&cw_init).contains("label: old"));
 
     app.inspector.selected_row = cw_label_row;
     let cw_edited = run_headless_events(
@@ -1042,9 +1044,9 @@ fn inspector_legacy_options_label_cleanup_and_cli_version_prefix_empty_override(
     );
     assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CW"));
     assert!(!app.config.lines[0].widgets[0].options.contains_key("label"));
-    assert!(harness::buffer_text(&cw_edited).contains("label: [CW]"));
+    assert!(harness::buffer_text(&cw_edited).contains("label: CW"));
 
-    // 2. Legacy session_clock: [Reset label] removes options["label"] and leaves label = None.
+    // 2. Legacy session_clock: ( Reset label ) removes options["label"] and leaves label = None.
     app.inspector.inspect_bar_widget(0, 1);
     let sc_rows = build_inspector_rows(&app);
     let sc_reset_row = sc_rows
@@ -1055,7 +1057,7 @@ fn inspector_legacy_options_label_cleanup_and_cli_version_prefix_empty_override(
     let sc_reset = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
     assert_eq!(app.config.lines[0].widgets[1].label, None);
     assert!(!app.config.lines[0].widgets[1].options.contains_key("label"));
-    assert!(harness::buffer_text(&sc_reset).contains("label: [(none)]"));
+    assert!(harness::buffer_text(&sc_reset).contains("label: (none)"));
 
     // 3. Empty-default widget (`model`): "AI" -> Some("AI"), clearing to "" -> None.
     app.inspector.inspect_bar_widget(0, 2);
@@ -1112,7 +1114,7 @@ fn inspector_legacy_options_label_cleanup_and_cli_version_prefix_empty_override(
         app.config.lines[0].widgets[3].options.get("prefix"),
         Some(&json!(""))
     );
-    assert!(harness::buffer_text(&cleared_buf).contains("[<v>]"));
+    assert!(harness::buffer_text(&cleared_buf).contains("Prefix: (v)"));
 
     let restored_buf = run_headless_events(
         &mut app,
@@ -1129,7 +1131,7 @@ fn inspector_legacy_options_label_cleanup_and_cli_version_prefix_empty_override(
             .options
             .contains_key("prefix")
     );
-    assert!(harness::buffer_text(&restored_buf).contains("[v]"));
+    assert!(harness::buffer_text(&restored_buf).contains("Prefix: v"));
 }
 
 #[test]
@@ -1185,36 +1187,36 @@ fn inspector_quota_notice_footer_and_dynamic_default_label_transitions() {
     assert!(norm_5h.contains(
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
-    assert!(text_5h.contains("label: [5h (default)]"));
+    assert!(text_5h.contains("label: 5h (default)"));
     assert!(text_5h.contains("5h 84% (3h15m)"));
 
-    // Step `window` -> "weekly": notice stays visible, CommonLabel updates to [7d (default)].
+    // Step `window` -> "weekly": notice stays visible, CommonLabel updates to 7d (default).
     let buf_weekly = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
     let text_weekly = harness::buffer_text(&buf_weekly);
     let norm_weekly = inspector_norm_text(&app, &buf_weekly);
     assert!(norm_weekly.contains(
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
-    assert!(text_weekly.contains("label: [7d (default)]"));
+    assert!(text_weekly.contains("label: 7d (default)"));
     assert!(text_weekly.contains("7d 79% (4d)"));
 
-    // Step `window` -> "any": CommonLabel updates to [quota (default)].
+    // Step `window` -> "any": CommonLabel updates to quota (default).
     let buf_any = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
     let text_any = harness::buffer_text(&buf_any);
     let norm_any = inspector_norm_text(&app, &buf_any);
     assert!(norm_any.contains(
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
-    assert!(text_any.contains("label: [quota (default)]"));
+    assert!(text_any.contains("label: quota (default)"));
     assert!(text_any.contains("quota 79% (4d)"));
 
-    // Switch `selection` -> "all" with `window`="any": CommonLabel updates to [(none)].
+    // Switch `selection` -> "all" with `window`="any": CommonLabel updates to (none).
     app.inspector.selected_row = selection_row;
     let buf_all = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('h'))]);
     let text_all = harness::buffer_text(&buf_all);
     let norm_all = inspector_norm_text(&app, &buf_all);
     assert!(norm_all.contains("How quota buckets are chosen from payload.quota."));
-    assert!(text_all.contains("label: [(none)]"));
+    assert!(text_all.contains("label: (none)"));
 
     // Move selection onto CommonLabel -> footer displays label override/hide/reset guidance.
     app.inspector.selected_row = label_row;
@@ -1247,7 +1249,7 @@ fn inspector_draft_vs_placed_headers_and_duplicate_action_pair_5h_and_weekly_quo
     let placed_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let placed_text = harness::buffer_text(&placed_buf);
     assert!(placed_text.contains("Placed: Quota (Line 1 #2)"));
-    assert!(placed_text.contains("[+ Duplicate]"));
+    assert!(placed_text.contains("( + Duplicate )"));
     assert!(!placed_text.contains("[Apply]"));
 
     // Selected row 0 is `[+ Duplicate]`; Enter inserts clone at slot #3 and advances focus.
@@ -1296,7 +1298,7 @@ fn inspector_draft_vs_placed_headers_and_duplicate_action_pair_5h_and_weekly_quo
     let title_buf = run_headless_events(&mut app, 160, 45, &[]);
     let title_text = harness::buffer_text(&title_buf);
     assert!(title_text.contains("Placed: Model (Title #1)"));
-    assert!(title_text.contains("[+ Duplicate]"));
+    assert!(title_text.contains("( + Duplicate )"));
 
     let dup_title_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
     assert_eq!(app.config.title.widgets.len(), 2);
@@ -1348,7 +1350,7 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
 
     let default_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let default_insp = inspector_pane_text(&app, &default_buf);
-    assert!(default_insp.contains("Icon: < Default (\u{f135}) >"));
+    assert!(default_insp.contains("Icon: \u{2039} Default (\u{f135}) \u{203a}"));
     assert!(default_insp.contains("\u{f135} WORKING"));
     assert!(default_insp.contains("Default uses Nerd Font glyph when enabled"));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
@@ -1360,7 +1362,7 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
         Some(&json!(""))
     );
     let none_insp = inspector_pane_text(&app, &none_buf);
-    assert!(none_insp.contains("Icon: < None >"));
+    assert!(none_insp.contains("Icon: \u{2039} None \u{203a}"));
     assert!(!none_insp.contains('\u{f135}'));
     assert!(none_insp.contains("WORKING"));
     assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
@@ -1372,7 +1374,7 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
         Some(&json!("●"))
     );
     let custom_insp = inspector_pane_text(&app, &custom_buf);
-    assert!(custom_insp.contains("Icon: < ● >"));
+    assert!(custom_insp.contains("Icon: \u{2039} ● \u{203a}"));
     assert!(custom_insp.contains("● WORKING"));
     assert!(!custom_insp.contains('\u{f135}'));
     assert!(
@@ -1388,13 +1390,13 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
         app.config.lines[0].widgets[0].options.get("icon"),
         Some(&json!(""))
     );
-    assert!(inspector_pane_text(&app, &back_none_buf).contains("Icon: < None >"));
+    assert!(inspector_pane_text(&app, &back_none_buf).contains("Icon: \u{2039} None \u{203a}"));
     assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
 
     let back_default_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('h'))]);
     assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
     let back_default_insp = inspector_pane_text(&app, &back_default_buf);
-    assert!(back_default_insp.contains("Icon: < Default (\u{f135}) >"));
+    assert!(back_default_insp.contains("Icon: \u{2039} Default (\u{f135}) \u{203a}"));
     assert!(back_default_insp.contains("\u{f135} WORKING"));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
 
@@ -1404,7 +1406,7 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
         app.config.lines[0].widgets[0].options.get("icon"),
         Some(&json!(""))
     );
-    assert!(inspector_pane_text(&app, &undo_none).contains("Icon: < None >"));
+    assert!(inspector_pane_text(&app, &undo_none).contains("Icon: \u{2039} None \u{203a}"));
     assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
 
     let undo_custom = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
@@ -1412,18 +1414,18 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
         app.config.lines[0].widgets[0].options.get("icon"),
         Some(&json!("●"))
     );
-    assert!(inspector_pane_text(&app, &undo_custom).contains("Icon: < ● >"));
+    assert!(inspector_pane_text(&app, &undo_custom).contains("Icon: \u{2039} ● \u{203a}"));
 
     let redo_none = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
     assert_eq!(
         app.config.lines[0].widgets[0].options.get("icon"),
         Some(&json!(""))
     );
-    assert!(inspector_pane_text(&app, &redo_none).contains("Icon: < None >"));
+    assert!(inspector_pane_text(&app, &redo_none).contains("Icon: \u{2039} None \u{203a}"));
 
     let redo_default = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
     assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
-    assert!(inspector_pane_text(&app, &redo_default).contains("Icon: < Default (\u{f135}) >"));
+    assert!(inspector_pane_text(&app, &redo_default).contains("Icon: \u{2039} Default (\u{f135}) \u{203a}"));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
 
     // 6. `context_bar` (no default_nerd_icon) shows `Default` even with NerdFontMode::On;
@@ -1435,13 +1437,13 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
         .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
         .expect("context_bar icon row");
     let cb_buf = run_headless_events(&mut app, 160, 45, &[]);
-    assert!(inspector_pane_text(&app, &cb_buf).contains("Icon: < Default >"));
+    assert!(inspector_pane_text(&app, &cb_buf).contains("Icon: \u{2039} Default \u{203a}"));
 
     app.config.globals.nerd_font = NerdFontMode::Off;
     app.inspector.inspect_bar_widget(0, 0);
     app.inspector.selected_row = icon_row;
     let nf_off_buf = run_headless_events(&mut app, 160, 45, &[]);
-    assert!(inspector_pane_text(&app, &nf_off_buf).contains("Icon: < Default >"));
+    assert!(inspector_pane_text(&app, &nf_off_buf).contains("Icon: \u{2039} Default \u{203a}"));
 
     // 7. Non-icon OptionGlyph (`custom_symbol`) preserves legacy cycling behavior.
     app.inspector.inspect_bar_widget(0, 2);
@@ -1451,13 +1453,13 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
         .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "symbol", .. }))
         .expect("custom_symbol symbol row");
     let sym_buf = run_headless_events(&mut app, 160, 45, &[]);
-    assert!(inspector_pane_text(&app, &sym_buf).contains("Symbol: < * >"));
+    assert!(inspector_pane_text(&app, &sym_buf).contains("Symbol: \u{2039} * \u{203a}"));
     let sym_step_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
     assert_eq!(
         app.config.lines[0].widgets[2].options.get("symbol"),
         Some(&json!("|"))
     );
-    assert!(inspector_pane_text(&app, &sym_step_buf).contains("Symbol: < | >"));
+    assert!(inspector_pane_text(&app, &sym_step_buf).contains("Symbol: \u{2039} | \u{203a}"));
 }
 
 #[test]
@@ -1527,4 +1529,142 @@ fn readonly_reference_rows_ignore_clicks_and_hovers_across_status_line_and_windo
     );
     assert_eq!(app.config.lines, lines_before);
     assert!(app.interaction.is_active());
+}
+
+#[test]
+fn option_a_rounded_gallery_and_semantic_inspector_controls_with_colors() {
+    use agy_statusline::config::NerdFontMode;
+    use agy_statusline::tui::TuiIcons;
+    use ratatui::style::{Color, Modifier};
+
+    let mut app = default_app();
+    // Place `git_status` (exposes OptionBool, OptionMultiSelectItem, CommonTriBool, HideConditionRow).
+    app.config.lines[0].widgets = vec![WidgetInstance::new(widget_ids::GIT_STATUS)];
+    app.inspector.inspect_bar_widget(0, 0);
+
+    // 1. Verify Gallery rounded cards, `⌕` search, soft pill category bar, and Window Title Strip.
+    let buf_sl = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+    let text_sl = harness::buffer_text(&buf_sl);
+    assert!(text_sl.contains('╭') && text_sl.contains('╮') && text_sl.contains('╰') && text_sl.contains('╯'));
+    assert!(!text_sl.contains('┌') && !text_sl.contains('┐') && !text_sl.contains('└') && !text_sl.contains('┘'));
+    assert!(text_sl.contains("\u{2315} Search (/):"));
+    assert!(text_sl.contains("\u{25cf} All"));
+    assert!(text_sl.contains("\u{2500}\u{2500} Git Status Options"));
+    assert!(text_sl.contains("\u{2500}\u{2500} Common Styling"));
+    assert!(text_sl.contains("( + Duplicate )"));
+    assert!(text_sl.contains("( \u{00d7} Remove )"));
+
+    // Verify OptionBool renders color-coded semantic switch (`(─●) On` in green+bold vs `(○─) Off`).
+    let rows = build_inspector_rows(&app);
+    let bool_idx = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::OptionBool { .. }))
+        .expect("OptionBool row");
+    let bool_rect = app
+        .inspector
+        .row_rects
+        .iter()
+        .find(|(idx, _)| *idx == bool_idx)
+        .expect("OptionBool rect")
+        .1;
+    let bool_row_text: String = (bool_rect.x..bool_rect.right())
+        .map(|x| buf_sl[(x, bool_rect.y)].symbol())
+        .collect();
+    assert!(
+        bool_row_text.contains("(\u{2500}\u{25cf}) On")
+            || bool_row_text.contains("(\u{25cb}\u{2500}) Off"),
+        "expected semantic switch in row: {bool_row_text:?}"
+    );
+    // Toggle OptionBool and verify color-coded green+bold ON vs dark-gray OFF.
+    app.inspector.selected_row = bool_idx;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('2'))]); // unfocus row highlight
+    let buf_unfocused = run_headless_events(&mut app, 160, 45, &[]);
+    let on_col = (bool_rect.x..bool_rect.right())
+        .find(|&x| buf_unfocused[(x, bool_rect.y)].symbol() == "\u{25cf}");
+    if let Some(x) = on_col {
+        assert_eq!(buf_unfocused[(x, bool_rect.y)].fg, Color::Green);
+        assert!(
+            buf_unfocused[(x, bool_rect.y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+    }
+
+    // Verify CommonTriBool (`◐ Inherit` -> `● On` green+bold -> `○ Off` dark gray).
+    let bold_idx = rows
+        .iter()
+        .position(|r| {
+            matches!(
+                r,
+                InspectorRow::CommonTriBool {
+                    field: TriBoolField::Bold,
+                    ..
+                }
+            )
+        })
+        .expect("Bold row");
+    app.inspector.selected_row = bold_idx;
+    let tri_inherit_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let bold_rect = app
+        .inspector
+        .row_rects
+        .iter()
+        .find(|(idx, _)| *idx == bold_idx)
+        .expect("Bold rect")
+        .1;
+    let inherit_text: String = (bold_rect.x..bold_rect.right())
+        .map(|x| tri_inherit_buf[(x, bold_rect.y)].symbol())
+        .collect();
+    assert!(inherit_text.contains("\u{25d0} Inherit"));
+
+    // Cycle Bold -> Some(true) (`● On` green+bold) -> Some(false) (`○ Off` dark gray).
+    let tri_on_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[key(KeyCode::Char('3')), key(KeyCode::Enter), key(KeyCode::Char('2'))],
+    );
+    let on_x = (bold_rect.x..bold_rect.right())
+        .find(|&x| tri_on_buf[(x, bold_rect.y)].symbol() == "\u{25cf}")
+        .expect("● glyph on Bold=On");
+    assert_eq!(tri_on_buf[(on_x, bold_rect.y)].fg, Color::Green);
+    assert!(tri_on_buf[(on_x, bold_rect.y)].modifier.contains(Modifier::BOLD));
+
+    let tri_off_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[key(KeyCode::Char('3')), key(KeyCode::Enter), key(KeyCode::Char('2'))],
+    );
+    let off_x = (bold_rect.x..bold_rect.right())
+        .find(|&x| tri_off_buf[(x, bold_rect.y)].symbol() == "\u{25cb}")
+        .expect("○ glyph on Bold=Off");
+    assert_eq!(tri_off_buf[(off_x, bold_rect.y)].fg, Color::DarkGray);
+
+    // Verify HideConditionRow check-circles (`◉` green+bold vs `○` dark gray) and Nerd Font glyphs.
+    let hide_idx = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::HideConditionRow { .. }))
+        .expect("HideConditionRow");
+    app.inspector.selected_row = hide_idx;
+    let hide_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let hide_text = harness::buffer_text(&hide_buf);
+    assert!(hide_text.contains('\u{25c9}') || hide_text.contains('\u{25cb}'));
+
+    // Verify Window Title Strip renders rounded corners and soft pills without square-bracket chips.
+    app.set_tab(WorkbenchTab::WindowTitle);
+    let wt_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let wt_text = harness::buffer_text(&wt_buf);
+    assert!(wt_text.contains("Window Title Strip"));
+    assert!(wt_text.contains('╭') && wt_text.contains('╯'));
+    assert!(!wt_text.contains("[1:"));
+
+    // Verify NerdFontMode::On renders Nerd Font switch & check-circle glyphs in Inspector.
+    app.set_tab(WorkbenchTab::StatusLine);
+    app.config.globals.nerd_font = NerdFontMode::On;
+    app.inspector.selected_row = bool_idx;
+    let nf_icons = TuiIcons::for_nerd_font(true);
+    let nf_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let nf_text = harness::buffer_text(&nf_buf);
+    assert!(nf_text.contains(nf_icons.toggle_on) || nf_text.contains(nf_icons.toggle_off));
 }

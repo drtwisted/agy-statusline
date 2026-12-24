@@ -94,7 +94,8 @@ fn settings_entry_dismissal_footer_hint_and_close_buttons() {
     let mut app = default_app();
     let initial_buf = run_headless_events(&mut app, 120, 35, &[]);
     let initial_text = harness::buffer_text(&initial_buf);
-    assert!(initial_text.contains("[Settings]"));
+    assert!(initial_text.contains(" Settings "));
+    assert!(!initial_text.contains("[Settings]"));
     assert!(initial_text.contains(", Settings"));
     assert!(!app.settings.open);
 
@@ -104,7 +105,8 @@ fn settings_entry_dismissal_footer_hint_and_close_buttons() {
     assert!(!app.should_quit);
     let open_text = harness::buffer_text(&open_buf);
     assert!(open_text.contains("Settings"));
-    assert!(open_text.contains("[Close]"));
+    assert!(open_text.contains("( \u{00d7} Close )"));
+    assert!(open_text.contains('╭') && open_text.contains('╯'));
     assert!(open_text.contains("4 Live Preview"));
     let layout = app.last_layout.as_ref().expect("layout");
     assert!(app.settings.window_rect.bottom() <= layout.bottom_bar.y);
@@ -270,7 +272,7 @@ fn settings_e9_global_styling_updates_live_preview_and_supports_undo_redo() {
     assert_eq!(app.config.globals.default_separator.as_deref(), Some(" · "));
     assert!(app.is_dirty());
     let sep_text = harness::buffer_text(&sep_buf);
-    assert!(sep_text.contains(" *"));
+    assert!(sep_text.contains(" \u{2022}"));
     let updated_preview = &harness::buffer_lines(&sep_buf)[preview_y];
     assert_ne!(updated_preview, &initial_preview);
     assert!(updated_preview.contains('·'));
@@ -606,7 +608,8 @@ fn settings_renders_cleanly_across_all_responsive_breakpoints_and_resize_guard()
         assert!(app.settings.window_rect.y >= layout.middle_area.y);
         let text = harness::buffer_text(&buf);
         assert!(text.contains("Settings"));
-        assert!(text.contains("[Close]"));
+        assert!(text.contains("( \u{00d7} Close )"));
+        assert!(text.contains('╭') && text.contains('╯'));
         assert!(text.contains("4 Live Preview") || text.contains("4 Preview"));
     }
 
@@ -623,12 +626,14 @@ fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo()
     let mut app = default_app();
     let nf_icons = TuiIcons::for_nerd_font(true);
 
-    // Default RenderOptions + NerdFontMode::Auto stays strictly ASCII.
+    // Default RenderOptions + NerdFontMode::Auto stays in UTF-8 rounded mode (no Nerd Font glyphs).
     let ascii_buf = run_headless_events(&mut app, 120, 35, &[]);
     let ascii_text = harness::buffer_text(&ascii_buf);
     assert!(!app.resolved_nerd_font());
-    assert!(ascii_text.contains("[Status Line]"));
-    assert!(ascii_text.contains("[Settings]"));
+    assert!(ascii_text.contains(" Status Line "));
+    assert!(ascii_text.contains(" Settings "));
+    assert!(!ascii_text.contains("[Status Line]"));
+    assert!(!ascii_text.contains("[Settings]"));
     assert!(!ascii_text.contains(nf_icons.tab_status_line));
     assert!(!ascii_text.contains(nf_icons.search));
 
@@ -642,11 +647,11 @@ fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo()
     assert!(app.is_dirty());
 
     let nf_text = harness::buffer_text(&nf_buf);
-    assert!(nf_text.contains("Nerd Font: < On >"));
+    assert!(nf_text.contains("Nerd Font: \u{2039} On \u{203a}"));
     assert!(nf_text.contains(nf_icons.tab_status_line));
     assert!(nf_text.contains(nf_icons.tab_settings));
     assert!(nf_text.contains(nf_icons.search));
-    assert!(nf_text.contains(nf_icons.unchecked));
+    assert!(nf_text.contains(nf_icons.toggle_off));
     assert!(nf_text.contains(nf_icons.pointer));
 
     // Step to GlobalUseThemeBg and toggle Transparent -> Solid.
@@ -657,19 +662,22 @@ fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo()
         &[key(KeyCode::Char('j')), key(KeyCode::Char(' '))],
     );
     assert!(app.config.globals.use_theme_bg);
-    assert!(harness::buffer_text(&bg_buf).contains("Theme BG: < Solid >"));
+    assert!(harness::buffer_text(&bg_buf).contains(&format!("Theme BG: {} Solid", nf_icons.toggle_on)));
 
-    // Undo Theme BG -> Transparent, then Undo Nerd Font -> Auto (reverts chrome back to ASCII).
+    // Undo Theme BG -> Transparent, then Undo Nerd Font -> Auto (reverts chrome back to UTF-8).
     let undo_bg_buf = run_headless_events(&mut app, 120, 35, &[ctrl_key('z')]);
     assert!(!app.config.globals.use_theme_bg);
-    assert!(harness::buffer_text(&undo_bg_buf).contains("Theme BG: < Transparent >"));
+    assert!(
+        harness::buffer_text(&undo_bg_buf)
+            .contains(&format!("Theme BG: {} Transparent", nf_icons.toggle_off))
+    );
     assert!(app.resolved_nerd_font());
 
     let undo_nf_buf = run_headless_events(&mut app, 120, 35, &[ctrl_key('z')]);
     assert_eq!(app.config.globals.nerd_font, NerdFontMode::Auto);
     assert!(!app.resolved_nerd_font());
     let reverted_text = harness::buffer_text(&undo_nf_buf);
-    assert!(reverted_text.contains("Nerd Font: < Auto >"));
+    assert!(reverted_text.contains("Nerd Font: \u{2039} Auto \u{203a}"));
     assert!(!reverted_text.contains(nf_icons.tab_status_line));
 
     // Redo Nerd Font -> On restores Nerd Font TUI chrome immediately.
@@ -706,4 +714,83 @@ fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo()
     assert_eq!(app.config.globals.nerd_font, NerdFontMode::On);
     let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('-'))]);
     assert_eq!(app.config.globals.nerd_font, NerdFontMode::Auto);
+}
+
+#[test]
+fn option_a_settings_rounded_modal_and_all_seven_semantic_switches() {
+    use ratatui::style::{Color, Modifier};
+
+    let mut app = default_app();
+    let open_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char(','))]);
+    let text = harness::buffer_text(&open_buf);
+
+    // Rounded modal corners, soft close pill, hairline section dividers, and ‹ › steppers.
+    let win = app.settings.window_rect;
+    assert_eq!(open_buf[(win.x, win.y)].symbol(), "╭");
+    assert_eq!(open_buf[(win.right() - 1, win.y)].symbol(), "╮");
+    assert_eq!(open_buf[(win.x, win.bottom() - 1)].symbol(), "╰");
+    assert_eq!(open_buf[(win.right() - 1, win.bottom() - 1)].symbol(), "╯");
+    assert!(text.contains("( \u{00d7} Close )"));
+    assert!(text.contains("\u{2500}\u{2500} Workbench Preferences"));
+    assert!(text.contains("\u{2500}\u{2500} Global Status Line Styling (E9)"));
+    assert!(text.contains("\u{2039} Auto \u{203a}"));
+
+    // Verify all 7 binary toggles render as color-coded semantic switches and toggle cleanly.
+    let all_seven = [
+        SettingsRow::PrefWelcomeDismissed,
+        SettingsRow::PrefDragAndDrop,
+        SettingsRow::PrefHoverFeedback,
+        SettingsRow::GlobalUseThemeBg,
+        SettingsRow::GlobalBold,
+        SettingsRow::GlobalMinimalist,
+        SettingsRow::GlobalInheritColors,
+    ];
+    for target in &all_seven {
+        let idx = row_index(target);
+        app.settings.selected_row = idx;
+        let before_buf = run_headless_events(&mut app, 160, 45, &[]);
+        let row_rect = app
+            .settings
+            .row_rects
+            .iter()
+            .find(|(i, _)| *i == idx)
+            .expect("settings binary row rect")
+            .1;
+        let before_row: String = (row_rect.x..row_rect.right())
+            .map(|x| before_buf[(x, row_rect.y)].symbol())
+            .collect();
+        let was_on = before_row.contains("(\u{2500}\u{25cf})");
+        let was_off = before_row.contains("(\u{25cb}\u{2500})");
+        assert!(
+            was_on ^ was_off,
+            "expected semantic switch glyph on {target:?}, got: {before_row:?}"
+        );
+
+        let after_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char(' '))]);
+        let after_row: String = (row_rect.x..row_rect.right())
+            .map(|x| after_buf[(x, row_rect.y)].symbol())
+            .collect();
+        if was_off {
+            assert!(after_row.contains("(\u{2500}\u{25cf})"), "expected ON on {target:?}");
+            let dot_x = (row_rect.x..row_rect.right())
+                .find(|&x| after_buf[(x, row_rect.y)].symbol() == "\u{25cf}")
+                .expect("● glyph");
+            assert_eq!(after_buf[(dot_x, row_rect.y)].fg, Color::Green);
+            assert!(
+                after_buf[(dot_x, row_rect.y)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+        } else {
+            assert!(after_row.contains("(\u{25cb}\u{2500})"), "expected OFF on {target:?}");
+        }
+    }
+
+    // Also verify Nerd Font mode renders 1-cell Nerd Font toggle glyphs (\u{f205}/\u{f204}).
+    app.config.globals.nerd_font = NerdFontMode::On;
+    let nf_icons = TuiIcons::for_nerd_font(true);
+    let nf_buf = run_headless_events(&mut app, 160, 45, &[]);
+    let nf_text = harness::buffer_text(&nf_buf);
+    assert!(nf_text.contains(nf_icons.toggle_on));
+    assert!(nf_text.contains(nf_icons.toggle_off));
 }

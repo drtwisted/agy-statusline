@@ -62,12 +62,14 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert_eq!(layout.middle_area.y, 1);
 
         let text = harness::buffer_text(terminal.backend().buffer());
-        assert!(text.contains("[1]"));
-        assert!(text.contains("[2] Status Line"));
+        assert!(text.contains(" 1 "));
+        assert!(text.contains("2 Status Line"));
         assert!(!text.contains("Wide Split (3-col)"));
-        assert!(text.contains("[3] Property Inspector"));
+        assert!(text.contains("3 Property Inspector"));
         assert!(!text.contains("Title:"));
         assert!(text.contains("4 Live Preview"));
+        assert!(text.contains('╭') && text.contains('╮') && text.contains('╰') && text.contains('╯'));
+        assert!(!text.contains('┌') && !text.contains('┐') && !text.contains('└') && !text.contains('┘'));
         assert!(layout.title_preview_rect.is_none());
         assert!(layout.ref_preview_rects.is_empty());
     }
@@ -85,9 +87,10 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert!(insp.width >= 38);
 
         let text = harness::buffer_text(terminal.backend().buffer());
-        assert!(text.contains("[2] Status Line"));
+        assert!(text.contains("2 Status Line"));
         assert!(!text.contains("Medium Split (2-col)"));
-        assert!(text.contains("[3] Property Inspector"));
+        assert!(text.contains("3 Property Inspector"));
+        assert!(text.contains('╭') && text.contains('╯'));
     }
 
     // 80x24 -> NarrowOverlay (2-col, overlay inspector toggled on demand)
@@ -102,7 +105,7 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert!(layout.inspector_pane.is_none());
 
         let text_closed = harness::buffer_text(terminal.backend().buffer());
-        assert!(text_closed.contains("[2] Status Line"));
+        assert!(text_closed.contains("2 Status Line"));
         assert!(!text_closed.contains("Narrow Overlay (2-col)"));
         assert!(!text_closed.contains("Title:"));
         assert!(text_closed.contains("4 Live Preview") || text_closed.contains("4 Preview"));
@@ -119,7 +122,7 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         );
         assert!(app.inspector_overlay_open);
         assert!(app.last_layout.as_ref().unwrap().inspector_pane.is_some());
-        assert!(harness::buffer_text(&open_buf).contains("[3] Inspector Overlay"));
+        assert!(harness::buffer_text(&open_buf).contains("3 Inspector Overlay"));
 
         let closed_buf = run_headless_events(
             &mut app,
@@ -128,7 +131,7 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
             &[Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))],
         );
         assert!(!app.inspector_overlay_open);
-        assert!(!harness::buffer_text(&closed_buf).contains("[3] Inspector Overlay"));
+        assert!(!harness::buffer_text(&closed_buf).contains("3 Inspector Overlay"));
     }
 
     // 60x20 -> CompactOverlay (1-col, overlay inspector)
@@ -144,11 +147,12 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         let lines = harness::buffer_lines(terminal.backend().buffer());
         assert_eq!(lines.len(), 20);
         let text = lines.join("\n");
-        assert!(text.contains("[2] Status Line"));
+        assert!(text.contains("2 Status Line"));
         assert!(!text.contains("Compact Overlay (1-col)"));
         assert!(!text.contains("Title:"));
         assert!(text.contains("4 Preview") || text.contains("4 Live Preview"));
-        assert!(text.contains("[+L] [-L] [Cl] [X]"));
+        assert!(text.contains(" +L ") && text.contains(" -L ") && text.contains(" Cl ") && text.contains(" X "));
+        assert!(!text.contains("[+L]"));
     }
 
     // 40x12 -> CompactOverlay with strict tab separation: Status Line only on Status Line, Title only on Window Title
@@ -353,7 +357,7 @@ fn line_actions_and_undo_redo_work_via_mouse_and_keyboard() {
     assert_eq!(app.config.lines.len(), 2);
     assert_eq!(app.selected_line, 1);
     assert!(app.is_dirty());
-    assert!(harness::buffer_text(&buf_added).contains(" *"));
+    assert!(harness::buffer_text(&buf_added).contains(" \u{2022}"));
 
     // Select line 0, click [Clone] -> 3 lines
     app.select_line(0);
@@ -518,14 +522,17 @@ fn nerd_font_top_bar_tab_and_settings_hit_rects_align_with_rendered_icons() {
     let buf = run_headless_events(&mut app, 120, 35, &[]);
     let text = harness::buffer_text(&buf);
     assert!(text.contains(&format!(
-        "[{}Status Line]",
-        icons.tab_prefix(WorkbenchTab::StatusLine)
+        "{} {}Status Line {}",
+        icons.pill_left,
+        icons.tab_prefix(WorkbenchTab::StatusLine),
+        icons.pill_right
     )));
     assert!(text.contains(&format!(
-        "[{}Themes]",
+        " {}Themes ",
         icons.tab_prefix(WorkbenchTab::Themes)
     )));
-    assert!(text.contains(&format!("[{}Settings]", icons.settings_prefix())));
+    assert!(text.contains(&format!(" {}Settings", icons.settings_prefix())));
+    assert!(!text.contains("[Settings]"));
 
     let layout = app.last_layout.as_ref().expect("layout");
     assert!(layout.show_tab_icons);

@@ -93,7 +93,8 @@ fn welcome_startup_live_preview_hooks_and_suppression_across_relaunch() {
     let initial_text = harness::buffer_text(&initial_buf);
     assert!(initial_text.contains("Welcome to agy-statusline Live Workbench"));
     assert!(initial_text.contains("Starter Preset:"));
-    assert!(initial_text.contains("○ Don't show again"));
+    assert!(initial_text.contains("Don't show again: (\u{25cb}\u{2500}) Off"));
+    assert!(initial_text.contains('╭') && initial_text.contains('╯'));
     assert!(initial_text.contains("flaky"));
     assert!(initial_text.contains("tmux"));
     assert!(initial_text.contains("SSH"));
@@ -142,7 +143,7 @@ fn welcome_startup_live_preview_hooks_and_suppression_across_relaunch() {
     );
     assert!(app.welcome.staged_preview.is_some());
     assert_eq!(app.config, original_cfg);
-    assert!(harness::buffer_text(&preview_buf).contains("[PREVIEW:"));
+    assert!(harness::buffer_text(&preview_buf).contains(" PREVIEW:"));
 
     // Navigate to "Don't show again", check it, then move to [Start Editing] and press Enter.
     let dismiss_idx = rows
@@ -263,7 +264,7 @@ fn themes_tab_live_previews_hovers_auto_reverts_and_applies_with_diagnostics() {
     let f4_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
     let f4_text = harness::buffer_text(&f4_buf);
     assert_eq!(app.active_tab, WorkbenchTab::Themes);
-    assert!(f4_text.contains("[PREVIEW:"));
+    assert!(f4_text.contains(" PREVIEW:"));
     assert!(f4_text.contains("Ocean"));
     assert!(f4_text.contains("broken.json"));
     assert_eq!(app.config, original);
@@ -298,7 +299,7 @@ fn themes_tab_live_previews_hovers_auto_reverts_and_applies_with_diagnostics() {
         45,
         &[mouse(MouseEventKind::Moved, ocean_rect.x + 2, ocean_rect.y)],
     );
-    assert!(harness::buffer_text(&hover_buf).contains("[PREVIEW: Ocean]"));
+    assert!(harness::buffer_text(&hover_buf).contains(" PREVIEW: Ocean "));
     assert_eq!(app.config, original);
     assert!(!app.is_dirty());
 
@@ -306,7 +307,7 @@ fn themes_tab_live_previews_hovers_auto_reverts_and_applies_with_diagnostics() {
     let left_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Tab)]);
     assert_ne!(app.active_tab, WorkbenchTab::Themes);
     assert!(app.themes.staged_preview.is_none());
-    assert!(!harness::buffer_text(&left_buf).contains("[PREVIEW:"));
+    assert!(!harness::buffer_text(&left_buf).contains(" PREVIEW:"));
     assert_eq!(app.effective_preview_config(), &original);
 
     // Return via F4, select Ocean and `Lines + Title` scope, then Apply with Enter.
@@ -343,7 +344,7 @@ fn themes_tab_live_previews_hovers_auto_reverts_and_applies_with_diagnostics() {
             key(KeyCode::Enter),
         ],
     );
-    assert!(!harness::buffer_text(&applied_buf).contains("[PREVIEW:"));
+    assert!(!harness::buffer_text(&applied_buf).contains(" PREVIEW:"));
     assert!(app.prefs().welcome_dismissed);
     assert_eq!(app.config.title.separator.as_deref(), Some(" :: "));
     assert_ne!(app.config.lines, original.lines);
@@ -554,7 +555,7 @@ fn host_tab_surfaces_stale_hook_warning_and_repoints_to_current_exe_on_activate(
     let stale_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(7))]);
     let stale_text = harness::buffer_text(&stale_buf);
     assert!(stale_text.contains("hook.command_stale"));
-    assert!(stale_text.contains("[Point statusLine Hook to Current Binary]"));
+    assert!(stale_text.contains("( Point statusLine Hook to Current Binary )"));
     let details_rect = app
         .last_layout
         .as_ref()
@@ -574,7 +575,7 @@ fn host_tab_surfaces_stale_hook_warning_and_repoints_to_current_exe_on_activate(
     let refreshed_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
     let refreshed_text = harness::buffer_text(&refreshed_buf);
     assert!(!refreshed_text.contains("hook.command_stale"));
-    assert!(refreshed_text.contains("[Install / Update statusLine Hook]"));
+    assert!(refreshed_text.contains("( \u{2713} Install / Update statusLine Hook )"));
 
     let disk: Value =
         serde_json::from_str(&fs::read_to_string(&host_settings_path).unwrap()).unwrap();
@@ -692,8 +693,8 @@ fn import_export_v2_safety_confirmation_f8_recovery_quit_guard_and_help() {
     // 4. Dirty Quit Guard: Cancel stays open, Save & Quit saves and exits.
     let quit_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('q'))]);
     assert!(!app.should_quit);
-    assert!(harness::buffer_text(&quit_buf).contains("[Save & Quit]"));
-    assert!(harness::buffer_text(&quit_buf).contains("[Discard & Quit]"));
+    assert!(harness::buffer_text(&quit_buf).contains("( Save & Quit )"));
+    assert!(harness::buffer_text(&quit_buf).contains("( Discard & Quit )"));
     let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Esc)]);
     assert!(!app.should_quit);
     assert!(!app.dialogs.is_open());
@@ -931,10 +932,10 @@ fn welcome_nerd_font_selector_updates_chrome_staged_preview_and_host_badges() {
     let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
     assert!(app.welcome.open);
 
-    // Default RenderOptions + Auto renders plain ASCII in Welcome & top bar.
+    // Default RenderOptions + Auto renders UTF-8 rounded controls (no Nerd Font glyphs) in Welcome & top bar.
     let ascii_buf = run_headless_events(&mut app, 120, 35, &[]);
     let ascii_text = harness::buffer_text(&ascii_buf);
-    assert!(ascii_text.contains("Nerd Font: < Auto >"));
+    assert!(ascii_text.contains("Nerd Font: \u{2039} Auto \u{203a}"));
     assert!(!ascii_text.contains(nf_icons.tab_status_line));
 
     // Pick a StarterPreset first ("Default"), then click right half of WelcomeRow::NerdFont -> On.
@@ -980,8 +981,8 @@ fn welcome_nerd_font_selector_updates_chrome_staged_preview_and_host_badges() {
     );
     assert!(app.resolved_nerd_font());
     let nf_text = harness::buffer_text(&nf_buf);
-    assert!(nf_text.contains("Nerd Font: < On >"));
-    assert!(nf_text.contains(nf_icons.unchecked));
+    assert!(nf_text.contains("Nerd Font: \u{2039} On \u{203a}"));
+    assert!(nf_text.contains(nf_icons.toggle_off));
     assert!(nf_text.contains(nf_icons.tab_status_line));
 
     // Dismiss Welcome via [Start Editing] -> NerdFontMode::On remains active.
@@ -1013,7 +1014,7 @@ fn welcome_nerd_font_selector_updates_chrome_staged_preview_and_host_badges() {
     let host_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(7))]);
     let host_text = harness::buffer_text(&host_buf);
     assert!(host_text.contains(nf_icons.tab_host));
-    assert!(host_text.contains(nf_icons.unchecked));
+    assert!(host_text.contains(nf_icons.toggle_off));
     assert!(
         host_text.contains(nf_icons.status_ok)
             || host_text.contains(nf_icons.status_warn)
@@ -1043,15 +1044,15 @@ fn themes_kind_filtering_five_dot_swatches_bg_toggle_and_color_apply() {
     let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
     let original = app.config.clone();
 
-    // Open [Themes] via F4 -> shows live filter tabs & counts.
+    // Open [Themes] via F4 -> shows live soft-pill filter tabs & counts.
     let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
     let init_text = harness::buffer_text(&init_buf);
     assert_eq!(app.themes.filter_kind, ThemeFilterKind::All);
-    assert!(init_text.contains("[All (26)]"));
-    assert!(init_text.contains("[Layout (6)]"));
-    assert!(init_text.contains("[Color (16)]"));
-    assert!(init_text.contains("[Compound (4)]"));
-    assert!(init_text.contains("[BG: Transparent]"));
+    assert!(init_text.contains(" \u{25cf} All (26) "));
+    assert!(init_text.contains(" Layout (6) "));
+    assert!(init_text.contains(" Color (16) "));
+    assert!(init_text.contains(" Compound (4) "));
+    assert!(init_text.contains("BG: (\u{25cb}\u{2500}) Transparent"));
 
     // Verify `h`/`l`/`s` still cycle apply scope while `f`/`F` cycle kind filters.
     let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('s'))]);
@@ -1089,9 +1090,9 @@ fn themes_kind_filtering_five_dot_swatches_bg_toggle_and_color_apply() {
             .iter()
             .all(|(idx, _)| app.themes.catalog.presets[*idx].kind == ThemeKind::Color)
     );
-    assert!(color_text.contains("[Color]"));
+    assert!(color_text.contains("Color "));
     assert!(color_text.contains("● ● ● ● ●"));
-    assert!(color_text.contains("Palette Swatches:"));
+    assert!(color_text.contains("\u{2500}\u{2500} Palette Swatches"));
     assert!(color_text.contains("FG:"));
     assert!(color_text.contains("BG:"));
     assert!(color_text.contains("Crit:"));
@@ -1133,7 +1134,7 @@ fn themes_kind_filtering_five_dot_swatches_bg_toggle_and_color_apply() {
         app.effective_preview_config().globals.use_theme_bg,
         "staged preview must reflect Solid Theme BG immediately"
     );
-    assert!(harness::buffer_text(&solid_buf).contains("[BG: Solid]"));
+    assert!(harness::buffer_text(&solid_buf).contains("BG: (\u{2500}\u{25cf}) Solid"));
     assert_eq!(solid_buf[(dot_cols[0], kw_rect.y)].bg, expected_kw_bg);
 
     // Ctrl+Z undoes Theme BG, Ctrl+Y redoes it, clicking bg_toggle_rect toggles back to Transparent.
@@ -1143,19 +1144,19 @@ fn themes_kind_filtering_five_dot_swatches_bg_toggle_and_color_apply() {
         !app.effective_preview_config().globals.use_theme_bg,
         "staged preview must reflect undone Transparent Theme BG immediately"
     );
-    assert!(harness::buffer_text(&undo_buf).contains("[BG: Transparent]"));
+    assert!(harness::buffer_text(&undo_buf).contains("BG: (\u{25cb}\u{2500}) Transparent"));
     let redo_buf = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
     assert!(app.config.globals.use_theme_bg);
     assert!(
         app.effective_preview_config().globals.use_theme_bg,
         "staged preview must reflect redone Solid Theme BG immediately"
     );
-    assert!(harness::buffer_text(&redo_buf).contains("[BG: Solid]"));
+    assert!(harness::buffer_text(&redo_buf).contains("BG: (\u{2500}\u{25cf}) Solid"));
     let bg_rect = app.themes.bg_toggle_rect;
     let toggle_buf = run_headless_events(&mut app, 160, 45, &[click_rect_center(bg_rect)]);
     assert!(!app.config.globals.use_theme_bg);
     assert!(!app.effective_preview_config().globals.use_theme_bg);
-    assert!(harness::buffer_text(&toggle_buf).contains("[BG: Transparent]"));
+    assert!(harness::buffer_text(&toggle_buf).contains("BG: (\u{25cb}\u{2500}) Transparent"));
 
     // Enable Nerd Font (`On`) and refresh staged preview -> swatch dots render using `●` (`\u{25cf}`).
     app.config.globals.nerd_font = NerdFontMode::On;
@@ -1239,9 +1240,9 @@ fn welcome_composes_starter_layout_and_color_live_and_commits_atomically() {
     app.welcome.selected_row = color_idx;
     let composed_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Right)]);
     let composed_text = harness::buffer_text(&composed_buf);
-    assert!(composed_text.contains("Starter Preset: < Compact >"));
-    assert!(composed_text.contains("Starter Color: < Kanagawa Wave >"));
-    assert!(composed_text.contains("[PREVIEW: Compact + Kanagawa Wave]"));
+    assert!(composed_text.contains("Starter Preset:  \u{2039} Compact \u{203a} "));
+    assert!(composed_text.contains("Starter Color:  \u{2039} Kanagawa Wave \u{203a} "));
+    assert!(composed_text.contains(" PREVIEW: Compact + Kanagawa Wave "));
     assert_eq!(app.config, original);
     assert_eq!(
         app.effective_preview_config().globals.palette,
