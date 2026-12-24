@@ -695,3 +695,186 @@ fn separated_preview_reference_toggle_readonly_isolation_and_themes_auto_reveal(
         }
     );
 }
+
+#[test]
+fn phase2_tight_caps_mock_ref_toolbar_and_themes_rows_across_viewports() {
+    use agy_statusline::config::palette_kanagawa_wave;
+    use agy_statusline::render::ResolvedColorLevel;
+    use agy_statusline::tui::color_spec_to_ratatui;
+    use ratatui::style::Color;
+
+    let nf_icons = TuiIcons::for_nerd_font(true);
+    let viewports = [(160, 45), (120, 35), (80, 24), (60, 20), (40, 12)];
+
+    for (w, h) in viewports {
+        // Capture OFF rects & verify zero BMP PUA cap glyphs.
+        let mut app_off = default_app();
+        app_off.config.globals.nerd_font = NerdFontMode::Off;
+        app_off.settings.open = true;
+        let buf_off = run_headless_events(&mut app_off, w, h, &[]);
+        let off_text = harness::buffer_text(&buf_off);
+        assert!(
+            !off_text.contains(nf_icons.pill_left) && !off_text.contains(nf_icons.pill_right),
+            "unexpected Nerd Font pill cap in OFF mode at {w}x{h}"
+        );
+        let off_layout = app_off.last_layout.clone().expect("off layout");
+
+        // Capture ON rects & verify tight rounded caps across top strip, Mock, Ref, and toolbar.
+        let mut app_on = default_app();
+        app_on.config.globals.nerd_font = NerdFontMode::On;
+        app_on.settings.open = true;
+        let buf_on = run_headless_events(&mut app_on, w, h, &[]);
+        let on_layout = app_on.last_layout.clone().expect("on layout");
+
+        // Top strip `1` focus pill, active tab, and open `Settings` pill have tight caps.
+        assert_eq!(buf_on[(0, 0)].symbol(), nf_icons.pill_left);
+        assert_eq!(buf_on[(1, 0)].symbol(), "1");
+        assert_eq!(buf_on[(2, 0)].symbol(), nf_icons.pill_right);
+
+        let active_tab_r = on_layout
+            .tab_rects
+            .iter()
+            .find(|(t, _)| *t == WorkbenchTab::StatusLine)
+            .expect("active tab")
+            .1;
+        assert_eq!(buf_on[(active_tab_r.x, active_tab_r.y)].symbol(), nf_icons.pill_left);
+        assert_eq!(
+            buf_on[(active_tab_r.right() - 1, active_tab_r.y)].symbol(),
+            nf_icons.pill_right
+        );
+
+        let settings_r = on_layout.settings_button_rect;
+        if settings_r.width >= 10 {
+            assert_eq!(buf_on[(settings_r.x, settings_r.y)].symbol(), nf_icons.pill_left);
+            assert_eq!(
+                buf_on[(settings_r.right() - 1, settings_r.y)].symbol(),
+                nf_icons.pill_right
+            );
+        }
+
+        // Fixed 22-col Mock selector on wide/medium viewports (`160x45`, `120x35`).
+        if w >= 120 {
+            assert_eq!(on_layout.mock_prev_rect.width, 1);
+            assert_eq!(on_layout.mock_badge_rect.width, 14);
+            assert_eq!(on_layout.mock_next_rect.width, 1);
+            assert_eq!(on_layout.mock_prev_rect, off_layout.mock_prev_rect);
+            assert_eq!(on_layout.mock_badge_rect, off_layout.mock_badge_rect);
+            assert_eq!(on_layout.mock_next_rect, off_layout.mock_next_rect);
+
+            // Cycle to ToolConfirm and HighContext; adjacent arrow/Ref rects must not shift.
+            let orig_prev = on_layout.mock_prev_rect;
+            let orig_next = on_layout.mock_next_rect;
+            let orig_ref = on_layout.ref_toggle_rect;
+            app_on.settings.open = false;
+            app_on.mock_scenario = MockScenario::ToolConfirm;
+            let tc_buf = run_headless_events(&mut app_on, w, h, &[]);
+            let tc_layout = app_on.last_layout.as_ref().expect("tc layout");
+            assert_eq!(tc_layout.mock_prev_rect, orig_prev);
+            assert_eq!(tc_layout.mock_next_rect, orig_next);
+            assert_eq!(tc_layout.ref_toggle_rect, orig_ref);
+            let tc_badge: String = (tc_layout.mock_badge_rect.x..tc_layout.mock_badge_rect.right())
+                .map(|x| tc_buf[(x, tc_layout.mock_badge_rect.y)].symbol())
+                .collect();
+            assert_eq!(tc_badge, format!("{}Tool Confirm{}", nf_icons.pill_left, nf_icons.pill_right));
+
+            app_on.mock_scenario = MockScenario::HighContext;
+            let hc_buf = run_headless_events(&mut app_on, w, h, &[]);
+            let hc_layout = app_on.last_layout.as_ref().expect("hc layout");
+            assert_eq!(hc_layout.mock_prev_rect, orig_prev);
+            assert_eq!(hc_layout.mock_next_rect, orig_next);
+            assert_eq!(hc_layout.ref_toggle_rect, orig_ref);
+            let hc_badge: String = (hc_layout.mock_badge_rect.x..hc_layout.mock_badge_rect.right())
+                .map(|x| hc_buf[(x, hc_layout.mock_badge_rect.y)].symbol())
+                .collect();
+            assert_eq!(hc_badge, format!("{}High Context{}", nf_icons.pill_left, nf_icons.pill_right));
+        } else if on_layout.mock_badge_rect.width >= 4 {
+            assert_eq!(
+                buf_on[(on_layout.mock_badge_rect.x, on_layout.mock_badge_rect.y)].symbol(),
+                nf_icons.pill_left
+            );
+            assert_eq!(
+                buf_on[(
+                    on_layout.mock_badge_rect.right() - 1,
+                    on_layout.mock_badge_rect.y
+                )]
+                .symbol(),
+                nf_icons.pill_right
+            );
+        }
+
+        // Reference toggle tight caps (or uncapped 2-col `○R` at ultra-narrow widths).
+        let ref_r = on_layout.ref_toggle_rect;
+        if ref_r.width >= 6 {
+            assert_eq!(buf_on[(ref_r.x, ref_r.y)].symbol(), nf_icons.pill_left);
+            assert_eq!(buf_on[(ref_r.right() - 1, ref_r.y)].symbol(), nf_icons.pill_right);
+        } else if ref_r.width == 2 {
+            let ref_str: String = (ref_r.x..ref_r.right())
+                .map(|x| buf_on[(x, ref_r.y)].symbol())
+                .collect();
+            assert_eq!(ref_str, "○R");
+        }
+
+        // All preview toolbar buttons have tight rounded caps.
+        for &(_, btn_r) in &on_layout.line_action_rects {
+            assert_eq!(buf_on[(btn_r.x, btn_r.y)].symbol(), nf_icons.pill_left);
+            assert_eq!(buf_on[(btn_r.right() - 1, btn_r.y)].symbol(), nf_icons.pill_right);
+        }
+
+        // Themes tab active kind filter, active scope pill, and right-capped selected preset row.
+        let mut themes_app = default_app();
+        themes_app.config.globals.nerd_font = NerdFontMode::On;
+        themes_app.config.globals.use_theme_bg = true;
+        themes_app.config.globals.color_level = agy_statusline::config::ColorLevel::Truecolor;
+        themes_app.set_tab(WorkbenchTab::Themes);
+        let kw_idx = themes_app
+            .themes
+            .catalog
+            .presets
+            .iter()
+            .position(|p| p.id == "kanagawa-wave")
+            .expect("kanagawa-wave");
+        themes_app.themes.selected_preset = kw_idx;
+        let themes_buf = run_headless_events(&mut themes_app, w, h, &[]);
+
+        if h >= 16 && !themes_app.themes.filter_rects.is_empty() {
+            let (_, all_r) = themes_app.themes.filter_rects[0];
+            assert_eq!(themes_buf[(all_r.x, all_r.y)].symbol(), nf_icons.pill_left);
+            assert_eq!(
+                themes_buf[(all_r.right() - 1, all_r.y)].symbol(),
+                nf_icons.pill_right
+            );
+        }
+        if h >= 16 && !themes_app.themes.scope_rects.is_empty() {
+            let (_, s0_r) = themes_app.themes.scope_rects[0];
+            assert_eq!(themes_buf[(s0_r.x, s0_r.y)].symbol(), nf_icons.pill_left);
+            assert_eq!(
+                themes_buf[(s0_r.right() - 1, s0_r.y)].symbol(),
+                nf_icons.pill_right
+            );
+        }
+        if let Some((_, kw_r)) = themes_app
+            .themes
+            .preset_rects
+            .iter()
+            .find(|(idx, _)| *idx == kw_idx)
+        {
+            let cap_cell = &themes_buf[(kw_r.right() - 1, kw_r.y)];
+            assert_eq!(cap_cell.symbol(), nf_icons.pill_right);
+            assert_eq!(cap_cell.fg, Color::DarkGray);
+            assert_eq!(cap_cell.bg, Color::Reset);
+            let expected_bg = color_spec_to_ratatui(
+                palette_kanagawa_wave().bg.unwrap(),
+                ResolvedColorLevel::Truecolor,
+            )
+            .unwrap();
+            let has_swatch_bg = (kw_r.x..kw_r.right() - 1).any(|x| {
+                themes_buf[(x, kw_r.y)].symbol() == nf_icons.swatch_dot
+                    && themes_buf[(x, kw_r.y)].bg == expected_bg
+            });
+            assert!(
+                has_swatch_bg,
+                "expected 5-dot swatch bg preserved on selected Themes row at {w}x{h}"
+            );
+        }
+    }
+}
