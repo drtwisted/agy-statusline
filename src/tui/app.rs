@@ -24,7 +24,7 @@ use crate::render::{
 use crate::tui::color_picker::{ColorPickerState, ColorPickerTarget};
 use crate::tui::gallery::GalleryState;
 use crate::tui::icons::TuiIcons;
-use crate::tui::inspector::{ColorPickerMode, ColorSlot, InspectorState, InspectorTarget};
+use crate::tui::inspector::{ColorSlot, InspectorState, InspectorTarget};
 use crate::tui::interaction::{InteractionState, TitleHitSpan};
 use crate::tui::layout::WorkbenchLayout;
 use crate::widgets::{MockScenario, WidgetRegistry};
@@ -406,22 +406,12 @@ pub enum TextCapture {
         /// Row index inside the built Inspector row list.
         row_index: usize,
     },
-    /// Typing a `#RRGGBB` truecolor hex value inside the Inspector color picker.
-    InspectorHexColor {
-        /// Row index inside the built Inspector row list.
-        row_index: usize,
-    },
     /// Typing `config.title.separator` inside the Inspector.
     TitleSeparator,
     /// Typing `config.title.max_length` inside the Inspector.
     TitleMaxLength,
     /// Typing `config.globals.default_separator` inside the Settings window.
     SettingsDefaultSeparator,
-    /// Typing a `#RRGGBB` truecolor hex value for a global color inside the Settings window.
-    SettingsHexColor {
-        /// Target global color slot (`Fg` or `Bg`).
-        slot: GlobalColorSlot,
-    },
     /// Typing a file path inside the Import/Export modal dialog.
     DialogPath,
 }
@@ -450,10 +440,8 @@ pub struct SettingsState {
     pub close_button_rect: Rect,
     /// Last rendered clickable row rectangles `(row_index, Rect)`.
     pub row_rects: Vec<(usize, Rect)>,
-    /// Active color picker mode (`Basic16` / `Ansi256` / `TruecolorHex`).
-    pub color_mode: ColorPickerMode,
-    /// Last hex validation error message, if any.
-    pub hex_error: Option<String>,
+    /// Last rendered clickable `( × )` clear pill rectangles for global color rows.
+    pub color_clear_rects: Vec<(GlobalColorSlot, Rect)>,
     /// Cached row count from the most recent build.
     pub last_row_count: usize,
     /// Cached visible row capacity from the most recent draw.
@@ -469,8 +457,7 @@ impl Default for SettingsState {
             window_rect: Rect::default(),
             close_button_rect: Rect::default(),
             row_rects: Vec::new(),
-            color_mode: ColorPickerMode::Basic16,
-            hex_error: None,
+            color_clear_rects: Vec::new(),
             last_row_count: 0,
             last_visible_rows: 1,
         }
@@ -542,6 +529,22 @@ impl SettingsState {
                     && row < r.bottom()
             })
             .map(|(idx, _)| *idx)
+    }
+
+    /// Hit-tests `color_clear_rects` at `(col, row)`.
+    #[must_use]
+    pub fn hit_test_color_clear(&self, col: u16, row: u16) -> Option<GlobalColorSlot> {
+        self.color_clear_rects
+            .iter()
+            .find(|(_, r)| {
+                r.width > 0
+                    && r.height > 0
+                    && col >= r.x
+                    && col < r.right()
+                    && row >= r.y
+                    && row < r.bottom()
+            })
+            .map(|(slot, _)| *slot)
     }
 }
 
@@ -1607,8 +1610,6 @@ impl WorkbenchApp {
     pub fn cancel_text_capture(&mut self) {
         self.text_capture = TextCapture::None;
         self.text_buffer.clear();
-        self.inspector.hex_error = None;
-        self.settings.hex_error = None;
     }
 
     /// Opens the dedicated Settings window and focuses its first interactive row.
@@ -1619,19 +1620,14 @@ impl WorkbenchApp {
         self.settings.open = true;
         self.settings.selected_row = 1;
         self.settings.scroll_offset = 0;
-        self.settings.hex_error = None;
     }
 
     /// Closes the dedicated Settings window and cancels any active Settings text input.
     pub fn close_settings(&mut self) {
-        if matches!(
-            self.text_capture,
-            TextCapture::SettingsDefaultSeparator | TextCapture::SettingsHexColor { .. }
-        ) {
+        if self.text_capture == TextCapture::SettingsDefaultSeparator {
             self.cancel_text_capture();
         }
         self.settings.open = false;
-        self.settings.hex_error = None;
     }
 
     /// Toggles the dedicated Settings window open or closed.

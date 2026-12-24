@@ -16,8 +16,8 @@ use crate::tui::dialogs::{
 };
 use crate::tui::host_tab::{handle_host_click, handle_host_key};
 use crate::tui::inspector::{
-    InspectorRow, InspectorTarget, apply_inspector_row, build_inspector_rows, commit_text_capture,
-    handle_inspector_click,
+    InspectorRow, InspectorTarget, apply_inspector_row, build_inspector_rows,
+    clear_inspector_color_row, commit_text_capture, handle_inspector_click,
 };
 use crate::tui::interaction::{
     ActiveItem, HoverTarget, execute_activation_or_target, handle_mouse_drag, handle_mouse_move,
@@ -25,8 +25,9 @@ use crate::tui::interaction::{
     reorder_bar_widget_by_delta, reorder_title_widget_by_delta, resolve_hover_target,
 };
 use crate::tui::settings::{
-    SettingsRow, apply_settings_row, build_settings_rows, commit_settings_text_capture,
-    handle_settings_click, jump_settings_bottom, jump_settings_top, move_settings_row,
+    SettingsRow, apply_settings_row, build_settings_rows, clear_settings_color_row,
+    commit_settings_text_capture, handle_settings_click, jump_settings_bottom, jump_settings_top,
+    move_settings_row,
 };
 use crate::tui::themes::{handle_themes_click, handle_themes_key, move_theme_selection};
 use crate::tui::welcome::{
@@ -247,10 +248,7 @@ fn handle_text_capture_key(app: &mut WorkbenchApp, key: KeyEvent, ctrl: bool, al
                 sync_inspector_to_gallery(app);
             } else if app.text_capture == TextCapture::DialogPath {
                 commit_dialog_text_capture(app);
-            } else if matches!(
-                app.text_capture,
-                TextCapture::SettingsDefaultSeparator | TextCapture::SettingsHexColor { .. }
-            ) {
+            } else if app.text_capture == TextCapture::SettingsDefaultSeparator {
                 commit_settings_text_capture(app);
             } else {
                 commit_text_capture(app);
@@ -368,6 +366,9 @@ fn dispatch_section_key(app: &mut WorkbenchApp, code: KeyCode, uses_overlay: boo
                 }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     apply_inspector_row(app, app.inspector.selected_row, 0);
+                }
+                KeyCode::Backspace | KeyCode::Delete => {
+                    clear_inspector_color_row(app, app.inspector.selected_row);
                 }
                 _ => {}
             }
@@ -991,12 +992,8 @@ fn handle_settings_key(app: &mut WorkbenchApp, code: KeyCode) {
             Some(SettingsRow::GlobalDefaultSeparator) => {
                 app.mutate_config(|cfg| cfg.globals.default_separator = None);
             }
-            Some(SettingsRow::GlobalColorValue { slot }) => {
-                let slot = *slot;
-                app.mutate_config(|cfg| match slot {
-                    crate::tui::app::GlobalColorSlot::Fg => cfg.globals.fg = None,
-                    crate::tui::app::GlobalColorSlot::Bg => cfg.globals.bg = None,
-                });
+            Some(SettingsRow::GlobalColorRow { slot }) => {
+                clear_settings_color_row(app, *slot);
             }
             _ => {}
         },
@@ -1015,8 +1012,6 @@ const fn settings_row_supports_stepper(row: Option<&SettingsRow>) -> bool {
                 | SettingsRow::GlobalColorLevel
                 | SettingsRow::GlobalNumberFormatMode
                 | SettingsRow::GlobalNumberFormatDecimals
-                | SettingsRow::GlobalColorMode
-                | SettingsRow::GlobalColorValue { .. }
         )
     )
 }

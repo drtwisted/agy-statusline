@@ -9,13 +9,10 @@ use ratatui::widgets::{Clear, Paragraph};
 use crate::config::{ColorLevel, ColorSpec, Config, NerdFontMode, NumberFormatMode};
 use crate::render::{ResolvedColorLevel, display_width_plain};
 use crate::tui::app::{GlobalColorSlot, SettingsState, TextCapture, WorkbenchApp, WorkbenchTab};
+use crate::tui::color_picker::ColorPickerTarget;
 use crate::tui::icons::TuiIcons;
-use crate::tui::inspector::{
-    ColorPickerMode, format_color_display, format_color_for_hex_input, parse_hex_color,
-    step_color_value,
-};
+use crate::tui::inspector::format_compact_color_row;
 use crate::tui::interaction::rect_contains;
-use crate::tui::render_bridge::color_spec_to_ratatui;
 use crate::tui::style::{
     action_pill_span, rounded_block, section_divider_line, semantic_switch_spans, stepper_text,
 };
@@ -76,15 +73,8 @@ pub enum SettingsRow {
     GlobalMinimalist,
     /// `config.globals.inherit_colors` checkbox.
     GlobalInheritColors,
-    /// Color picker mode selector (`Basic 16` / `ANSI 256` / `#RRGGBB`) for global colors.
-    GlobalColorMode,
-    /// Global `fg` or `bg` color value stepper / `#RRGGBB` input trigger.
-    GlobalColorValue {
-        /// Target global color slot.
-        slot: GlobalColorSlot,
-    },
-    /// Clears global `fg` or `bg` color override back to `None`.
-    GlobalColorClear {
+    /// Single compact rounded swatch row for global `fg` or `bg` color.
+    GlobalColorRow {
         /// Target global color slot.
         slot: GlobalColorSlot,
     },
@@ -138,17 +128,10 @@ pub fn build_settings_rows() -> Vec<SettingsRow> {
         SettingsRow::GlobalBold,
         SettingsRow::GlobalMinimalist,
         SettingsRow::GlobalInheritColors,
-        SettingsRow::GlobalColorMode,
-        SettingsRow::GlobalColorValue {
+        SettingsRow::GlobalColorRow {
             slot: GlobalColorSlot::Fg,
         },
-        SettingsRow::GlobalColorClear {
-            slot: GlobalColorSlot::Fg,
-        },
-        SettingsRow::GlobalColorValue {
-            slot: GlobalColorSlot::Bg,
-        },
-        SettingsRow::GlobalColorClear {
+        SettingsRow::GlobalColorRow {
             slot: GlobalColorSlot::Bg,
         },
         SettingsRow::SectionHeader("v2 Global Extension Slots (Read-only)".to_owned()),
@@ -314,7 +297,6 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
                     .default_separator
                     .clone()
                     .unwrap_or_default();
-                app.settings.hex_error = None;
                 return false;
             }
             let step = if delta < 0 { -1isize } else { 1isize };
@@ -373,33 +355,24 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
         SettingsRow::GlobalInheritColors => app.mutate_config(|cfg| {
             cfg.globals.inherit_colors = !cfg.globals.inherit_colors;
         }),
-        SettingsRow::GlobalColorMode => {
-            let step = if delta < 0 { -1 } else { 1 };
-            app.settings.color_mode = app.settings.color_mode.step(step);
-            app.settings.hex_error = None;
-            false
-        }
-        SettingsRow::GlobalColorValue { slot } => {
-            if app.settings.color_mode == ColorPickerMode::TruecolorHex && delta == 0 {
-                let cur = get_global_color(&app.config, slot)
-                    .map(format_color_for_hex_input)
-                    .unwrap_or_else(|| String::from("#"));
-                app.text_capture = TextCapture::SettingsHexColor { slot };
-                app.text_buffer = cur;
-                app.settings.hex_error = None;
+        SettingsRow::GlobalColorRow { slot } => {
+            if delta != 0 {
                 return false;
             }
-            let step = if delta < 0 { -1isize } else { 1isize };
-            let mode = app.settings.color_mode;
-            app.mutate_config(|cfg| {
-                let cur = get_global_color(cfg, slot);
-                let next = step_color_value(cur, mode, step);
-                set_global_color(cfg, slot, Some(next));
-            })
+            let title = match slot {
+                GlobalColorSlot::Fg => "Global Foreground",
+                GlobalColorSlot::Bg => "Global Background",
+            };
+            let current = get_global_color(&app.config, slot);
+            app.open_color_picker(
+                ColorPickerTarget::Settings {
+                    slot,
+                    title: title.to_owned(),
+                },
+                current,
+            );
+            false
         }
-        SettingsRow::GlobalColorClear { slot } => app.mutate_config(|cfg| {
-            set_global_color(cfg, slot, None);
-        }),
         SettingsRow::V2GlobalSlot { label, .. } => {
             app.status_message = Some(format!("{label} is a read-only v2 extension slot in v1"));
             false
@@ -411,7 +384,15 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
     }
 }
 
-/// Commits an active Settings inline text capture (`SettingsDefaultSeparator` or `SettingsHexColor`).
+/// Clears a global color slot (`config.globals.fg` or `bg`) back to `None` (`Inherit`) as a
+/// single undoable mutation (no-op if already `None`).
+pub fn clear_settings_color_row(app: &mut WorkbenchApp, slot: GlobalColorSlot) -> bool {
+    app.mutate_config(|cfg| {
+        set_global_color(cfg, slot, None);
+    })
+}
+
+/// Commits an active Settings inline text capture (`SettingsDefaultSeparator`).
 /// Returns `true` if `app.config` was mutated.
 pub fn commit_settings_text_capture(app: &mut WorkbenchApp) -> bool {
     let capture = std::mem::take(&mut app.text_capture);
@@ -425,17 +406,6 @@ pub fn commit_settings_text_capture(app: &mut WorkbenchApp) -> bool {
                 Some(buffer)
             };
         }),
-        TextCapture::SettingsHexColor { slot } => {
-            let Some(color) = parse_hex_color(&buffer) else {
-                app.settings.hex_error = Some("Expected #RRGGBB hex".to_owned());
-                app.status_message = Some("Invalid color: expected #RRGGBB hex".to_owned());
-                return false;
-            };
-            app.settings.hex_error = None;
-            app.mutate_config(|cfg| {
-                set_global_color(cfg, slot, Some(color));
-            })
-        }
         other => {
             app.text_capture = other;
             app.text_buffer = buffer;
@@ -454,6 +424,14 @@ pub fn handle_settings_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool
 
     if !rect_contains(app.settings.window_rect, col, row) {
         return false;
+    }
+
+    if let Some(slot) = app.settings.hit_test_color_clear(col, row) {
+        if let Some(row_idx) = app.settings.hit_test_row(col, row) {
+            app.settings.selected_row = row_idx;
+        }
+        clear_settings_color_row(app, slot);
+        return true;
     }
 
     let Some(row_idx) = app.settings.hit_test_row(col, row) else {
@@ -489,6 +467,7 @@ pub fn handle_settings_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool
 /// live preview remains visible beneath it.
 pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, middle_area: Rect) {
     app.settings.row_rects.clear();
+    app.settings.color_clear_rects.clear();
     app.settings.close_button_rect = Rect::default();
 
     if middle_area.width < 10 || middle_area.height < 4 {
@@ -588,15 +567,35 @@ pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, mid
         }
 
         let selected = row_idx == app.settings.selected_row;
-        let mut line = format_settings_row(
-            row,
-            row_idx,
-            &rows,
-            app,
-            level,
-            selected,
-            usize::from(inner.width),
-        );
+        let mut line = if let SettingsRow::GlobalColorRow { slot } = row {
+            let label = match slot {
+                GlobalColorSlot::Fg => "Global Foreground",
+                GlobalColorSlot::Bg => "Global Background",
+            };
+            let color = get_global_color(&app.config, *slot);
+            let icons = app.icons();
+            let prefix = icons.row_prefix(selected);
+            let (line, clear_offset, clear_w) =
+                format_compact_color_row(prefix, label, color, level, icons, selected);
+            let clear_x = row_rect.x.saturating_add(clear_offset);
+            if clear_x < row_rect.right() {
+                let clamped_w = clear_w.min(row_rect.right().saturating_sub(clear_x));
+                if clamped_w > 0 {
+                    app.settings.color_clear_rects.push((
+                        *slot,
+                        Rect {
+                            x: clear_x,
+                            y: row_y,
+                            width: clamped_w,
+                            height: 1,
+                        },
+                    ));
+                }
+            }
+            line
+        } else {
+            format_settings_row(row, app, level, selected, usize::from(inner.width))
+        };
         if selected {
             lift_dark_gray_fg(&mut line);
         }
@@ -617,8 +616,6 @@ fn sync_staged_theme_preview_if_active(app: &mut WorkbenchApp, changed: bool) {
 
 fn format_settings_row(
     row: &SettingsRow,
-    row_idx: usize,
-    rows: &[SettingsRow],
     app: &WorkbenchApp,
     level: ResolvedColorLevel,
     selected: bool,
@@ -783,76 +780,13 @@ fn format_settings_row(
             "Inherit Colors",
             key_style,
         ),
-        SettingsRow::GlobalColorMode => Line::from(vec![
-            Span::styled(format!("{prefix}Color Picker Mode: "), key_style),
-            Span::styled(stepper_text(app.settings.color_mode.label()), val_style),
-        ]),
-        SettingsRow::GlobalColorValue { slot } => {
+        SettingsRow::GlobalColorRow { slot } => {
             let label = match slot {
-                GlobalColorSlot::Fg => "Global Foreground (fg)",
-                GlobalColorSlot::Bg => "Global Background (bg)",
+                GlobalColorSlot::Fg => "Global Foreground",
+                GlobalColorSlot::Bg => "Global Background",
             };
-            let editing_hex = app.text_capture == TextCapture::SettingsHexColor { slot: *slot };
             let color = get_global_color(&app.config, *slot);
-            let display = if editing_hex {
-                format!("{}_", app.text_buffer)
-            } else {
-                color.map_or_else(|| "none".to_owned(), format_color_display)
-            };
-            let swatch = color.and_then(|c| color_spec_to_ratatui(c, level));
-            let swatch_style = swatch.map_or(val_style, |c| {
-                Style::default().fg(c).add_modifier(Modifier::BOLD)
-            });
-            let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
-            if !editing_hex && let Some(c) = swatch {
-                spans.push(Span::styled(
-                    format!("{} ", icons.swatch_dot),
-                    Style::default().fg(c),
-                ));
-            }
-            spans.push(Span::styled(
-                display,
-                if editing_hex {
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    swatch_style
-                },
-            ));
-            let show_error_here = row_idx == app.settings.selected_row
-                || !matches!(
-                    rows.get(app.settings.selected_row),
-                    Some(SettingsRow::GlobalColorValue { .. })
-                );
-            if show_error_here
-                && app.settings.color_mode == ColorPickerMode::TruecolorHex
-                && let Some(err) = &app.settings.hex_error
-            {
-                spans.push(Span::styled(
-                    format!(" ({err})"),
-                    Style::default().fg(Color::LightRed),
-                ));
-            }
-            Line::from(spans)
-        }
-        SettingsRow::GlobalColorClear { slot } => {
-            let label = match slot {
-                GlobalColorSlot::Fg => "Clear Global fg",
-                GlobalColorSlot::Bg => "Clear Global bg",
-            };
-            Line::from(vec![
-                Span::raw(prefix),
-                action_pill_span(
-                    &format!("\u{00d7} {label}"),
-                    if selected {
-                        Color::Gray
-                    } else {
-                        Color::DarkGray
-                    },
-                    false,
-                ),
-            ])
+            format_compact_color_row(prefix, label, color, level, icons, selected).0
         }
         SettingsRow::V2GlobalSlot { label, value } => Line::from(vec![
             Span::styled(format!("{prefix}{label}: "), key_style),
@@ -1074,43 +1008,64 @@ mod tests {
         let mut app = test_app();
         app.open_settings();
 
-        // Basic16 -> Ansi256 -> TruecolorHex for Global fg.
-        let fg_row = row_index(&SettingsRow::GlobalColorValue {
+        // Single GlobalColorRow for Fg and Bg.
+        let fg_row = row_index(&SettingsRow::GlobalColorRow {
             slot: GlobalColorSlot::Fg,
         });
-        let mode_row = row_index(&SettingsRow::GlobalColorMode);
-        assert!(apply_settings_row(&mut app, fg_row, 1));
+        let bg_row = row_index(&SettingsRow::GlobalColorRow {
+            slot: GlobalColorSlot::Bg,
+        });
+        assert_eq!(
+            build_settings_rows()
+                .iter()
+                .filter(|r| matches!(r, SettingsRow::GlobalColorRow { .. }))
+                .count(),
+            2
+        );
+
+        // Open Visual Color Picker on top of Settings -> pick Basic16 Cyan.
+        assert!(!apply_settings_row(&mut app, fg_row, 0));
+        assert!(app.settings.open);
+        assert!(app.color_picker.open);
+        app.color_picker.select_swatch(0, 6); // BasicColor::Cyan
+        assert!(app.apply_color_picker());
+        assert!(app.settings.open);
+        assert!(!app.color_picker.open);
         assert_eq!(
             app.config.globals.fg,
             Some(ColorSpec::Basic(BasicColor::Cyan))
         );
 
-        apply_settings_row(&mut app, mode_row, 1);
-        assert_eq!(app.settings.color_mode, ColorPickerMode::Ansi256);
-        assert!(apply_settings_row(&mut app, fg_row, 1));
-        assert_eq!(app.config.globals.fg, Some(ColorSpec::Ansi256(40)));
+        // Open picker for Bg -> switch to 256 Grid -> select 40.
+        assert!(!apply_settings_row(&mut app, bg_row, 0));
+        app.color_picker
+            .set_tab(crate::tui::color_picker::ColorPickerTab::Grid256);
+        app.color_picker.select_grid256(40);
+        assert!(app.apply_color_picker());
+        assert_eq!(app.config.globals.bg, Some(ColorSpec::Ansi256(40)));
 
-        apply_settings_row(&mut app, mode_row, 1);
-        assert_eq!(app.settings.color_mode, ColorPickerMode::TruecolorHex);
+        // Open picker for Fg -> invalid quick-hex displays error without mutating config.
         assert!(!apply_settings_row(&mut app, fg_row, 0));
+        app.color_picker.begin_hex_input();
+        for ch in ['n', 'o', 't', '-', 'h', 'e', 'x'] {
+            app.color_picker.push_hex_char(ch);
+        }
+        assert!(!app.color_picker.commit_hex_input());
+        assert!(app.color_picker.hex_error.is_some());
         assert_eq!(
-            app.text_capture,
-            TextCapture::SettingsHexColor {
-                slot: GlobalColorSlot::Fg
-            }
+            app.config.globals.fg,
+            Some(ColorSpec::Basic(BasicColor::Cyan))
         );
 
-        // Invalid hex displays error without mutating config.
-        app.text_buffer = "not-hex".to_owned();
-        assert!(!commit_settings_text_capture(&mut app));
-        assert!(app.settings.hex_error.is_some());
-        assert_eq!(app.config.globals.fg, Some(ColorSpec::Ansi256(40)));
-
-        // Valid hex updates globals.fg and clears hex_error.
-        assert!(!apply_settings_row(&mut app, fg_row, 0));
-        app.text_buffer = "#12abef".to_owned();
-        assert!(commit_settings_text_capture(&mut app));
-        assert!(app.settings.hex_error.is_none());
+        // Valid quick-hex updates globals.fg and clears hex_error.
+        app.color_picker.cancel_hex_input();
+        app.color_picker.begin_hex_input();
+        for ch in ['1', '2', 'a', 'b', 'e', 'f'] {
+            app.color_picker.push_hex_char(ch);
+        }
+        assert!(app.color_picker.commit_hex_input());
+        assert!(app.color_picker.hex_error.is_none());
+        assert!(app.apply_color_picker());
         assert_eq!(
             app.config.globals.fg,
             Some(ColorSpec::Rgb {
@@ -1120,12 +1075,18 @@ mod tests {
             })
         );
 
-        // Clear fg resets to None.
-        let clear_fg_row = row_index(&SettingsRow::GlobalColorClear {
-            slot: GlobalColorSlot::Fg,
-        });
-        assert!(apply_settings_row(&mut app, clear_fg_row, 0));
+        // Direct clear resets globals.fg to None with undo support.
+        assert!(clear_settings_color_row(&mut app, GlobalColorSlot::Fg));
         assert_eq!(app.config.globals.fg, None);
+        assert!(app.undo());
+        assert_eq!(
+            app.config.globals.fg,
+            Some(ColorSpec::Rgb {
+                r: 0x12,
+                g: 0xab,
+                b: 0xef
+            })
+        );
 
         // Default separator inline capture: non-empty sets Some, empty sets None.
         let sep_row = row_index(&SettingsRow::GlobalDefaultSeparator);

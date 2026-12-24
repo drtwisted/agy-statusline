@@ -14,6 +14,7 @@ use crate::config::{
 };
 use crate::render::display_width_plain;
 use crate::tui::app::{TextCapture, WorkbenchApp, WorkbenchSection, WorkbenchTab};
+use crate::tui::color_picker::ColorPickerTarget;
 use crate::tui::interaction::{
     duplicate_bar_widget, duplicate_title_widget, place_gallery_widget_on_bar,
     place_gallery_widget_on_title, remove_bar_widget, remove_title_widget,
@@ -69,48 +70,6 @@ pub enum InspectorTarget {
     },
     /// Window Title global settings (`title.separator`, `title.max_length`).
     TitleSettings,
-}
-
-/// Active color picker input mode in the Property Inspector.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ColorPickerMode {
-    /// Step through the 16 canonical ANSI basic colors.
-    #[default]
-    Basic16,
-    /// Step through ANSI 256 palette indices (`0..=255`).
-    Ansi256,
-    /// Enter `#RRGGBB` 24-bit truecolor hex values.
-    TruecolorHex,
-}
-
-impl ColorPickerMode {
-    /// Human-readable label for this color mode.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Basic16 => "Basic 16",
-            Self::Ansi256 => "ANSI 256",
-            Self::TruecolorHex => "#RRGGBB",
-        }
-    }
-
-    /// Advances to the next color mode (`delta > 0`) or previous (`delta < 0`).
-    #[must_use]
-    pub const fn step(self, delta: isize) -> Self {
-        if delta >= 0 {
-            match self {
-                Self::Basic16 => Self::Ansi256,
-                Self::Ansi256 => Self::TruecolorHex,
-                Self::TruecolorHex => Self::Basic16,
-            }
-        } else {
-            match self {
-                Self::Basic16 => Self::TruecolorHex,
-                Self::Ansi256 => Self::Basic16,
-                Self::TruecolorHex => Self::Ansi256,
-            }
-        }
-    }
 }
 
 /// Color slot edited by color picker rows.
@@ -202,12 +161,8 @@ pub enum InspectorRow {
         presets: &'static [&'static str],
         default: &'static str,
     },
-    /// Color picker mode selector (`Basic 16` / `ANSI 256` / `#RRGGBB`).
-    ColorMode { slot: ColorSlot, label: String },
-    /// Color picker value stepper or hex input trigger.
-    ColorValue { slot: ColorSlot, label: String },
-    /// Clear color override back to `None`.
-    ColorClear { slot: ColorSlot, label: String },
+    /// Single compact rounded color swatch row (`<Label>  ● <value>  ( Pick )  ( × )`).
+    ColorRow { slot: ColorSlot, label: String },
     /// Common `WidgetInstance.label` display label override.
     CommonLabel,
     /// Reset `WidgetInstance.label` back to `None` and remove legacy `options["label"]`.
@@ -253,10 +208,8 @@ pub struct InspectorState {
     pub scroll_offset: usize,
     /// Last rendered clickable row rectangles `(row_index, Rect)`.
     pub row_rects: Vec<(usize, Rect)>,
-    /// Active color picker mode (`Basic16` / `Ansi256` / `TruecolorHex`).
-    pub color_mode: ColorPickerMode,
-    /// Last hex validation error message, if any.
-    pub hex_error: Option<String>,
+    /// Last rendered clickable `( × )` clear pill rectangles `(row_index, Rect)` for color rows.
+    pub color_clear_rects: Vec<(usize, Rect)>,
     /// Cached row count from the most recent build.
     pub last_row_count: usize,
     /// Cached visible row capacity from the most recent draw.
@@ -273,8 +226,7 @@ impl Default for InspectorState {
             selected_row: 0,
             scroll_offset: 0,
             row_rects: Vec::new(),
-            color_mode: ColorPickerMode::Basic16,
-            hex_error: None,
+            color_clear_rects: Vec::new(),
             last_row_count: 0,
             last_visible_rows: 1,
         }
@@ -294,7 +246,6 @@ impl InspectorState {
             self.scroll_offset = 0;
         }
         self.target = Some(InspectorTarget::GalleryWidget { widget_type });
-        self.hex_error = None;
     }
 
     /// Switches the Inspector target to an existing status bar widget.
@@ -314,7 +265,6 @@ impl InspectorState {
             line_index,
             widget_index,
         });
-        self.hex_error = None;
     }
 
     /// Switches the Inspector target to an existing Window Title widget.
@@ -328,7 +278,6 @@ impl InspectorState {
             self.scroll_offset = 0;
         }
         self.target = Some(InspectorTarget::TitleWidget { widget_index });
-        self.hex_error = None;
     }
 
     /// Switches the Inspector target to Window Title settings (`separator` & `max_length`).
@@ -338,7 +287,6 @@ impl InspectorState {
             self.scroll_offset = 0;
         }
         self.target = Some(InspectorTarget::TitleSettings);
-        self.hex_error = None;
     }
 
     /// Moves row focus by `delta` and skips non-interactive section headers.
@@ -450,6 +398,22 @@ impl InspectorState {
             })
             .map(|(idx, _)| *idx)
     }
+
+    /// Hit-tests `color_clear_rects` at `(col, row)`.
+    #[must_use]
+    pub fn hit_test_color_clear(&self, col: u16, row: u16) -> Option<usize> {
+        self.color_clear_rects
+            .iter()
+            .find(|(_, r)| {
+                r.width > 0
+                    && r.height > 0
+                    && col >= r.x
+                    && col < r.right()
+                    && row >= r.y
+                    && row < r.bottom()
+            })
+            .map(|(idx, _)| *idx)
+    }
 }
 
 /// Resolves the active [`WidgetInstance`] for `target`, if inspecting a widget instance.
@@ -540,29 +504,13 @@ pub fn build_inspector_rows(app: &WorkbenchApp) -> Vec<InspectorRow> {
         rows.push(InspectorRow::CommonLabel);
         rows.push(InspectorRow::CommonLabelReset);
     }
-    rows.push(InspectorRow::ColorMode {
+    rows.push(InspectorRow::ColorRow {
         slot: ColorSlot::Fg,
-        label: "fg Mode".to_owned(),
+        label: "Foreground".to_owned(),
     });
-    rows.push(InspectorRow::ColorValue {
-        slot: ColorSlot::Fg,
-        label: "fg Color".to_owned(),
-    });
-    rows.push(InspectorRow::ColorClear {
-        slot: ColorSlot::Fg,
-        label: "Clear fg".to_owned(),
-    });
-    rows.push(InspectorRow::ColorMode {
+    rows.push(InspectorRow::ColorRow {
         slot: ColorSlot::Bg,
-        label: "bg Mode".to_owned(),
-    });
-    rows.push(InspectorRow::ColorValue {
-        slot: ColorSlot::Bg,
-        label: "bg Color".to_owned(),
-    });
-    rows.push(InspectorRow::ColorClear {
-        slot: ColorSlot::Bg,
-        label: "Clear bg".to_owned(),
+        label: "Background".to_owned(),
     });
     rows.push(InspectorRow::CommonTriBool {
         field: TriBoolField::Bold,
@@ -713,20 +661,11 @@ fn push_option_rows(rows: &mut Vec<InspectorRow>, opt: &crate::widgets::OptionDe
             });
         }
         OptionKind::Color => {
-            let slot = ColorSlot::Option {
-                key: opt.key.to_owned(),
-            };
-            rows.push(InspectorRow::ColorMode {
-                slot: slot.clone(),
-                label: format!("{} Mode", opt.label),
-            });
-            rows.push(InspectorRow::ColorValue {
-                slot: slot.clone(),
-                label: format!("{} Color", opt.label),
-            });
-            rows.push(InspectorRow::ColorClear {
-                slot,
-                label: format!("Clear {}", opt.label),
+            rows.push(InspectorRow::ColorRow {
+                slot: ColorSlot::Option {
+                    key: opt.key.to_owned(),
+                },
+                label: opt.label.to_owned(),
             });
         }
     }
@@ -904,34 +843,21 @@ pub fn apply_inspector_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize)
                 })
             }
         }
-        InspectorRow::ColorMode { .. } => {
-            let step = if delta < 0 { -1 } else { 1 };
-            app.inspector.color_mode = app.inspector.color_mode.step(step);
-            app.inspector.hex_error = None;
-            false
-        }
-        InspectorRow::ColorValue { slot, .. } => {
-            if app.inspector.color_mode == ColorPickerMode::TruecolorHex && delta == 0 {
-                let cur = resolve_inspected_instance(&app.inspector, &app.config)
-                    .and_then(|inst| get_color_slot(inst, &slot))
-                    .map(format_color_for_hex_input)
-                    .unwrap_or_else(|| String::from("#"));
-                app.text_capture = TextCapture::InspectorHexColor { row_index: row_idx };
-                app.text_buffer = cur;
-                app.inspector.hex_error = None;
+        InspectorRow::ColorRow { slot, label } => {
+            if delta != 0 {
                 return false;
             }
-            let step = if delta < 0 { -1isize } else { 1isize };
-            let mode = app.inspector.color_mode;
-            mutate_inspected_widget(app, |inst| {
-                let cur = get_color_slot(inst, &slot);
-                let next = step_color_value(cur, mode, step);
-                set_color_slot(inst, &slot, Some(next));
-            })
+            let current = resolve_inspected_instance(&app.inspector, &app.config)
+                .and_then(|inst| get_color_slot(inst, &slot));
+            app.open_color_picker(
+                ColorPickerTarget::Inspector {
+                    slot,
+                    title: label,
+                },
+                current,
+            );
+            false
         }
-        InspectorRow::ColorClear { slot, .. } => mutate_inspected_widget(app, |inst| {
-            set_color_slot(inst, &slot, None);
-        }),
         InspectorRow::CommonLabel => {
             if delta != 0 {
                 return false;
@@ -1072,7 +998,6 @@ pub fn commit_text_capture(app: &mut WorkbenchApp) -> bool {
         TextCapture::None
         | TextCapture::GallerySearch
         | TextCapture::SettingsDefaultSeparator
-        | TextCapture::SettingsHexColor { .. }
         | TextCapture::DialogPath => false,
         TextCapture::InspectorText { row_index } => {
             let rows = build_inspector_rows(app);
@@ -1124,21 +1049,6 @@ pub fn commit_text_capture(app: &mut WorkbenchApp) -> bool {
                 _ => false,
             }
         }
-        TextCapture::InspectorHexColor { row_index } => {
-            let Some(color) = parse_hex_color(&buffer) else {
-                app.inspector.hex_error = Some("Expected #RRGGBB hex".to_owned());
-                app.status_message = Some("Invalid color: expected #RRGGBB hex".to_owned());
-                return false;
-            };
-            app.inspector.hex_error = None;
-            let rows = build_inspector_rows(app);
-            if let Some(InspectorRow::ColorValue { slot, .. }) = rows.get(row_index).cloned() {
-                return mutate_inspected_widget(app, |inst| {
-                    set_color_slot(inst, &slot, Some(color));
-                });
-            }
-            false
-        }
         TextCapture::TitleSeparator => app.mutate_config(|cfg| {
             cfg.title.separator = Some(buffer);
         }),
@@ -1176,9 +1086,25 @@ pub fn parse_hex_color(raw: &str) -> Option<ColorSpec> {
     Some(ColorSpec::Rgb { r, g, b })
 }
 
+/// Clears the color slot at Inspector row `row_idx` back to `None` (`Inherit`) via an undoable
+/// mutation (no-op if not a `ColorRow` or already `None`).
+pub fn clear_inspector_color_row(app: &mut WorkbenchApp, row_idx: usize) -> bool {
+    let rows = build_inspector_rows(app);
+    let Some(InspectorRow::ColorRow { slot, .. }) = rows.get(row_idx).cloned() else {
+        return false;
+    };
+    mutate_inspected_widget(app, |inst| {
+        set_color_slot(inst, &slot, None);
+    })
+}
+
 /// Handles a left mouse click inside `inspector_pane` without triggering any bar/title swap.
 pub fn handle_inspector_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
     app.focus_section(WorkbenchSection::Inspector);
+    if let Some(clear_row_idx) = app.inspector.hit_test_color_clear(col, row) {
+        app.inspector.selected_row = clear_row_idx;
+        return clear_inspector_color_row(app, clear_row_idx);
+    }
     let Some(row_idx) = app.inspector.hit_test_row(col, row) else {
         return false;
     };
@@ -1257,32 +1183,18 @@ pub fn inspector_row_hint(
                 find_option_desc(key)
             }
         }
-        InspectorRow::ColorMode { slot, .. } => match slot {
+        InspectorRow::ColorRow { slot, .. } => match slot {
             ColorSlot::Option { key } => find_option_desc(key).or_else(|| {
-                Some("Cycle color picker mode (Basic 16, ANSI 256, #RRGGBB).".to_owned())
+                Some("Open Visual Color Picker (Enter/Space) or clear to Inherit (Backspace).".to_owned())
             }),
-            ColorSlot::Fg | ColorSlot::Bg => {
-                Some("Cycle color picker mode (Basic 16, ANSI 256, #RRGGBB).".to_owned())
-            }
-        },
-        InspectorRow::ColorValue { slot, .. } => match slot {
-            ColorSlot::Option { key } => find_option_desc(key),
-            ColorSlot::Fg => {
-                Some("Foreground text color override; h/l steps or Enter edits hex.".to_owned())
-            }
-            ColorSlot::Bg => {
-                Some("Background color override; h/l steps or Enter edits hex.".to_owned())
-            }
-        },
-        InspectorRow::ColorClear { slot, .. } => match slot {
-            ColorSlot::Option { key } => find_option_desc(key)
-                .or_else(|| Some("Clear custom color option back to default.".to_owned())),
-            ColorSlot::Fg => {
-                Some("Reset foreground color override back to default/inherit.".to_owned())
-            }
-            ColorSlot::Bg => {
-                Some("Reset background color override back to default/inherit.".to_owned())
-            }
+            ColorSlot::Fg => Some(
+                "Foreground color override — Enter/Space to pick, Backspace or × to clear to Inherit."
+                    .to_owned(),
+            ),
+            ColorSlot::Bg => Some(
+                "Background color override — Enter/Space to pick, Backspace or × to clear to Inherit."
+                    .to_owned(),
+            ),
         },
         InspectorRow::CommonLabel => Some(
             "Override display label; submit empty text to hide default label (Reset restores default)."
@@ -1381,6 +1293,7 @@ fn wrapped_line_count(text: &str, width: u16) -> u16 {
 /// Renders the Property Inspector inside `area`, updating `app.inspector.row_rects`.
 pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect) {
     app.inspector.row_rects.clear();
+    app.inspector.color_clear_rects.clear();
     if area.width < 4 || area.height < 2 {
         return;
     }
@@ -1479,15 +1392,45 @@ pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
         }
 
         let is_selected = row_idx == app.inspector.selected_row;
-        let line = format_inspector_row(
-            row,
-            row_idx,
-            instance.as_ref(),
-            app,
-            level,
-            is_selected && insp_focused,
-            usize::from(area.width),
-        );
+        let line = if let InspectorRow::ColorRow { slot, label } = row {
+            let color = instance.as_ref().and_then(|i| get_color_slot(i, slot));
+            let icons = app.icons();
+            let prefix = icons.row_prefix(is_selected && insp_focused);
+            let (line, clear_offset, clear_w) = format_compact_color_row(
+                prefix,
+                label,
+                color,
+                level,
+                icons,
+                is_selected && insp_focused,
+            );
+            let clear_x = row_rect.x.saturating_add(clear_offset);
+            if clear_x < row_rect.right() {
+                let clamped_w = clear_w.min(row_rect.right().saturating_sub(clear_x));
+                if clamped_w > 0 {
+                    app.inspector.color_clear_rects.push((
+                        row_idx,
+                        Rect {
+                            x: clear_x,
+                            y,
+                            width: clamped_w,
+                            height: 1,
+                        },
+                    ));
+                }
+            }
+            line
+        } else {
+            format_inspector_row(
+                row,
+                row_idx,
+                instance.as_ref(),
+                app,
+                level,
+                is_selected && insp_focused,
+                usize::from(area.width),
+            )
+        };
         let style = if is_selected && insp_focused {
             Style::default().bg(Color::DarkGray)
         } else if is_selected {
@@ -1628,7 +1571,6 @@ fn action_pill_label(row: &InspectorRow, app: &WorkbenchApp) -> Option<String> {
             Some("\u{00d7} Remove".to_owned())
         }
         InspectorRow::CommonLabelReset => Some("Reset label".to_owned()),
-        InspectorRow::ColorClear { label, .. } => Some(label.clone()),
         _ => None,
     }
 }
@@ -1827,56 +1769,10 @@ fn format_inspector_row(
                 ),
             ])
         }
-        InspectorRow::ColorMode { label, .. } => Line::from(vec![
-            Span::styled(format!("{prefix}{label}: "), key_style),
-            Span::styled(stepper_text(app.inspector.color_mode.label()), val_style),
-        ]),
-        InspectorRow::ColorValue { slot, label } => {
-            let editing_hex =
-                app.text_capture == TextCapture::InspectorHexColor { row_index: row_idx };
+        InspectorRow::ColorRow { slot, label } => {
             let color = instance.and_then(|i| get_color_slot(i, slot));
-            let display = if editing_hex {
-                format!("{}_", app.text_buffer)
-            } else {
-                stepper_text(&color.map_or_else(|| "none".to_owned(), format_color_display))
-            };
-            let swatch = color.and_then(|c| color_spec_to_ratatui(c, level));
-            let swatch_style = swatch.map_or(val_style, |c| {
-                Style::default().fg(c).add_modifier(Modifier::BOLD)
-            });
-            let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
-            if !editing_hex
-                && let Some(c) = swatch
-            {
-                spans.push(Span::styled(
-                    format!("{} ", icons.swatch_dot),
-                    Style::default().fg(c),
-                ));
-            }
-            spans.push(Span::styled(
-                display,
-                if editing_hex {
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    swatch_style
-                },
-            ));
-            if let Some(err) = &app.inspector.hex_error
-                && app.inspector.color_mode == ColorPickerMode::TruecolorHex
-            {
-                spans.push(Span::styled(
-                    format!(" ({err})"),
-                    Style::default().fg(Color::LightRed),
-                ));
-            }
-            Line::from(spans)
+            format_compact_color_row(prefix, label, color, level, icons, highlighted).0
         }
-        InspectorRow::ColorClear { label, .. } => Line::from(vec![
-            Span::raw(prefix),
-            action_pill_span(label, Color::DarkGray, false),
-        ]),
         InspectorRow::CommonLabel => {
             let editing = app.text_capture == TextCapture::InspectorText { row_index: row_idx };
             let badge = if editing {
@@ -2203,35 +2099,64 @@ fn set_color_slot(inst: &mut WidgetInstance, slot: &ColorSlot, value: Option<Col
     }
 }
 
-/// Steps a color value forward or backward within the active [`ColorPickerMode`].
-#[must_use]
-pub fn step_color_value(cur: Option<ColorSpec>, mode: ColorPickerMode, step: isize) -> ColorSpec {
-    match mode {
-        ColorPickerMode::Basic16 => {
-            let idx = match cur {
-                Some(ColorSpec::Basic(b)) => BASIC_COLORS.iter().position(|&c| c == b).unwrap_or(0),
-                _ => return ColorSpec::Basic(BasicColor::Cyan),
-            };
-            let next = (idx as isize + step).rem_euclid(BASIC_COLORS.len() as isize) as usize;
-            ColorSpec::Basic(BASIC_COLORS[next])
-        }
-        ColorPickerMode::Ansi256 => {
-            let cur_idx = match cur {
-                Some(ColorSpec::Ansi256(n)) => isize::from(n),
-                _ => 39,
-            };
-            let next = (cur_idx + step).rem_euclid(256) as u8;
-            ColorSpec::Ansi256(next)
-        }
-        ColorPickerMode::TruecolorHex => match cur {
-            Some(ColorSpec::Rgb { r, g, b }) => ColorSpec::Rgb { r, g, b },
-            _ => ColorSpec::Rgb {
-                r: 0x38,
-                g: 0xbd,
-                b: 0xf8,
-            },
-        },
+/// Formats a single compact rounded color swatch row
+/// (`<prefix><Label>  ● <value>  ( Pick )  ( × )`) and returns `(line, clear_offset, clear_width)`
+/// so callers can register the `( × )` pill's clickable hit rectangle accurately.
+pub(crate) fn format_compact_color_row(
+    prefix: &str,
+    label: &str,
+    color: Option<ColorSpec>,
+    level: crate::render::ResolvedColorLevel,
+    icons: crate::tui::icons::TuiIcons,
+    highlighted: bool,
+) -> (Line<'static>, u16, u16) {
+    let key_style = Style::default().fg(Color::Gray);
+    let val_style = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    let swatch = color.and_then(|c| color_spec_to_ratatui(c, level));
+
+    let mut spans = vec![Span::styled(format!("{prefix}{label}  "), key_style)];
+    if let Some(c) = color {
+        let dot_color = swatch.unwrap_or(Color::White);
+        let text_style = swatch.map_or(val_style, |col| {
+            Style::default().fg(col).add_modifier(Modifier::BOLD)
+        });
+        spans.push(Span::styled(
+            format!("{} ", icons.swatch_dot),
+            Style::default().fg(dot_color),
+        ));
+        spans.push(Span::styled(format_color_display(c), text_style));
+    } else {
+        spans.push(Span::styled(
+            format!("{} ", icons.swatch_dot),
+            Style::default().fg(Color::DarkGray),
+        ));
+        spans.push(Span::styled("Inherit", Style::default().fg(Color::DarkGray)));
     }
+
+    spans.push(Span::raw("  "));
+    spans.push(action_pill_span("Pick", Color::Cyan, highlighted));
+    spans.push(Span::raw("  "));
+
+    let clear_offset_usize: usize = spans
+        .iter()
+        .map(|s| display_width_plain(s.content.as_ref()))
+        .sum();
+    let clear_offset = u16::try_from(clear_offset_usize).unwrap_or(u16::MAX);
+    let clear_span = action_pill_span(
+        "\u{00d7}",
+        if color.is_some() {
+            Color::LightRed
+        } else {
+            Color::DarkGray
+        },
+        false,
+    );
+    let clear_w = u16::try_from(display_width_plain(clear_span.content.as_ref())).unwrap_or(5);
+    spans.push(clear_span);
+
+    (Line::from(spans), clear_offset, clear_w)
 }
 
 /// Formats a [`ColorSpec`] for human-readable display in color-picker rows.
@@ -2241,15 +2166,6 @@ pub fn format_color_display(color: ColorSpec) -> String {
         ColorSpec::Basic(b) => b.as_str().to_owned(),
         ColorSpec::Ansi256(n) => format!("ansi256:{n}"),
         ColorSpec::Rgb { r, g, b } => format!("#{r:02x}{g:02x}{b:02x}"),
-    }
-}
-
-/// Formats a [`ColorSpec`] as an initial `#RRGGBB` input buffer value (or `"#"` if not RGB).
-#[must_use]
-pub fn format_color_for_hex_input(color: ColorSpec) -> String {
-    match color {
-        ColorSpec::Rgb { r, g, b } => format!("#{r:02x}{g:02x}{b:02x}"),
-        _ => "#".to_owned(),
     }
 }
 
@@ -2362,58 +2278,47 @@ mod tests {
         assert!(apply_inspector_row(&mut app, bold_idx, 1));
         assert_eq!(app.config.lines[0].widgets[3].bold, Some(true));
 
-        // Pick Basic 16 fg color.
-        let fg_val_idx = rows
+        // Pick Basic 16 fg color via Visual Color Picker (Swatches tab).
+        let fg_row_idx = rows
             .iter()
             .position(|r| {
                 matches!(
                     r,
-                    InspectorRow::ColorValue {
+                    InspectorRow::ColorRow {
                         slot: ColorSlot::Fg,
                         ..
                     }
                 )
             })
-            .expect("fg value row");
-        assert!(apply_inspector_row(&mut app, fg_val_idx, 1));
+            .expect("fg color row");
+        assert!(!apply_inspector_row(&mut app, fg_row_idx, 0));
+        assert!(app.color_picker.open);
+        app.color_picker.move_swatch(1, 0);
+        assert!(app.apply_color_picker());
         assert!(matches!(
             app.config.lines[0].widgets[3].fg,
             Some(ColorSpec::Basic(_))
         ));
 
-        // Switch mode to Ansi256 and step.
-        let fg_mode_idx = rows
-            .iter()
-            .position(|r| {
-                matches!(
-                    r,
-                    InspectorRow::ColorMode {
-                        slot: ColorSlot::Fg,
-                        ..
-                    }
-                )
-            })
-            .expect("fg mode row");
-        apply_inspector_row(&mut app, fg_mode_idx, 1);
-        assert_eq!(app.inspector.color_mode, ColorPickerMode::Ansi256);
-        assert!(apply_inspector_row(&mut app, fg_val_idx, 1));
-        assert!(matches!(
-            app.config.lines[0].widgets[3].fg,
-            Some(ColorSpec::Ansi256(_))
-        ));
-
-        // Switch mode to TruecolorHex and commit #ff8800.
-        apply_inspector_row(&mut app, fg_mode_idx, 1);
-        assert_eq!(app.inspector.color_mode, ColorPickerMode::TruecolorHex);
-        apply_inspector_row(&mut app, fg_val_idx, 0);
+        // Open again, switch to 256 Grid and pick Ansi256.
+        assert!(!apply_inspector_row(&mut app, fg_row_idx, 0));
+        app.color_picker
+            .set_tab(crate::tui::color_picker::ColorPickerTab::Grid256);
+        app.color_picker.select_grid256(40);
+        assert!(app.apply_color_picker());
         assert_eq!(
-            app.text_capture,
-            TextCapture::InspectorHexColor {
-                row_index: fg_val_idx
-            }
+            app.config.lines[0].widgets[3].fg,
+            Some(ColorSpec::Ansi256(40))
         );
-        app.text_buffer = "#ff8800".to_owned();
-        assert!(commit_text_capture(&mut app));
+
+        // Open again and commit Truecolor #ff8800 via quick-hex.
+        assert!(!apply_inspector_row(&mut app, fg_row_idx, 0));
+        app.color_picker.begin_hex_input();
+        for ch in ['f', 'f', '8', '8', '0', '0'] {
+            app.color_picker.push_hex_char(ch);
+        }
+        assert!(app.color_picker.commit_hex_input());
+        assert!(app.apply_color_picker());
         assert_eq!(
             app.config.lines[0].widgets[3].fg,
             Some(ColorSpec::Rgb {
@@ -2609,116 +2514,95 @@ mod tests {
         let added_idx = app.config.lines[0].widgets.len() - 1;
 
         let rows2 = build_inspector_rows(&app);
-        let opt_mode_idx = rows2
+        // Exactly one compact ColorRow for OptionKind::Color ("accent"), fg, and bg.
+        let opt_color_idx = rows2
             .iter()
             .position(|r| {
                 matches!(
                     r,
-                    InspectorRow::ColorMode {
+                    InspectorRow::ColorRow {
                         slot: ColorSlot::Option { key },
                         ..
                     } if key == "accent"
                 )
             })
-            .expect("option color mode row");
-        let opt_val_idx = rows2
-            .iter()
-            .position(|r| {
-                matches!(
-                    r,
-                    InspectorRow::ColorValue {
-                        slot: ColorSlot::Option { key },
-                        ..
-                    } if key == "accent"
-                )
-            })
-            .expect("option color value row");
-        let opt_clear_idx = rows2
-            .iter()
-            .position(|r| {
-                matches!(
-                    r,
-                    InspectorRow::ColorClear {
-                        slot: ColorSlot::Option { key },
-                        ..
-                    } if key == "accent"
-                )
-            })
-            .expect("option color clear row");
+            .expect("option color row");
+        assert_eq!(
+            rows2
+                .iter()
+                .filter(|r| matches!(r, InspectorRow::ColorRow { .. }))
+                .count(),
+            3
+        );
 
-        // Set Basic 16 color on OptionKind::Color slot.
-        assert!(apply_inspector_row(&mut app, opt_val_idx, 1));
+        // Set Basic 16 color on OptionKind::Color slot via Visual Color Picker.
+        assert!(!apply_inspector_row(&mut app, opt_color_idx, 0));
+        assert!(app.color_picker.open);
+        app.color_picker.move_swatch(1, 0);
+        assert!(app.apply_color_picker());
         assert!(
             app.config.lines[0].widgets[added_idx]
                 .options
                 .contains_key("accent")
         );
 
-        // Switch to TruecolorHex, enter invalid hex -> hex_error set, Config unmutated.
-        apply_inspector_row(&mut app, opt_mode_idx, -1);
-        assert_eq!(app.inspector.color_mode, ColorPickerMode::TruecolorHex);
+        // Open picker, enter invalid quick-hex -> hex_error set, Config & undo unmutated.
         let cfg_before = app.config.clone();
         let undo_before = app.history.undo_len();
-        apply_inspector_row(&mut app, opt_val_idx, 0);
-        assert_eq!(
-            app.text_capture,
-            TextCapture::InspectorHexColor {
-                row_index: opt_val_idx
-            }
-        );
-        app.text_buffer = "#zzzzzz".to_owned();
-        assert!(!commit_text_capture(&mut app));
-        assert!(app.inspector.hex_error.is_some());
+        assert!(!apply_inspector_row(&mut app, opt_color_idx, 0));
+        app.color_picker.begin_hex_input();
+        for ch in ['z', 'z', 'z', 'z', 'z', 'z'] {
+            app.color_picker.push_hex_char(ch);
+        }
+        assert!(!app.color_picker.commit_hex_input());
+        assert!(app.color_picker.hex_error.is_some());
         assert_eq!(app.config, cfg_before);
         assert_eq!(app.history.undo_len(), undo_before);
 
-        // Enter valid #12ab34 hex on OptionKind::Color slot.
-        apply_inspector_row(&mut app, opt_val_idx, 0);
-        app.text_buffer = "#12ab34".to_owned();
-        assert!(commit_text_capture(&mut app));
-        assert!(app.inspector.hex_error.is_none());
+        // Enter valid #12ab34 hex on OptionKind::Color slot and apply.
+        app.color_picker.cancel_hex_input();
+        app.color_picker.begin_hex_input();
+        for ch in ['1', '2', 'a', 'b', '3', '4'] {
+            app.color_picker.push_hex_char(ch);
+        }
+        assert!(app.color_picker.commit_hex_input());
+        assert!(app.color_picker.hex_error.is_none());
+        assert!(app.apply_color_picker());
         assert_eq!(
             app.config.lines[0].widgets[added_idx].options.get("accent"),
             Some(&json!("#12ab34"))
         );
 
-        // Clear OptionKind::Color via ColorClear.
-        assert!(apply_inspector_row(&mut app, opt_clear_idx, 0));
+        // Direct clear OptionKind::Color via clear_inspector_color_row (undoable).
+        let undo_before_clear = app.history.undo_len();
+        assert!(clear_inspector_color_row(&mut app, opt_color_idx));
         assert!(
             !app.config.lines[0].widgets[added_idx]
                 .options
                 .contains_key("accent")
         );
+        assert_eq!(app.history.undo_len(), undo_before_clear + 1);
+        // Clearing again when already None is a no-op.
+        assert!(!clear_inspector_color_row(&mut app, opt_color_idx));
 
-        // Also verify ColorClear on common fg slot.
-        let fg_val_idx = rows2
+        // Also verify direct clear on common fg slot.
+        let fg_row_idx = rows2
             .iter()
             .position(|r| {
                 matches!(
                     r,
-                    InspectorRow::ColorValue {
+                    InspectorRow::ColorRow {
                         slot: ColorSlot::Fg,
                         ..
                     }
                 )
             })
-            .expect("fg value row");
-        let fg_clear_idx = rows2
-            .iter()
-            .position(|r| {
-                matches!(
-                    r,
-                    InspectorRow::ColorClear {
-                        slot: ColorSlot::Fg,
-                        ..
-                    }
-                )
-            })
-            .expect("fg clear row");
-        apply_inspector_row(&mut app, opt_mode_idx, 1); // back to Basic16
-        assert!(apply_inspector_row(&mut app, fg_val_idx, 1));
+            .expect("fg color row");
+        assert!(!apply_inspector_row(&mut app, fg_row_idx, 0));
+        app.color_picker.move_swatch(2, 0);
+        assert!(app.apply_color_picker());
         assert!(app.config.lines[0].widgets[added_idx].fg.is_some());
-        assert!(apply_inspector_row(&mut app, fg_clear_idx, 0));
+        assert!(clear_inspector_color_row(&mut app, fg_row_idx));
         assert!(app.config.lines[0].widgets[added_idx].fg.is_none());
     }
 

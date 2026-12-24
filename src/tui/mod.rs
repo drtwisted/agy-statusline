@@ -54,7 +54,7 @@ pub use color_picker::{
 };
 pub use gallery::GalleryState;
 pub use icons::TuiIcons;
-pub use inspector::{ColorPickerMode, ColorSlot, InspectorRow, InspectorState, InspectorTarget};
+pub use inspector::{ColorSlot, InspectorRow, InspectorState, InspectorTarget};
 pub use interaction::{ActiveItem, BarHit, CellFeedback, HoverTarget, InteractionState, TitleHit};
 pub use layout::{LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout};
 pub use render_bridge::{
