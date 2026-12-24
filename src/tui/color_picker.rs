@@ -1322,7 +1322,7 @@ pub fn render_color_picker_modal(
 
     match app.color_picker.active_tab {
         ColorPickerTab::Swatches => {
-            render_swatches_body(frame, &mut app.color_picker, body_rect, level);
+            render_swatches_body(frame, &mut app.color_picker, body_rect, level, icons);
         }
         ColorPickerTab::Grid256 => {
             render_grid256_body(frame, &mut app.color_picker, body_rect, level);
@@ -1380,7 +1380,7 @@ fn render_tab_strip(
         picker.layout_rects.tab_rects[idx] = (tab, rect);
         frame.render_widget(
             Paragraph::new(Line::from(soft_pill_spans(
-                label, fg, bg, bold, false, icons,
+                label, fg, bg, bold, active, icons,
             ))),
             rect,
         );
@@ -1414,6 +1414,7 @@ fn render_swatches_body(
     picker: &mut ColorPickerState,
     area: Rect,
     level: ResolvedColorLevel,
+    icons: crate::tui::icons::TuiIcons,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -1508,11 +1509,23 @@ fn render_swatches_body(
                     if bold {
                         text_style = text_style.add_modifier(Modifier::BOLD);
                     }
-                    let line = Line::from(vec![
-                        Span::styled(" ", text_style),
-                        Span::styled("\u{25cf}", dot_style),
-                        Span::styled(format!(" {short_name} "), text_style),
-                    ]);
+                    let chip_label = swatch_chip_text(&item.label, compact_chips);
+                    let full_chip_w = u16::try_from(display_width_plain(&chip_label)).unwrap_or(4);
+                    let line = if icons.enabled && chip_w >= 4 && chip_w >= full_chip_w {
+                        let cap_style = Style::default().fg(bg);
+                        Line::from(vec![
+                            Span::styled(icons.pill_left, cap_style),
+                            Span::styled("\u{25cf}", dot_style),
+                            Span::styled(format!(" {short_name}"), text_style),
+                            Span::styled(icons.pill_right, cap_style),
+                        ])
+                    } else {
+                        Line::from(vec![
+                            Span::styled(" ", text_style),
+                            Span::styled("\u{25cf}", dot_style),
+                            Span::styled(format!(" {short_name} "), text_style),
+                        ])
+                    };
                     frame.render_widget(Paragraph::new(line), chip_rect);
                 }
             }
@@ -2700,5 +2713,94 @@ mod tests {
             );
             assert!(text.contains("Aa "), "expected WCAG contrast badge in footer");
         }
+    }
+
+    #[test]
+    fn color_picker_nerd_font_caps_active_tab_and_all_swatch_chips_with_parity() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        use crate::config::{Config, ConfigStatus, NerdFontMode};
+        use crate::render::RenderOptions;
+        use crate::tui::render_workbench_frame;
+
+        let mut cfg = Config::default();
+        cfg.globals.nerd_font = NerdFontMode::Off;
+        let mut app = WorkbenchApp::new(
+            cfg,
+            None,
+            ConfigStatus::DefaultNewFile,
+            RenderOptions::default(),
+        );
+        app.welcome.open = false;
+        app.open_color_picker(
+            ColorPickerTarget::Settings {
+                slot: GlobalColorSlot::Fg,
+                title: "Global Foreground".to_owned(),
+            },
+            Some(ColorSpec::Basic(BasicColor::Cyan)),
+        );
+        app.color_picker.set_tab(ColorPickerTab::Swatches);
+
+        let mut term_off = Terminal::new(TestBackend::new(120, 35)).expect("TestBackend");
+        term_off
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw off");
+        let off_tabs = app.color_picker.layout_rects.tab_rects;
+        let off_swatches = app.color_picker.layout_rects.swatch_rects.clone();
+        assert!(!off_swatches.is_empty());
+        let off_buf = term_off.backend().buffer();
+        let modal_off = app.color_picker.layout_rects.window_rect;
+        let off_modal_text: String = (modal_off.y..modal_off.bottom())
+            .map(|y| {
+                (modal_off.x..modal_off.right())
+                    .map(|x| off_buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<String>();
+        assert!(!off_modal_text.contains('\u{e0b6}'));
+        assert!(!off_modal_text.contains('\u{e0b4}'));
+
+        app.config.globals.nerd_font = NerdFontMode::On;
+        app.open_color_picker(
+            ColorPickerTarget::Settings {
+                slot: GlobalColorSlot::Fg,
+                title: "Global Foreground".to_owned(),
+            },
+            Some(ColorSpec::Basic(BasicColor::Cyan)),
+        );
+        app.color_picker.set_tab(ColorPickerTab::Swatches);
+        let mut term_on = Terminal::new(TestBackend::new(120, 35)).expect("TestBackend");
+        term_on
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw on");
+        let on_tabs = app.color_picker.layout_rects.tab_rects;
+        let on_swatches = app.color_picker.layout_rects.swatch_rects.clone();
+        assert_eq!(on_tabs, off_tabs);
+        assert_eq!(on_swatches, off_swatches);
+
+        let buf = term_on.backend().buffer();
+        // Active tab (`Swatches`) has tight rounded caps; inactive tabs do not.
+        let (_, sw_tab_r) = on_tabs[0];
+        assert_eq!(buf[(sw_tab_r.x, sw_tab_r.y)].symbol(), "\u{e0b6}");
+        assert_eq!(buf[(sw_tab_r.right() - 1, sw_tab_r.y)].symbol(), "\u{e0b4}");
+        let (_, g256_tab_r) = on_tabs[1];
+        assert_eq!(buf[(g256_tab_r.x, g256_tab_r.y)].symbol(), " ");
+        assert_eq!(buf[(g256_tab_r.right() - 1, g256_tab_r.y)].symbol(), " ");
+
+        // Every swatch chip (both selected Cyan and unselected DarkGray) has tight rounded caps.
+        let mut saw_cyan_cap = false;
+        let mut saw_darkgray_cap = false;
+        for &(_, _, chip_r) in &on_swatches {
+            assert_eq!(buf[(chip_r.x, chip_r.y)].symbol(), "\u{e0b6}");
+            assert_eq!(buf[(chip_r.right() - 1, chip_r.y)].symbol(), "\u{e0b4}");
+            match buf[(chip_r.x, chip_r.y)].fg {
+                Color::Cyan => saw_cyan_cap = true,
+                Color::DarkGray => saw_darkgray_cap = true,
+                _ => {}
+            }
+        }
+        assert!(saw_cyan_cap, "expected active Cyan capped swatch");
+        assert!(saw_darkgray_cap, "expected unselected DarkGray capped swatch");
     }
 }

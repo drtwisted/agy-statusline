@@ -2,7 +2,6 @@
 
 use ratatui::layout::Rect;
 
-use crate::render::display_width_plain;
 use crate::tui::app::{LineAction, PreviewDockMode, WorkbenchTab};
 use crate::tui::icons::TuiIcons;
 use crate::tui::style::soft_pill_width;
@@ -116,6 +115,8 @@ pub struct WorkbenchLayout {
     pub bottom_header: Rect,
     /// Resolved `[4]` preview dock mode for this frame.
     pub preview_mode: PreviewDockMode,
+    /// Whether the full `"Mock: "` prefix is reserved before `mock_prev_rect`.
+    pub(crate) mock_has_prefix: bool,
     /// Clickable `<` previous-scenario button rect inside `bottom_header`.
     pub mock_prev_rect: Rect,
     /// Clickable scenario name pill rect inside `bottom_header`.
@@ -342,7 +343,7 @@ impl WorkbenchLayout {
             PreviewDockMode::StatusLine { .. } => compute_line_action_rects(bottom_header),
             PreviewDockMode::WindowTitle { .. } => Vec::new(),
         };
-        let (mock_prev_rect, mock_badge_rect, mock_next_rect, ref_toggle_rect) =
+        let (mock_has_prefix, mock_prev_rect, mock_badge_rect, mock_next_rect, ref_toggle_rect) =
             compute_bottom_mock_and_ref_rects(bottom_header, &line_action_rects, preview_mode);
 
         Self {
@@ -360,6 +361,7 @@ impl WorkbenchLayout {
             bottom_bar,
             bottom_header,
             preview_mode,
+            mock_has_prefix,
             mock_prev_rect,
             mock_badge_rect,
             mock_next_rect,
@@ -428,7 +430,7 @@ impl WorkbenchLayout {
         };
         let title_end_x = if self.mock_prev_rect.width == 0 {
             fallback_end
-        } else if self.mock_prev_rect.width >= 2 {
+        } else if self.mock_has_prefix {
             self.mock_prev_rect.x.saturating_sub(6)
         } else {
             self.mock_prev_rect.x
@@ -445,7 +447,7 @@ impl WorkbenchLayout {
     /// Returns the `"Mock: "` prefix rect inside `bottom_header` when full mock chrome is active.
     #[must_use]
     pub(crate) fn bottom_header_mock_prefix_rect(&self) -> Option<Rect> {
-        if self.mock_prev_rect.width >= 2 {
+        if self.mock_has_prefix {
             let x = self.mock_prev_rect.x.saturating_sub(6);
             Some(Rect {
                 x,
@@ -631,7 +633,7 @@ fn compute_line_action_rects(header: Rect) -> Vec<(LineAction, Rect)> {
     out
 }
 
-/// Returns the rendered Reference toggle label matching `mode` and allocated `width`.
+/// Returns the raw (unpadded) Reference toggle label matching `mode` and allocated `width`.
 #[must_use]
 pub(crate) fn ref_toggle_label(mode: PreviewDockMode, width: u16) -> &'static str {
     let active = matches!(
@@ -642,11 +644,11 @@ pub(crate) fn ref_toggle_label(mode: PreviewDockMode, width: u16) -> &'static st
         } | PreviewDockMode::WindowTitle { show_bar_ref: true }
     );
     let full = ref_toggle_full_label(mode);
-    let full_w = u16::try_from(display_width_plain(full)).unwrap_or(u16::MAX);
+    let full_w = soft_pill_width(full, true, TuiIcons::for_nerd_font(false));
     if width >= full_w {
         full
     } else if width >= 6 {
-        if active { " ●Ref " } else { " ○Ref " }
+        if active { "●Ref" } else { "○Ref" }
     } else if width >= 2 {
         if active { "●R" } else { "○R" }
     } else {
@@ -659,19 +661,19 @@ const fn ref_toggle_full_label(mode: PreviewDockMode) -> &'static str {
         PreviewDockMode::StatusLine {
             show_title_ref: false,
             ..
-        } => " ○ Title Ref ",
+        } => "○ Title Ref",
         PreviewDockMode::StatusLine {
             show_title_ref: true,
             auto_ref: false,
-        } => " ● Title Ref ",
+        } => "● Title Ref",
         PreviewDockMode::StatusLine {
             show_title_ref: true,
             auto_ref: true,
-        } => " ● Title Ref (auto) ",
+        } => "● Title Ref (auto)",
         PreviewDockMode::WindowTitle {
             show_bar_ref: false,
-        } => " ○ Bar Ref ",
-        PreviewDockMode::WindowTitle { show_bar_ref: true } => " ● Bar Ref ",
+        } => "○ Bar Ref",
+        PreviewDockMode::WindowTitle { show_bar_ref: true } => "● Bar Ref",
     }
 }
 
@@ -679,7 +681,7 @@ fn compute_bottom_mock_and_ref_rects(
     header: Rect,
     line_action_rects: &[(LineAction, Rect)],
     preview_mode: PreviewDockMode,
-) -> (Rect, Rect, Rect, Rect) {
+) -> (bool, Rect, Rect, Rect, Rect) {
     let left_x = header.x.saturating_add(1);
     let first_btn_x = line_action_rects
         .first()
@@ -690,12 +692,15 @@ fn compute_bottom_mock_and_ref_rects(
         PreviewDockMode::StatusLine { .. } => (23, 17),
         PreviewDockMode::WindowTitle { .. } => (18, 10),
     };
-    let full_ref_w =
-        u16::try_from(display_width_plain(ref_toggle_full_label(preview_mode))).unwrap_or(13);
+    let full_ref_w = soft_pill_width(
+        ref_toggle_full_label(preview_mode),
+        true,
+        TuiIcons::for_nerd_font(false),
+    );
     let med_ref_w = 6u16;
     let narrow_ref_w = 2u16;
-    let full_mock_w = 22u16; // "Mock: " (6) + "< " (2) + 12 + " >" (2)
-    let compact_mock_w = 14u16; // "<" (1) + 12 + ">" (1)
+    let full_mock_w = 22u16; // "Mock: " (6) + "‹" (1) + 14 (capped 12-col badge) + "›" (1)
+    let compact_mock_w = 14u16; // "‹" (1) + up to 12 + "›" (1)
 
     let (title_w, use_full_mock, ref_w): (u16, bool, u16) =
         if avail >= full_title_w + full_mock_w + full_ref_w + 2 {
@@ -728,19 +733,19 @@ fn compute_bottom_mock_and_ref_rects(
         let prev = Rect {
             x: mock_x.saturating_add(6),
             y: header.y,
-            width: 2,
+            width: 1,
             height: 1,
         };
         let badge = Rect {
             x: prev.right(),
             y: header.y,
-            width: 12,
+            width: 14,
             height: 1,
         };
         let next = Rect {
             x: badge.right(),
             y: header.y,
-            width: 2,
+            width: 1,
             height: 1,
         };
         let ref_rect = if ref_w > 0 {
@@ -753,9 +758,9 @@ fn compute_bottom_mock_and_ref_rects(
         } else {
             Rect::default()
         };
-        (prev, badge, next, ref_rect)
+        (true, prev, badge, next, ref_rect)
     } else if mock_avail >= 3 {
-        let badge_w = mock_avail.saturating_sub(2).min(12);
+        let badge_w = mock_avail.saturating_sub(2).min(14);
         let prev = Rect {
             x: mock_x,
             y: header.y,
@@ -784,9 +789,10 @@ fn compute_bottom_mock_and_ref_rects(
         } else {
             Rect::default()
         };
-        (prev, badge, next, ref_rect)
+        (false, prev, badge, next, ref_rect)
     } else {
         (
+            false,
             Rect::default(),
             Rect::default(),
             Rect::default(),
@@ -1140,10 +1146,56 @@ mod tests {
             let nf_narrow = WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, true);
             assert!(!nf_narrow.show_tab_icons);
             assert_eq!(nf_narrow.tab_rects, utf8_narrow.tab_rects);
-            assert_eq!(
-                nf_narrow.settings_button_rect,
-                utf8_narrow.settings_button_rect
-            );
+            assert_eq!(nf_narrow.settings_button_rect, utf8_narrow.settings_button_rect);
         }
+    }
+
+    #[test]
+    fn full_mock_layout_is_fixed_22_cols_with_1_col_arrows_and_14_col_badge() {
+        let mode = PreviewDockMode::StatusLine {
+            show_title_ref: false,
+            auto_ref: false,
+        };
+        for width in [120u16, 160] {
+            let layout = WorkbenchLayout::compute_for_frame(
+                Rect::new(0, 0, width, 35),
+                false,
+                false,
+                1,
+                mode,
+                true,
+            );
+            assert!(layout.mock_has_prefix);
+            let prefix = layout
+                .bottom_header_mock_prefix_rect()
+                .expect("Mock prefix rect");
+            assert_eq!(prefix.width, 6);
+            assert_eq!(layout.mock_prev_rect.width, 1);
+            assert_eq!(layout.mock_badge_rect.width, 14);
+            assert_eq!(layout.mock_next_rect.width, 1);
+            assert_eq!(
+                prefix.width
+                    + layout.mock_prev_rect.width
+                    + layout.mock_badge_rect.width
+                    + layout.mock_next_rect.width,
+                22
+            );
+            assert_eq!(layout.mock_prev_rect.x, prefix.right());
+            assert_eq!(layout.mock_badge_rect.x, layout.mock_prev_rect.right());
+            assert_eq!(layout.mock_next_rect.x, layout.mock_badge_rect.right());
+            assert_eq!(layout.ref_toggle_rect.width, 13);
+        }
+
+        // Raw ref_toggle_label omits embedded outer spaces while preserving allocated widths.
+        assert_eq!(ref_toggle_label(mode, 13), "○ Title Ref");
+        assert_eq!(ref_toggle_label(mode, 6), "○Ref");
+        assert_eq!(ref_toggle_label(mode, 2), "○R");
+        let auto_mode = PreviewDockMode::StatusLine {
+            show_title_ref: true,
+            auto_ref: true,
+        };
+        assert_eq!(ref_toggle_label(auto_mode, 20), "● Title Ref (auto)");
+        assert_eq!(ref_toggle_label(auto_mode, 6), "●Ref");
+        assert_eq!(ref_toggle_label(auto_mode, 2), "●R");
     }
 }

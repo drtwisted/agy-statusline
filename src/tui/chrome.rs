@@ -257,7 +257,7 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
             (Color::Cyan, Color::DarkGray)
         };
         let pill_line = if prefix_w >= 3 {
-            Line::from(soft_pill_spans("1", fg, bg, true, false, icons))
+            Line::from(soft_pill_spans("1", fg, bg, true, true, badge_icons))
         } else {
             Line::from(Span::styled(
                 take_cols(" 1 ", usize::from(prefix_w)),
@@ -281,7 +281,7 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
         }
         let active = tab == app.active_tab;
         let tab_label = format!("{}{}", icons.tab_prefix(tab), tab.label());
-        let full_w = soft_pill_width(&tab_label, layout.show_tab_icons, icons);
+        let full_w = soft_pill_width(&tab_label, true, badge_icons);
         let line = if rect.width >= full_w {
             if active {
                 Line::from(soft_pill_spans(
@@ -289,8 +289,8 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
                     Color::Black,
                     Color::Green,
                     true,
-                    layout.show_tab_icons,
-                    icons,
+                    true,
+                    badge_icons,
                 ))
             } else {
                 Line::from(Span::styled(
@@ -434,14 +434,21 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
 
     if layout.settings_button_rect.width > 0 {
         let settings_label = format!("{}Settings", icons.settings_prefix());
-        let full_w = soft_pill_width(&settings_label, false, icons);
+        let full_w = soft_pill_width(&settings_label, app.settings.open, badge_icons);
         let (fg, bg, bold) = if app.settings.open {
             (Color::Black, Color::Yellow, true)
         } else {
             (Color::Yellow, Color::Reset, false)
         };
         let line = if layout.settings_button_rect.width >= full_w {
-            Line::from(soft_pill_spans(&settings_label, fg, bg, bold, false, icons))
+            Line::from(soft_pill_spans(
+                &settings_label,
+                fg,
+                bg,
+                bold,
+                app.settings.open,
+                badge_icons,
+            ))
         } else {
             let mut style = Style::default().fg(fg).bg(bg);
             if bold {
@@ -571,6 +578,7 @@ fn render_window_title_strip(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area
     }
 
     app.title_strip_rect = Some(inner);
+    let icons = app.icons();
     let ctx = app.mock_scenario.build_context();
     let hover_feedback = app.prefs().hover_feedback;
     let mut cursor_x = inner.x;
@@ -608,12 +616,12 @@ fn render_window_title_strip(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area
             .map(|l| sanitize_title_text(&l.plain))
             .unwrap_or_default();
         let hidden = preview.is_empty();
-        let label = if hidden {
-            format!(" {}:{} (hidden) ", idx + 1, inst.widget_type)
+        let raw_label = if hidden {
+            format!("{}:{} (hidden)", idx + 1, inst.widget_type)
         } else {
-            format!(" {}:{} ", idx + 1, preview)
+            format!("{}:{}", idx + 1, preview)
         };
-        let w = u16::try_from(display_width_plain(&label)).unwrap_or(0);
+        let w = soft_pill_width(&raw_label, true, icons);
         let end_x = cursor_x.saturating_add(w).min(right);
         if end_x > cursor_x {
             app.title_strip_spans.push(TitleHitSpan {
@@ -631,37 +639,33 @@ fn render_window_title_strip(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area
             .interaction
             .feedback_for_title_widget(idx, hover_feedback);
         let selected = app.selected_title_widget == Some(idx);
-        let style = match feedback {
-            Some(CellFeedback::Active) => Style::default()
-                .fg(Color::Black)
-                .bg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-            Some(CellFeedback::Swap) => Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-            Some(CellFeedback::Place) => Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            None if selected => Style::default()
-                .fg(Color::Cyan)
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-            None if hidden => Style::default().fg(Color::DarkGray),
-            None => Style::default().fg(Color::White).bg(Color::DarkGray),
+        let chip_spec = match feedback {
+            Some(CellFeedback::Active) => Some((Color::Black, Color::Green, true)),
+            Some(CellFeedback::Swap) => Some((Color::Black, Color::Yellow, true)),
+            Some(CellFeedback::Place) => Some((Color::Black, Color::Cyan, true)),
+            None if selected => Some((Color::Cyan, Color::DarkGray, true)),
+            None if hidden => None,
+            None => Some((Color::White, Color::DarkGray, false)),
         };
-        spans.push(Span::styled(label, style));
+        if let Some((fg, bg, bold)) = chip_spec {
+            spans.extend(soft_pill_spans(&raw_label, fg, bg, bold, true, icons));
+        } else {
+            spans.push(Span::styled(
+                format!(" {raw_label} "),
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
     }
 
     if let Some(slot_idx) = app.interaction.place_slot_for_title(hover_feedback) {
         spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            format!(" PLACE @ {} ", slot_idx + 1),
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Green)
-                .add_modifier(Modifier::BOLD),
+        spans.extend(soft_pill_spans(
+            &format!("PLACE @ {}", slot_idx + 1),
+            Color::Black,
+            Color::Green,
+            true,
+            true,
+            icons,
         ));
     } else if app.config.title.widgets.is_empty() {
         spans.push(Span::styled(
@@ -707,6 +711,7 @@ pub fn render_bottom_preview(
 
     render_reference_rows(frame, app, layout);
 
+    let icons = app.icons();
     let level = app.resolved_color_level();
     let hover_feedback = app.prefs().hover_feedback;
     let ratatui_lines = rendered_status_line_to_ratatui_lines(&app.last_rendered_status, level);
@@ -720,12 +725,13 @@ pub fn render_bottom_preview(
             if let Some(slot_idx) = app.interaction.place_slot_for_line(idx, hover_feedback)
                 && rendered_line.plain.is_empty()
             {
-                line = Line::from(Span::styled(
-                    format!(" PLACE @ slot {} ", slot_idx + 1),
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
+                line = Line::from(soft_pill_spans(
+                    &format!("PLACE @ slot {}", slot_idx + 1),
+                    Color::Black,
+                    Color::Green,
+                    true,
+                    true,
+                    icons,
                 ));
             }
         }
@@ -887,7 +893,8 @@ fn render_bottom_header(
         );
     }
 
-    // Mock cycle selector: "Mock: ‹  Working   ›" (or compact "‹  Working   ›").
+    // Mock cycle selector: "Mock: ‹  Working   ›" (or compact "‹ Working  ›").
+    let badge_icons = app.icons();
     if let Some(prefix_rect) = layout.bottom_header_mock_prefix_rect() {
         frame.render_widget(
             Paragraph::new(Span::styled(
@@ -907,72 +914,79 @@ fn render_bottom_header(
         .bg(Color::Yellow)
         .add_modifier(Modifier::BOLD);
     if layout.mock_prev_rect.width > 0 {
-        let prev_text = if layout.mock_prev_rect.width >= 2 {
-            "\u{2039} "
-        } else {
-            "\u{2039}"
-        };
         frame.render_widget(
-            Paragraph::new(Span::styled(prev_text, arrow_style)),
+            Paragraph::new(Span::styled("\u{2039}", arrow_style)),
             layout.mock_prev_rect,
         );
     }
     if layout.mock_badge_rect.width > 0 {
         let w = usize::from(layout.mock_badge_rect.width);
         let name = app.mock_scenario.display_name();
-        let formatted = if display_width_plain(name) > w {
-            take_cols(name, w)
+        if w >= 4 {
+            let inner_w = w - 2;
+            let formatted = if display_width_plain(name) > inner_w {
+                take_cols(name, inner_w)
+            } else {
+                format!("{name:^inner_w$}")
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(soft_pill_spans(
+                    &formatted,
+                    Color::Black,
+                    Color::Yellow,
+                    true,
+                    true,
+                    badge_icons,
+                ))),
+                layout.mock_badge_rect,
+            );
         } else {
-            format!("{name:^w$}")
-        };
-        frame.render_widget(
-            Paragraph::new(Span::styled(formatted, scenario_style)),
-            layout.mock_badge_rect,
-        );
+            frame.render_widget(
+                Paragraph::new(Span::styled(take_cols(name, w), scenario_style)),
+                layout.mock_badge_rect,
+            );
+        }
     }
     if layout.mock_next_rect.width > 0 {
-        let next_text = if layout.mock_next_rect.width >= 2 {
-            " \u{203a}"
-        } else {
-            "\u{203a}"
-        };
         frame.render_widget(
-            Paragraph::new(Span::styled(next_text, arrow_style)),
+            Paragraph::new(Span::styled("\u{203a}", arrow_style)),
             layout.mock_next_rect,
         );
     }
 
     if layout.ref_toggle_rect.width > 0 {
         let label = ref_toggle_label(layout.preview_mode, layout.ref_toggle_rect.width);
-        let style = match layout.preview_mode {
+        let (fg, bg, bold) = match layout.preview_mode {
             PreviewDockMode::StatusLine {
                 show_title_ref: true,
                 auto_ref: true,
-            } => Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
+            } => (Color::Black, Color::Yellow, true),
             PreviewDockMode::StatusLine {
                 show_title_ref: true,
                 auto_ref: false,
             }
-            | PreviewDockMode::WindowTitle { show_bar_ref: true } => Style::default()
-                .fg(Color::Black)
-                .bg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-            _ => Style::default().fg(Color::White).bg(Color::DarkGray),
+            | PreviewDockMode::WindowTitle { show_bar_ref: true } => {
+                (Color::Black, Color::Green, true)
+            }
+            _ => (Color::White, Color::DarkGray, false),
         };
-        frame.render_widget(
-            Paragraph::new(Span::styled(
+        let needed_w = soft_pill_width(label, true, badge_icons);
+        let line = if !label.is_empty() && layout.ref_toggle_rect.width >= needed_w {
+            Line::from(soft_pill_spans(label, fg, bg, bold, true, badge_icons))
+        } else {
+            let mut style = Style::default().fg(fg).bg(bg);
+            if bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            Line::from(Span::styled(
                 take_cols(label, usize::from(layout.ref_toggle_rect.width)),
                 style,
-            )),
-            layout.ref_toggle_rect,
-        );
+            ))
+        };
+        frame.render_widget(Paragraph::new(line), layout.ref_toggle_rect);
     }
 
     // Surface ACTIVE / SWAP / PLACE or PREVIEW: <name> soft pill in any remaining gap.
-    let badge_icons = app.icons();
     if let Some((badge_label, fg, bg)) = active_header_badge_spec(app) {
         let badge_start_x = if layout.ref_toggle_rect.width > 0 {
             layout.ref_toggle_rect.right()
@@ -1071,7 +1085,7 @@ fn render_bottom_header(
             fg,
             Color::DarkGray,
             false,
-            false,
+            true,
             badge_icons,
         );
         frame.render_widget(Paragraph::new(Line::from(spans)), rect);
@@ -1285,8 +1299,8 @@ mod tests {
         assert!(!text.contains("Medium Split (2-col)"));
         assert!(text.contains("4 Live Preview"));
         assert!(text.contains("○ Title Ref"));
-        assert!(text.contains("Mock: ‹ "));
-        assert!(text.contains(" ›"));
+        assert!(text.contains("Mock: ‹"));
+        assert!(text.contains("›"));
         assert!(text.contains("Working"));
         assert!(!text.contains("Title:"));
         assert!(!text.contains("Ref Title │"));
@@ -1382,6 +1396,140 @@ mod tests {
             .map(|x| buf[(x, settings_rect.y)].symbol())
             .collect();
         assert_eq!(settings_rendered, " \u{f013} Settings ");
+    }
+
+    #[test]
+    fn nerd_font_tight_caps_cover_top_strip_mock_ref_toolbar_and_title_strip() {
+        use crate::config::NerdFontMode;
+        use crate::tui::interaction::ActiveItem;
+        use crate::widgets::MockScenario;
+
+        let render_buf = |app: &mut WorkbenchApp, w: u16, h: u16| {
+            let backend = TestBackend::new(w, h);
+            let mut terminal = Terminal::new(backend).expect("create TestBackend");
+            terminal
+                .draw(|f| {
+                    let area = f.area();
+                    let preview_mode = app.preview_dock_mode();
+                    let nerd_font = app.resolved_nerd_font();
+                    let layout = WorkbenchLayout::compute_for_frame(
+                        area,
+                        false,
+                        false,
+                        app.config.lines.len().max(1),
+                        preview_mode,
+                        nerd_font,
+                    );
+                    app.refresh_previews(layout.preview_inner.width.max(1));
+                    app.last_layout = Some(layout.clone());
+                    render_chrome(f, app, &layout);
+                })
+                .expect("draw frame");
+            terminal.backend().buffer().clone()
+        };
+
+        let mut app = WorkbenchApp::new(
+            Config::default(),
+            None,
+            ConfigStatus::DefaultNewFile,
+            RenderOptions::default(),
+        );
+        app.config.globals.nerd_font = NerdFontMode::On;
+        app.settings.open = true;
+
+        // 120x35: `1` pill, active tab, open `Settings`, fixed 22-col `Mock`, `Ref`, and `+Line`/`-Line`/`Clone`/`Clear`.
+        let buf = render_buf(&mut app, 120, 35);
+        let layout = app.last_layout.clone().expect("layout");
+        assert_eq!(buf[(0, 0)].symbol(), "\u{e0b6}");
+        assert_eq!(buf[(1, 0)].symbol(), "1");
+        assert_eq!(buf[(2, 0)].symbol(), "\u{e0b4}");
+
+        let settings_r = layout.settings_button_rect;
+        assert_eq!(buf[(settings_r.x, settings_r.y)].symbol(), "\u{e0b6}");
+        assert_eq!(
+            buf[(settings_r.right() - 1, settings_r.y)].symbol(),
+            "\u{e0b4}"
+        );
+
+        // High Context (12 cols) fits tightly inside the fixed 14-col Mock badge.
+        app.mock_scenario = MockScenario::HighContext;
+        app.settings.open = false;
+        let hc_buf = render_buf(&mut app, 120, 35);
+        let hc_layout = app.last_layout.clone().expect("layout");
+        assert_eq!(hc_layout.mock_prev_rect.width, 1);
+        assert_eq!(hc_layout.mock_badge_rect.width, 14);
+        assert_eq!(hc_layout.mock_next_rect.width, 1);
+        let mock_rendered: String = (hc_layout.mock_badge_rect.x..hc_layout.mock_badge_rect.right())
+            .map(|x| hc_buf[(x, hc_layout.mock_badge_rect.y)].symbol())
+            .collect();
+        assert_eq!(mock_rendered, "\u{e0b6}High Context\u{e0b4}");
+
+        let ref_r = hc_layout.ref_toggle_rect;
+        assert_eq!(hc_buf[(ref_r.x, ref_r.y)].symbol(), "\u{e0b6}");
+        assert_eq!(hc_buf[(ref_r.right() - 1, ref_r.y)].symbol(), "\u{e0b4}");
+
+        for &(_, btn_r) in &hc_layout.line_action_rects {
+            assert_eq!(hc_buf[(btn_r.x, btn_r.y)].symbol(), "\u{e0b6}");
+            assert_eq!(hc_buf[(btn_r.right() - 1, btn_r.y)].symbol(), "\u{e0b4}");
+        }
+
+        // Compact 60x20: compact `+L`/`-L`/`Cl`/`X` and compact Mock badge carry tight caps.
+        let buf_60 = render_buf(&mut app, 60, 20);
+        let layout_60 = app.last_layout.clone().expect("layout 60");
+        assert_eq!(
+            buf_60[(layout_60.mock_badge_rect.x, layout_60.mock_badge_rect.y)].symbol(),
+            "\u{e0b6}"
+        );
+        assert_eq!(
+            buf_60[(
+                layout_60.mock_badge_rect.right() - 1,
+                layout_60.mock_badge_rect.y
+            )]
+            .symbol(),
+            "\u{e0b4}"
+        );
+        for &(_, btn_r) in &layout_60.line_action_rects {
+            assert_eq!(buf_60[(btn_r.x, btn_r.y)].symbol(), "\u{e0b6}");
+            assert_eq!(buf_60[(btn_r.right() - 1, btn_r.y)].symbol(), "\u{e0b4}");
+        }
+
+        // Ultra-narrow 40x12: 2-col `○R` ref toggle omits caps cleanly.
+        let buf_40 = render_buf(&mut app, 40, 12);
+        let layout_40 = app.last_layout.clone().expect("layout 40");
+        let ref_40 = layout_40.ref_toggle_rect;
+        if ref_40.width == 2 {
+            let ref_40_str: String = (ref_40.x..ref_40.right())
+                .map(|x| buf_40[(x, ref_40.y)].symbol())
+                .collect();
+            assert_eq!(ref_40_str, "○R");
+        }
+
+        // WindowTitle strip chips use tight rounded caps when Nerd Font is ON, plain when OFF.
+        app.set_tab(WorkbenchTab::WindowTitle);
+        app.interaction.active = Some(ActiveItem::GalleryWidget {
+            widget_type: widget_ids::MODEL.to_owned(),
+        });
+        let wt_nf = render_buf(&mut app, 120, 35);
+        let first_chip = app.title_strip_spans.first().expect("title chip").clone();
+        if !first_chip.hidden {
+            assert_eq!(wt_nf[(first_chip.start_col, first_chip.row)].symbol(), "\u{e0b6}");
+            assert_eq!(
+                wt_nf[(first_chip.end_col - 1, first_chip.row)].symbol(),
+                "\u{e0b4}"
+            );
+        }
+
+        app.config.globals.nerd_font = NerdFontMode::Off;
+        let wt_off = render_buf(&mut app, 120, 35);
+        let wt_off_text: String = (0..wt_off.area.height)
+            .map(|y| {
+                (0..wt_off.area.width)
+                    .map(|x| wt_off[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<String>();
+        assert!(!wt_off_text.contains('\u{e0b6}'));
+        assert!(!wt_off_text.contains('\u{e0b4}'));
     }
 
     #[test]

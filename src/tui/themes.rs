@@ -18,7 +18,8 @@ use crate::tui::icons::TuiIcons;
 use crate::tui::interaction::rect_contains;
 use crate::tui::render_bridge::color_spec_to_ratatui;
 use crate::tui::style::{
-    action_pill_span, section_divider_line, semantic_switch_spans, soft_pill_spans, soft_pill_width,
+    action_pill_span, section_divider_line, selected_row_line, semantic_switch_spans,
+    soft_pill_spans, soft_pill_width,
 };
 
 /// Applies `preset` onto `current` using `mode` while preserving `_local` metadata.
@@ -490,14 +491,19 @@ pub fn render_themes_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: R
                 use_theme_bg,
                 area.width,
             );
-            let style = if selected {
-                Style::default().bg(Color::DarkGray)
-            } else if hovered {
-                Style::default().bg(Color::Black)
+            if selected {
+                frame.render_widget(
+                    Paragraph::new(selected_row_line(line, row_rect.width, icons)),
+                    row_rect,
+                );
             } else {
-                Style::default()
-            };
-            frame.render_widget(Paragraph::new(line).style(style), row_rect);
+                let style = if hovered {
+                    Style::default().bg(Color::Black)
+                } else {
+                    Style::default()
+                };
+                frame.render_widget(Paragraph::new(line).style(style), row_rect);
+            }
         }
     }
 
@@ -737,7 +743,7 @@ fn render_filter_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
         };
         app.themes.filter_rects.push((kind, rect));
         let spans = if active {
-            soft_pill_spans(&label, Color::Black, Color::Cyan, true, false, icons)
+            soft_pill_spans(&label, Color::Black, Color::Cyan, true, true, icons)
         } else {
             soft_pill_spans(&label, Color::Gray, Color::Reset, false, false, icons)
         };
@@ -780,7 +786,7 @@ fn render_scope_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
         app.themes.scope_rects.push((mode, rect));
         let active = mode == app.themes.apply_mode;
         let spans = if active {
-            soft_pill_spans(btn_label, Color::Black, Color::Cyan, true, false, icons)
+            soft_pill_spans(btn_label, Color::Black, Color::Cyan, true, true, icons)
         } else {
             soft_pill_spans(btn_label, Color::Gray, Color::Reset, false, false, icons)
         };
@@ -1234,6 +1240,93 @@ mod tests {
             .join("\n");
         assert!(det_text.contains("── Palette Swatches ──"));
         assert!(det_text.contains("Theme BG: (─●) Solid"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn themes_nerd_font_caps_active_filters_scope_and_right_caps_selected_row() {
+        use crate::config::NerdFontMode;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let dir = temp_dir("nf-caps-rows");
+        let mut app = test_app_with_dir(&dir);
+        app.config.globals.nerd_font = NerdFontMode::On;
+        app.config.globals.use_theme_bg = true;
+        app.set_tab(WorkbenchTab::Themes);
+        // Select a color preset with a palette so the 5-dot swatch background is present.
+        let kw_idx = app
+            .themes
+            .catalog
+            .presets
+            .iter()
+            .position(|p| p.id == "kanagawa-wave")
+            .expect("kanagawa-wave preset");
+        app.themes.selected_preset = kw_idx;
+        let expected_swatch_bg = color_spec_to_ratatui(
+            app.themes.catalog.presets[kw_idx]
+                .visual_globals
+                .palette
+                .as_ref()
+                .unwrap()
+                .bg
+                .unwrap(),
+            app.resolved_color_level(),
+        )
+        .unwrap();
+
+        let area = Rect::new(0, 0, 80, 18);
+        let mut term = Terminal::new(TestBackend::new(area.width, area.height)).expect("term");
+        term.draw(|f| render_themes_pane(f, &mut app, area))
+            .expect("draw themes nf");
+        let buf = term.backend().buffer();
+
+        // Active kind tab (`All`) and active scope pill (`Lines Only`) get tight rounded caps.
+        let (_, all_r) = app.themes.filter_rects[0];
+        assert_eq!(buf[(all_r.x, all_r.y)].symbol(), "\u{e0b6}");
+        assert_eq!(buf[(all_r.right() - 1, all_r.y)].symbol(), "\u{e0b4}");
+        let (_, layout_r) = app.themes.filter_rects[1];
+        assert_eq!(buf[(layout_r.x, layout_r.y)].symbol(), " ");
+
+        let (_, scope0_r) = app.themes.scope_rects[0];
+        assert_eq!(buf[(scope0_r.x, scope0_r.y)].symbol(), "\u{e0b6}");
+        assert_eq!(buf[(scope0_r.right() - 1, scope0_r.y)].symbol(), "\u{e0b4}");
+        let (_, scope1_r) = app.themes.scope_rects[1];
+        assert_eq!(buf[(scope1_r.x, scope1_r.y)].symbol(), " ");
+
+        // Selected row uses right-capped `selected_row_line` preserving explicit 5-dot swatch bg.
+        let kw_rect = app
+            .themes
+            .preset_rects
+            .iter()
+            .find(|(idx, _)| *idx == kw_idx)
+            .expect("kw rect")
+            .1;
+        let cap_cell = &buf[(kw_rect.right() - 1, kw_rect.y)];
+        assert_eq!(cap_cell.symbol(), "\u{e0b4}");
+        assert_eq!(cap_cell.fg, Color::DarkGray);
+        assert_eq!(cap_cell.bg, Color::Reset);
+        let swatch_bg_preserved = (kw_rect.x..kw_rect.right() - 1)
+            .any(|x| buf[(x, kw_rect.y)].symbol() == "\u{25cf}" && buf[(x, kw_rect.y)].bg == expected_swatch_bg);
+        assert!(swatch_bg_preserved, "expected 5-dot swatch bg preserved on selected row");
+
+        // Nerd Font OFF omits BMP PUA cap glyphs cleanly.
+        app.config.globals.nerd_font = NerdFontMode::Off;
+        stage_theme_preview(&mut app, kw_idx);
+        let mut term_off = Terminal::new(TestBackend::new(area.width, area.height)).expect("term");
+        term_off
+            .draw(|f| render_themes_pane(f, &mut app, area))
+            .expect("draw themes off");
+        let off_text: String = (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| term_off.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<String>();
+        assert!(!off_text.contains('\u{e0b6}'));
+        assert!(!off_text.contains('\u{e0b4}'));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -440,6 +440,7 @@ pub fn render_gallery(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect,
     let end_row = (start_row + visible_rows).min(app.gallery.total_rows);
     let gallery_focused = app.focused_section == WorkbenchSection::MainPane;
     let hover_feedback = app.prefs().hover_feedback;
+    let icons = app.icons();
 
     for vis_row_idx in 0..(end_row - start_row) {
         let grid_row = start_row + vis_row_idx;
@@ -507,18 +508,17 @@ pub fn render_gallery(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect,
 
                 let base_title = format!(" {} \u{00b7} {} ", item_idx + 1, desc.display_name);
                 let block = if is_active {
-                    let title_line = Line::from(vec![
-                        Span::styled(base_title, border_style),
-                        Span::styled(
-                            " ACTIVE ",
-                            Style::default()
-                                .fg(Color::Black)
-                                .bg(Color::Green)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::raw(" "),
-                    ]);
-                    rounded_block_plain(border_style).title(title_line)
+                    let mut title_spans = vec![Span::styled(base_title, border_style)];
+                    title_spans.extend(soft_pill_spans(
+                        "ACTIVE",
+                        Color::Black,
+                        Color::Green,
+                        true,
+                        true,
+                        icons,
+                    ));
+                    title_spans.push(Span::raw(" "));
+                    rounded_block_plain(border_style).title(Line::from(title_spans))
                 } else {
                     rounded_block(base_title, border_style)
                 };
@@ -641,7 +641,7 @@ fn render_category_bar(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rect
         } else {
             (Color::Gray, Color::Reset, false)
         };
-        spans.extend(soft_pill_spans(&pill_label, fg, bg, bold, false, icons));
+        spans.extend(soft_pill_spans(&pill_label, fg, bg, bold, active, icons));
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -792,5 +792,64 @@ mod tests {
                 .hit_test_category(agent_rect.right().saturating_sub(1), agent_rect.y),
             Some(Some(WidgetCategory::AgentRuntime))
         );
+    }
+
+    #[test]
+    fn gallery_nerd_font_caps_active_category_and_active_tile_badge_with_same_widths() {
+        use crate::config::NerdFontMode;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = WorkbenchApp::new(
+            Config::default(),
+            None,
+            ConfigStatus::DefaultNewFile,
+            RenderOptions::default(),
+        );
+        app.interaction.active = Some(ActiveItem::GalleryWidget {
+            widget_type: widget_ids::AGENT_STATE.to_owned(),
+        });
+
+        app.config.globals.nerd_font = NerdFontMode::Off;
+        let mut term_off = Terminal::new(TestBackend::new(90, 20)).expect("terminal");
+        term_off
+            .draw(|f| render_gallery(f, &mut app, Rect::new(0, 0, 90, 20), 3))
+            .expect("draw gallery off");
+        let off_rects = app.gallery.category_rects.clone();
+        let off_text: String = (0..20)
+            .map(|y| (0..90).map(|x| term_off.backend().buffer()[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(off_text.contains(" ACTIVE "));
+        assert!(!off_text.contains('\u{e0b6}'));
+        assert!(!off_text.contains('\u{e0b4}'));
+
+        app.config.globals.nerd_font = NerdFontMode::On;
+        let mut term_on = Terminal::new(TestBackend::new(90, 20)).expect("terminal");
+        term_on
+            .draw(|f| render_gallery(f, &mut app, Rect::new(0, 0, 90, 20), 3))
+            .expect("draw gallery on");
+        let on_rects = app.gallery.category_rects.clone();
+        assert_eq!(on_rects, off_rects);
+
+        let buf = term_on.backend().buffer();
+        let (all_cat, all_rect) = on_rects[0];
+        assert_eq!(all_cat, None);
+        let all_rendered: String = (all_rect.x..all_rect.right())
+            .map(|x| buf[(x, all_rect.y)].symbol())
+            .collect();
+        assert_eq!(all_rendered, "\u{e0b6}\u{25cf} All\u{e0b4}");
+
+        let (_, agent_rect) = on_rects[1];
+        let agent_rendered: String = (agent_rect.x..agent_rect.right())
+            .map(|x| buf[(x, agent_rect.y)].symbol())
+            .collect();
+        assert_eq!(agent_rendered, " Agent ");
+
+        let on_text: String = (0..20)
+            .map(|y| (0..90).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(on_text.contains("\u{e0b6}ACTIVE\u{e0b4}"));
     }
 }
