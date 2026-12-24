@@ -41,9 +41,9 @@ use crate::cli::CliEnv;
 pub use app::{
     ActiveDialog, CorruptOverwriteDialog, DialogState, GlobalColorSlot, HISTORY_LIMIT, HelpDialog,
     HistoryStack, HostConflictAction, HostForceOverwriteDialog, HostTabState, ImportExportDialog,
-    LineAction, PendingImportConfirmation, QuitGuardDialog, SettingsState, TextCapture,
-    ThemeApplyMode, ThemeFilterKind, ThemesState, TransferDialogMode, WelcomeState, WorkbenchApp,
-    WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
+    LineAction, PendingImportConfirmation, PreviewDockMode, QuitGuardDialog, SettingsState,
+    TextCapture, ThemeApplyMode, ThemeFilterKind, ThemesState, TransferDialogMode, WelcomeState,
+    WorkbenchApp, WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
 };
 pub use gallery::GalleryState;
 pub use icons::TuiIcons;
@@ -212,14 +212,14 @@ pub fn run_workbench(config_override: Option<&Path>, env: &CliEnv) -> io::Result
 /// Computes layout, refreshes live previews for the active mock scenario, and renders one frame.
 pub fn render_workbench_frame(frame: &mut Frame<'_>, app: &mut WorkbenchApp) {
     let area = frame.area();
-    let show_title_preview = area.height >= 16 || app.active_tab == WorkbenchTab::WindowTitle;
+    let preview_mode = app.preview_dock_mode();
     let nerd_font = app.resolved_nerd_font();
     let prelim = WorkbenchLayout::compute_for_frame(
         area,
         app.config_status.is_degraded(),
         app.inspector_overlay_open,
         app.effective_preview_config().lines.len().max(1),
-        show_title_preview,
+        preview_mode,
         nerd_font,
     );
     app.refresh_previews(prelim.preview_inner.width.max(1));
@@ -228,7 +228,7 @@ pub fn render_workbench_frame(frame: &mut Frame<'_>, app: &mut WorkbenchApp) {
         app.config_status.is_degraded(),
         app.inspector_overlay_open,
         app.last_rendered_status.lines.len().max(1),
-        show_title_preview,
+        preview_mode,
         nerd_font,
     );
     app.last_layout = Some(layout.clone());

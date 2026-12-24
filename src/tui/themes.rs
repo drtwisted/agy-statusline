@@ -235,6 +235,7 @@ pub fn cycle_theme_apply_mode(app: &mut WorkbenchApp, delta: isize) {
     } else {
         app.themes.apply_mode.next()
     };
+    app.themes_auto_ref_suppressed = false;
     stage_theme_preview(app, app.themes.selected_preset);
 }
 
@@ -307,7 +308,10 @@ pub fn handle_themes_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
     }
     for &(mode, rect) in &app.themes.scope_rects {
         if rect_contains(rect, col, row) {
-            app.themes.apply_mode = mode;
+            if app.themes.apply_mode != mode {
+                app.themes.apply_mode = mode;
+                app.themes_auto_ref_suppressed = false;
+            }
             stage_theme_preview(app, app.themes.selected_preset);
             return true;
         }

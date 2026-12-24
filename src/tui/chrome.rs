@@ -11,7 +11,9 @@ use crate::config::{Config, ConfigStatus, GlobalConfig, LineConfig, PaddingSpec,
 use crate::render::{
     DEFAULT_TITLE_SEPARATOR, display_width_plain, sanitize_title_separator, sanitize_title_text,
 };
-use crate::tui::app::{LineAction, WorkbenchApp, WorkbenchSection, WorkbenchTab};
+use crate::tui::app::{
+    LineAction, PreviewDockMode, WorkbenchApp, WorkbenchSection, WorkbenchTab,
+};
 use crate::tui::dialogs::render_active_dialog;
 use crate::tui::gallery::render_gallery;
 use crate::tui::host_tab::{render_host_details, render_host_pane};
@@ -20,9 +22,11 @@ use crate::tui::inspector::render_inspector;
 use crate::tui::interaction::{CellFeedback, TitleHitSpan};
 use crate::tui::layout::{
     LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout, line_action_label,
+    ref_toggle_label,
 };
 use crate::tui::render_bridge::rendered_status_line_to_ratatui_lines;
 use crate::tui::settings::render_settings_window;
+use crate::tui::style::rounded_block_plain;
 use crate::tui::themes::{render_themes_details, render_themes_pane};
 use crate::tui::welcome::render_welcome_window;
 use crate::widgets::WidgetOutput;
@@ -604,8 +608,9 @@ fn render_window_title_strip(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-/// Renders `[4] Live Preview` including mock cycle controls, line actions, adaptive `Title:` row,
-/// and live status bar lines.
+/// Renders `4 Live Preview` / `4 Title Preview` dock including mock cycle controls,
+/// clickable Reference toggle pill, optional dimmed read-only Reference row(s), line actions,
+/// and tab-isolated live preview.
 pub fn render_bottom_preview(
     frame: &mut Frame<'_>,
     app: &mut WorkbenchApp,
@@ -613,9 +618,7 @@ pub fn render_bottom_preview(
 ) {
     let bottom_focused = app.focused_section == WorkbenchSection::BottomBar;
     let border_style = section_border_style(bottom_focused);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(border_style);
+    let block = rounded_block_plain(border_style);
     frame.render_widget(block, layout.bottom_bar);
 
     render_bottom_header(frame, app, layout, border_style);
@@ -624,6 +627,20 @@ pub fn render_bottom_preview(
     if let Some(title_rect) = layout.title_preview_rect {
         render_title_bar(frame, app, title_rect);
     }
+
+    if let Some(div_rect) = layout.ref_divider_rect {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "\u{2500}".repeat(usize::from(div_rect.width)),
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::DIM),
+            )),
+            div_rect,
+        );
+    }
+
+    render_reference_rows(frame, app, layout);
 
     let level = app.resolved_color_level();
     let hover_feedback = app.prefs().hover_feedback;
@@ -649,6 +666,58 @@ pub fn render_bottom_preview(
         }
 
         frame.render_widget(Paragraph::new(line), *line_rect);
+    }
+}
+
+fn render_reference_rows(
+    frame: &mut Frame<'_>,
+    app: &WorkbenchApp,
+    layout: &WorkbenchLayout,
+) {
+    if layout.ref_preview_rects.is_empty() {
+        return;
+    }
+    let dim_label = Style::default()
+        .fg(Color::DarkGray)
+        .add_modifier(Modifier::DIM);
+    let dim_val = Style::default().fg(Color::Gray).add_modifier(Modifier::DIM);
+
+    match layout.preview_mode {
+        PreviewDockMode::StatusLine { .. } => {
+            if let Some(rect) = layout.ref_preview_rects.first() {
+                let raw = if app.last_rendered_title.text.is_empty() {
+                    "(empty)"
+                } else {
+                    app.last_rendered_title.text.as_str()
+                };
+                let prefix = "Ref Title \u{2502} ";
+                let prefix_w = display_width_plain(prefix);
+                let avail_w = usize::from(rect.width).saturating_sub(prefix_w);
+                let line = Line::from(vec![
+                    Span::styled(prefix, dim_label),
+                    Span::styled(take_cols(raw, avail_w), dim_val),
+                ]);
+                frame.render_widget(Paragraph::new(line), *rect);
+            }
+        }
+        PreviewDockMode::WindowTitle { .. } => {
+            let prefix = "Ref Bar \u{2502} ";
+            let prefix_w = display_width_plain(prefix);
+            for (idx, rect) in layout.ref_preview_rects.iter().enumerate() {
+                let plain = app
+                    .last_rendered_status
+                    .lines
+                    .get(idx)
+                    .map_or("", |l| l.plain.as_str());
+                let raw = if plain.is_empty() { "(empty)" } else { plain };
+                let avail_w = usize::from(rect.width).saturating_sub(prefix_w);
+                let line = Line::from(vec![
+                    Span::styled(prefix, dim_label),
+                    Span::styled(take_cols(raw, avail_w), dim_val),
+                ]);
+                frame.render_widget(Paragraph::new(line), *rect);
+            }
+        }
     }
 }
 
@@ -720,18 +789,31 @@ fn render_bottom_header(
 
     let title_rect = layout.bottom_header_title_rect();
     if title_rect.width > 0 {
-        let raw_title = if title_rect.width >= 24 {
-            format!(
-                "─[4] Live Preview ({}/{}) ",
-                app.selected_line
-                    .saturating_add(1)
-                    .min(app.config.lines.len().max(1)),
-                app.config.lines.len()
-            )
-        } else if title_rect.width >= 18 {
-            String::from("─[4] Live Preview ")
-        } else {
-            String::from("─[4] ")
+        let raw_title = match layout.preview_mode {
+            PreviewDockMode::StatusLine { .. } => {
+                if title_rect.width >= 23 {
+                    format!(
+                        "─ 4 Live Preview ({}/{}) ",
+                        app.selected_line
+                            .saturating_add(1)
+                            .min(app.config.lines.len().max(1)),
+                        app.config.lines.len()
+                    )
+                } else if title_rect.width >= 17 {
+                    String::from("─ 4 Live Preview ")
+                } else {
+                    String::from("─ 4 ")
+                }
+            }
+            PreviewDockMode::WindowTitle { .. } => {
+                if title_rect.width >= 18 {
+                    String::from("─ 4 Title Preview ")
+                } else if title_rect.width >= 10 {
+                    String::from("─ 4 Title ")
+                } else {
+                    String::from("─ 4 ")
+                }
+            }
         };
         let title_text = take_cols(&raw_title, usize::from(title_rect.width));
         frame.render_widget(
@@ -795,9 +877,40 @@ fn render_bottom_header(
         );
     }
 
+    if layout.ref_toggle_rect.width > 0 {
+        let label = ref_toggle_label(layout.preview_mode, layout.ref_toggle_rect.width);
+        let style = match layout.preview_mode {
+            PreviewDockMode::StatusLine {
+                show_title_ref: true,
+                auto_ref: true,
+            } => Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+            PreviewDockMode::StatusLine {
+                show_title_ref: true,
+                auto_ref: false,
+            }
+            | PreviewDockMode::WindowTitle { show_bar_ref: true } => Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+            _ => Style::default().fg(Color::White).bg(Color::DarkGray),
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                take_cols(label, usize::from(layout.ref_toggle_rect.width)),
+                style,
+            )),
+            layout.ref_toggle_rect,
+        );
+    }
+
     // Surface [ACTIVE] / [SWAP] / [PLACE] or [PREVIEW: <name>] indicator in any remaining gap.
     if let Some((badge_text, badge_style)) = active_header_badge(app) {
-        let badge_start_x = if layout.mock_next_rect.width > 0 {
+        let badge_start_x = if layout.ref_toggle_rect.width > 0 {
+            layout.ref_toggle_rect.right()
+        } else if layout.mock_next_rect.width > 0 {
             layout.mock_next_rect.right()
         } else {
             title_rect.right()
@@ -814,14 +927,18 @@ fn render_bottom_header(
                     height: 1,
                 },
             );
-        } else if avail >= 4 && !top_strip_fits_badge(layout, app, &badge_text) {
-            let trimmed = take_cols(badge_text.trim(), usize::from(avail));
+        } else if avail >= 5 && !top_strip_fits_badge(layout, app, &badge_text) {
+            let start_x = badge_start_x.saturating_add(1);
+            let trimmed = take_cols(
+                badge_text.trim(),
+                usize::from(first_btn_x.saturating_sub(start_x)),
+            );
             let w = u16::try_from(display_width_plain(&trimmed)).unwrap_or(0);
             if w > 0 {
                 frame.render_widget(
                     Paragraph::new(Span::styled(trimmed, badge_style)),
                     Rect {
-                        x: badge_start_x,
+                        x: start_x,
                         y: header.y,
                         width: w,
                         height: 1,
@@ -878,7 +995,9 @@ fn bottom_header_fits_badge(layout: &WorkbenchLayout, badge_text: &str) -> bool 
         .line_action_rects
         .first()
         .map_or(layout.bottom_header.right().saturating_sub(1), |(_, r)| r.x);
-    let badge_start_x = if layout.mock_next_rect.width > 0 {
+    let badge_start_x = if layout.ref_toggle_rect.width > 0 {
+        layout.ref_toggle_rect.right()
+    } else if layout.mock_next_rect.width > 0 {
         layout.mock_next_rect.right()
     } else {
         layout.bottom_header_title_rect().right()
@@ -977,7 +1096,7 @@ fn interaction_header_badge(app: &WorkbenchApp) -> Option<(String, Style)> {
 /// Renders the 1-row Footer shortcut bar.
 pub fn render_footer(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
     let mut text = String::from(
-        "1-4 Focus | hjkl | / Search | F4 Themes | F6/I/E Transfer | F7 Host | , Settings | ? Help | Ctrl+S Save | q Quit",
+        "1-4 Focus | hjkl | / Search | v Toggle Ref | F4 Themes | F6/I/E | F7 Host | , Settings | ? Help | Ctrl+S Save | q Quit",
     );
     if let Some(msg) = &app.status_message {
         text = format!("{msg} | {text}");
@@ -1011,14 +1130,14 @@ mod tests {
         terminal
             .draw(|f| {
                 let area = f.area();
-                let show_title = area.height >= 16 || app.active_tab == WorkbenchTab::WindowTitle;
+                let preview_mode = app.preview_dock_mode();
                 let nerd_font = app.resolved_nerd_font();
                 let prelim = WorkbenchLayout::compute_for_frame(
                     area,
                     app.config_status.is_degraded(),
                     app.inspector_overlay_open,
                     app.config.lines.len().max(1),
-                    show_title,
+                    preview_mode,
                     nerd_font,
                 );
                 app.refresh_previews(prelim.preview_inner.width.max(1));
@@ -1027,7 +1146,7 @@ mod tests {
                     app.config_status.is_degraded(),
                     app.inspector_overlay_open,
                     app.last_rendered_status.lines.len().max(1),
-                    show_title,
+                    preview_mode,
                     nerd_font,
                 );
                 app.last_layout = Some(layout.clone());
@@ -1075,14 +1194,34 @@ mod tests {
         assert!(text.contains("F8 RECOVERY"));
         assert!(text.contains("[2] Status Line"));
         assert!(!text.contains("Medium Split (2-col)"));
+        assert!(text.contains("4 Live Preview"));
+        assert!(text.contains("○ Title Ref"));
         assert!(text.contains("Mock: <"));
         assert!(text.contains("Working"));
-        assert!(text.contains("Title:"));
+        assert!(!text.contains("Title:"));
+        assert!(!text.contains("Ref Title │"));
         assert!(text.contains("[+Line]"));
         assert!(text.contains("[-Line]"));
         assert!(text.contains("[Clone]"));
         assert!(text.contains("[Clear]"));
+        assert!(text.contains("v Toggle Ref"));
         assert!(text.contains("q Quit"));
+
+        // Toggling Reference ON renders dimmed Ref Title │ ... without populating title_bar_spans.
+        app.toggle_preview_reference();
+        let ref_text = render_to_string(&mut app, 120, 35);
+        assert!(ref_text.contains("● Title Ref"));
+        assert!(ref_text.contains("Ref Title │"));
+        assert!(app.title_bar_spans.is_empty());
+
+        // Switching to WindowTitle renders 4 Title Preview + clickable Title: + dimmed Ref Bar │ ...
+        app.set_tab(WorkbenchTab::WindowTitle);
+        let title_ref_text = render_to_string(&mut app, 120, 35);
+        assert!(title_ref_text.contains("4 Title Preview"));
+        assert!(title_ref_text.contains("● Bar Ref"));
+        assert!(title_ref_text.contains("Title:"));
+        assert!(title_ref_text.contains("Ref Bar │"));
+        assert!(!app.title_bar_spans.is_empty());
     }
 
     #[test]

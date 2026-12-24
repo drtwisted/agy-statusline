@@ -3,7 +3,7 @@
 use ratatui::layout::Rect;
 
 use crate::render::display_width_plain;
-use crate::tui::app::{LineAction, WorkbenchTab};
+use crate::tui::app::{LineAction, PreviewDockMode, WorkbenchTab};
 use crate::tui::icons::TuiIcons;
 
 /// Minimum supported terminal width before the resize guard activates.
@@ -113,27 +113,35 @@ pub struct WorkbenchLayout {
     pub bottom_bar: Rect,
     /// Top header/border row of `bottom_bar` hosting `[4]`, mock cycle controls, and line actions.
     pub bottom_header: Rect,
+    /// Resolved `[4]` preview dock mode for this frame.
+    pub preview_mode: PreviewDockMode,
     /// Clickable `<` previous-scenario button rect inside `bottom_header`.
     pub mock_prev_rect: Rect,
     /// Clickable scenario name pill rect inside `bottom_header`.
     pub mock_badge_rect: Rect,
     /// Clickable `>` next-scenario button rect inside `bottom_header`.
     pub mock_next_rect: Rect,
+    /// Clickable session-only read-only Reference toggle pill rect inside `bottom_header`.
+    pub ref_toggle_rect: Rect,
     /// Clickable bottom line management buttons (`+Line`, `-Line`, `Clone`, `Clear`).
     pub line_action_rects: Vec<(LineAction, Rect)>,
-    /// Inner content area of `bottom_bar` where title and status lines appear.
+    /// Inner content area of `bottom_bar` where primary and optional reference rows appear.
     pub preview_inner: Rect,
-    /// Adaptive Row 0 rect inside `preview_inner` for the `Title:` live preview when shown.
+    /// Clickable Window Title row inside `preview_inner` (only `PreviewDockMode::WindowTitle`).
     pub title_preview_rect: Option<Rect>,
-    /// Individual rendered line row rectangles inside `preview_inner`.
+    /// Optional 1-row hairline divider separating interactive and read-only reference previews.
+    pub ref_divider_rect: Option<Rect>,
+    /// Dimmed non-interactive reference preview row rectangles inside `preview_inner`.
+    pub ref_preview_rects: Vec<Rect>,
+    /// Individual rendered line row rectangles inside `preview_inner` (only `PreviewDockMode::StatusLine`).
     pub preview_line_rects: Vec<Rect>,
     /// Bottom 1-row shortcut footer bar.
     pub footer: Rect,
 }
 
 impl WorkbenchLayout {
-    /// Computes deterministic, non-overlapping layout regions for `area` with `show_title_preview`
-    /// defaulting to `area.height >= 16`.
+    /// Computes deterministic, non-overlapping layout regions for `area` in default
+    /// `StatusLine` mode with the read-only Reference row hidden.
     #[must_use]
     pub fn compute(
         area: Rect,
@@ -141,44 +149,28 @@ impl WorkbenchLayout {
         inspector_overlay_open: bool,
         status_line_count: usize,
     ) -> Self {
-        Self::compute_with_title(
-            area,
-            is_degraded,
-            inspector_overlay_open,
-            status_line_count,
-            area.height >= 16,
-        )
-    }
-
-    /// Computes deterministic, non-overlapping layout regions for `area` with explicit control over
-    /// whether the adaptive `Title:` preview row is shown inside `[4] Live Preview`.
-    #[must_use]
-    pub fn compute_with_title(
-        area: Rect,
-        is_degraded: bool,
-        inspector_overlay_open: bool,
-        status_line_count: usize,
-        show_title_preview: bool,
-    ) -> Self {
         Self::compute_for_frame(
             area,
             is_degraded,
             inspector_overlay_open,
             status_line_count,
-            show_title_preview,
+            PreviewDockMode::StatusLine {
+                show_title_ref: false,
+                auto_ref: false,
+            },
             false,
         )
     }
 
     /// Computes deterministic, non-overlapping layout regions for `area` with explicit control over
-    /// adaptive `Title:` preview row visibility and Nerd Font top-bar icon prefixes.
+    /// `[4]` `PreviewDockMode` separation and Nerd Font top-bar icon prefixes.
     #[must_use]
     pub fn compute_for_frame(
         area: Rect,
         is_degraded: bool,
         inspector_overlay_open: bool,
         status_line_count: usize,
-        show_title_preview: bool,
+        preview_mode: PreviewDockMode,
         nerd_font: bool,
     ) -> Self {
         let mode = LayoutMode::from_size(area.width, area.height);
@@ -216,15 +208,35 @@ impl WorkbenchLayout {
         let work_y = area.y.saturating_add(1).saturating_add(banner_h);
         let work_h = footer.y.saturating_sub(work_y);
 
-        // Keep at least 3 rows for middle_area and at least 3 rows (2 borders + 1 line) for bottom_bar.
+        // Keep at least 3 rows for middle_area and at least 3 rows (2 borders + 1 row) for bottom_bar.
         let max_bottom_h = work_h.saturating_sub(3).max(3);
-        let title_row_h = u16::from(show_title_preview && max_bottom_h >= 4);
         let desired_lines = u16::try_from(status_line_count.max(1)).unwrap_or(u16::MAX);
-        let bottom_h = 2u16
-            .saturating_add(title_row_h)
-            .saturating_add(desired_lines)
-            .min(max_bottom_h)
-            .max(3);
+        let (bottom_h, can_show_ref) = match preview_mode {
+            PreviewDockMode::StatusLine { show_title_ref, .. } => {
+                let can_ref = show_title_ref && max_bottom_h >= 5;
+                let ref_rows = if can_ref { 2u16 } else { 0u16 };
+                let h = 2u16
+                    .saturating_add(ref_rows)
+                    .saturating_add(desired_lines)
+                    .min(max_bottom_h)
+                    .max(3);
+                (h, can_ref)
+            }
+            PreviewDockMode::WindowTitle { show_bar_ref } => {
+                let can_ref = show_bar_ref && max_bottom_h >= 5;
+                let ref_rows = if can_ref {
+                    1u16.saturating_add(desired_lines)
+                } else {
+                    0u16
+                };
+                let h = 2u16
+                    .saturating_add(1)
+                    .saturating_add(ref_rows)
+                    .min(max_bottom_h)
+                    .max(3);
+                (h, can_ref)
+            }
+        };
         let middle_h = work_h.saturating_sub(bottom_h);
 
         let middle_area = Rect {
@@ -252,28 +264,72 @@ impl WorkbenchLayout {
             width: bottom_bar.width.saturating_sub(2),
             height: bottom_bar.height.saturating_sub(2),
         };
-        let (title_preview_rect, line_start_row) = if title_row_h == 1 && preview_inner.height >= 2
-        {
-            (
-                Some(Rect {
-                    x: preview_inner.x,
-                    y: preview_inner.y,
-                    width: preview_inner.width,
-                    height: 1,
-                }),
-                1u16,
-            )
-        } else {
-            (None, 0u16)
-        };
-        let preview_line_rects = (line_start_row..preview_inner.height)
-            .map(|row| Rect {
-                x: preview_inner.x,
-                y: preview_inner.y.saturating_add(row),
-                width: preview_inner.width,
-                height: 1,
-            })
-            .collect();
+
+        let (title_preview_rect, ref_divider_rect, ref_preview_rects, preview_line_rects) =
+            match preview_mode {
+                PreviewDockMode::StatusLine { .. } => {
+                    if can_show_ref && preview_inner.height >= 3 {
+                        let ref_row = Rect {
+                            x: preview_inner.x,
+                            y: preview_inner.y,
+                            width: preview_inner.width,
+                            height: 1,
+                        };
+                        let div_row = Rect {
+                            x: preview_inner.x,
+                            y: preview_inner.y.saturating_add(1),
+                            width: preview_inner.width,
+                            height: 1,
+                        };
+                        let lines = (2..preview_inner.height)
+                            .map(|row| Rect {
+                                x: preview_inner.x,
+                                y: preview_inner.y.saturating_add(row),
+                                width: preview_inner.width,
+                                height: 1,
+                            })
+                            .collect();
+                        (None, Some(div_row), vec![ref_row], lines)
+                    } else {
+                        let lines = (0..preview_inner.height)
+                            .map(|row| Rect {
+                                x: preview_inner.x,
+                                y: preview_inner.y.saturating_add(row),
+                                width: preview_inner.width,
+                                height: 1,
+                            })
+                            .collect();
+                        (None, None, Vec::new(), lines)
+                    }
+                }
+                PreviewDockMode::WindowTitle { .. } => {
+                    let title_rect = (preview_inner.height >= 1).then_some(Rect {
+                        x: preview_inner.x,
+                        y: preview_inner.y,
+                        width: preview_inner.width,
+                        height: 1,
+                    });
+                    if can_show_ref && preview_inner.height >= 3 {
+                        let div_row = Rect {
+                            x: preview_inner.x,
+                            y: preview_inner.y.saturating_add(1),
+                            width: preview_inner.width,
+                            height: 1,
+                        };
+                        let ref_rows = (2..preview_inner.height)
+                            .map(|row| Rect {
+                                x: preview_inner.x,
+                                y: preview_inner.y.saturating_add(row),
+                                width: preview_inner.width,
+                                height: 1,
+                            })
+                            .collect();
+                        (title_rect, Some(div_row), ref_rows, Vec::new())
+                    } else {
+                        (title_rect, None, Vec::new(), Vec::new())
+                    }
+                }
+            };
 
         let (main_pane, inspector_pane) =
             compute_middle_panes(middle_area, mode, inspector_overlay_open);
@@ -281,9 +337,12 @@ impl WorkbenchLayout {
         let show_tab_icons = nerd_font && top_strip.width >= 76;
         let (tab_rects, settings_button_rect) =
             compute_top_strip_hit_rects(top_strip, show_tab_icons);
-        let line_action_rects = compute_line_action_rects(bottom_header);
-        let (mock_prev_rect, mock_badge_rect, mock_next_rect) =
-            compute_bottom_mock_rects(bottom_header, &line_action_rects);
+        let line_action_rects = match preview_mode {
+            PreviewDockMode::StatusLine { .. } => compute_line_action_rects(bottom_header),
+            PreviewDockMode::WindowTitle { .. } => Vec::new(),
+        };
+        let (mock_prev_rect, mock_badge_rect, mock_next_rect, ref_toggle_rect) =
+            compute_bottom_mock_and_ref_rects(bottom_header, &line_action_rects, preview_mode);
 
         Self {
             area,
@@ -299,12 +358,16 @@ impl WorkbenchLayout {
             inspector_pane,
             bottom_bar,
             bottom_header,
+            preview_mode,
             mock_prev_rect,
             mock_badge_rect,
             mock_next_rect,
+            ref_toggle_rect,
             line_action_rects,
             preview_inner,
             title_preview_rect,
+            ref_divider_rect,
+            ref_preview_rects,
             preview_line_rects,
             footer,
         }
@@ -334,6 +397,12 @@ impl WorkbenchLayout {
         }
     }
 
+    /// Hit-tests `ref_toggle_rect` at `(col, row)`.
+    #[must_use]
+    pub fn hit_test_ref_toggle(&self, col: u16, row: u16) -> bool {
+        rect_contains(self.ref_toggle_rect, col, row)
+    }
+
     /// Hit-tests `line_action_rects` at `(col, row)`.
     #[must_use]
     pub fn hit_test_line_action(&self, col: u16, row: u16) -> Option<LineAction> {
@@ -343,7 +412,7 @@ impl WorkbenchLayout {
             .map(|(action, _)| *action)
     }
 
-    /// Returns the left-side `[4]` title segment rect inside `bottom_header`.
+    /// Returns the left-side `4` title segment rect inside `bottom_header`.
     #[must_use]
     pub(crate) fn bottom_header_title_rect(&self) -> Rect {
         let left_x = self.bottom_header.x.saturating_add(1);
@@ -351,8 +420,13 @@ impl WorkbenchLayout {
             .line_action_rects
             .first()
             .map_or(self.bottom_header.right().saturating_sub(1), |(_, r)| r.x);
-        let title_end_x = if self.mock_prev_rect.width == 0 {
+        let fallback_end = if self.ref_toggle_rect.width > 0 {
+            self.ref_toggle_rect.x
+        } else {
             first_btn_x
+        };
+        let title_end_x = if self.mock_prev_rect.width == 0 {
+            fallback_end
         } else if self.mock_prev_rect.width >= 2 {
             self.mock_prev_rect.x.saturating_sub(6)
         } else {
@@ -559,20 +633,100 @@ fn compute_line_action_rects(header: Rect) -> Vec<(LineAction, Rect)> {
     out
 }
 
-fn compute_bottom_mock_rects(
+/// Returns the rendered Reference toggle label matching `mode` and allocated `width`.
+#[must_use]
+pub(crate) fn ref_toggle_label(mode: PreviewDockMode, width: u16) -> &'static str {
+    let active = matches!(
+        mode,
+        PreviewDockMode::StatusLine {
+            show_title_ref: true,
+            ..
+        } | PreviewDockMode::WindowTitle { show_bar_ref: true }
+    );
+    let full = ref_toggle_full_label(mode);
+    let full_w = u16::try_from(display_width_plain(full)).unwrap_or(u16::MAX);
+    if width >= full_w {
+        full
+    } else if width >= 6 {
+        if active { " ●Ref " } else { " ○Ref " }
+    } else if width >= 2 {
+        if active { "●R" } else { "○R" }
+    } else {
+        ""
+    }
+}
+
+const fn ref_toggle_full_label(mode: PreviewDockMode) -> &'static str {
+    match mode {
+        PreviewDockMode::StatusLine {
+            show_title_ref: false,
+            ..
+        } => " ○ Title Ref ",
+        PreviewDockMode::StatusLine {
+            show_title_ref: true,
+            auto_ref: false,
+        } => " ● Title Ref ",
+        PreviewDockMode::StatusLine {
+            show_title_ref: true,
+            auto_ref: true,
+        } => " ● Title Ref (auto) ",
+        PreviewDockMode::WindowTitle {
+            show_bar_ref: false,
+        } => " ○ Bar Ref ",
+        PreviewDockMode::WindowTitle { show_bar_ref: true } => " ● Bar Ref ",
+    }
+}
+
+fn compute_bottom_mock_and_ref_rects(
     header: Rect,
     line_action_rects: &[(LineAction, Rect)],
-) -> (Rect, Rect, Rect) {
+    preview_mode: PreviewDockMode,
+) -> (Rect, Rect, Rect, Rect) {
     let left_x = header.x.saturating_add(1);
     let first_btn_x = line_action_rects
         .first()
         .map_or(header.right().saturating_sub(1), |(_, r)| r.x);
     let avail = first_btn_x.saturating_sub(left_x);
 
-    // Full title ("─[4] Live Preview (1/1) " = 24) + full mock ("Mock: <  Working   >" = 22) = 46.
-    // Medium title ("─[4] Live Preview " = 18) + compact mock ("<  Working   >" = 14) = 32.
-    if avail >= 46 {
-        let mock_x = left_x.saturating_add(24);
+    let (full_title_w, med_title_w): (u16, u16) = match preview_mode {
+        PreviewDockMode::StatusLine { .. } => (23, 17),
+        PreviewDockMode::WindowTitle { .. } => (18, 10),
+    };
+    let full_ref_w =
+        u16::try_from(display_width_plain(ref_toggle_full_label(preview_mode))).unwrap_or(13);
+    let med_ref_w = 6u16;
+    let narrow_ref_w = 2u16;
+    let full_mock_w = 22u16; // "Mock: " (6) + "< " (2) + 12 + " >" (2)
+    let compact_mock_w = 14u16; // "<" (1) + 12 + ">" (1)
+
+    let (title_w, use_full_mock, ref_w): (u16, bool, u16) =
+        if avail >= full_title_w + full_mock_w + full_ref_w + 2 {
+            (full_title_w, true, full_ref_w)
+        } else if avail >= full_title_w + full_mock_w + med_ref_w + 2 {
+            (full_title_w, true, med_ref_w)
+        } else if avail >= med_title_w + full_mock_w + full_ref_w + 2 {
+            (med_title_w, true, full_ref_w)
+        } else if avail >= med_title_w + compact_mock_w + full_ref_w + 2 {
+            (med_title_w, false, full_ref_w)
+        } else if avail >= full_title_w + compact_mock_w + med_ref_w + 2 {
+            (full_title_w, false, med_ref_w)
+        } else if avail >= med_title_w + compact_mock_w + med_ref_w + 2 {
+            (med_title_w, false, med_ref_w)
+        } else if avail >= 4 + compact_mock_w + med_ref_w + 2 {
+            (4, false, med_ref_w)
+        } else if avail >= 4 + 3 + narrow_ref_w + 2 {
+            (4, false, narrow_ref_w)
+        } else {
+            (avail.min(4), false, 0)
+        };
+
+    let mock_x = left_x.saturating_add(title_w);
+    let reserved_after_mock = if ref_w > 0 { ref_w + 2 } else { 0 };
+    let mock_avail = avail
+        .saturating_sub(title_w)
+        .saturating_sub(reserved_after_mock);
+
+    if use_full_mock && mock_avail >= full_mock_w {
         let prev = Rect {
             x: mock_x.saturating_add(6),
             y: header.y,
@@ -591,14 +745,18 @@ fn compute_bottom_mock_rects(
             width: 2,
             height: 1,
         };
-        (prev, badge, next)
-    } else {
-        let title_w = if avail >= 32 { 18 } else { 5.min(avail) };
-        let mock_x = left_x.saturating_add(title_w);
-        let mock_avail = avail.saturating_sub(title_w);
-        if mock_avail < 3 {
-            return (Rect::default(), Rect::default(), Rect::default());
-        }
+        let ref_rect = if ref_w > 0 {
+            Rect {
+                x: next.right().saturating_add(1),
+                y: header.y,
+                width: ref_w,
+                height: 1,
+            }
+        } else {
+            Rect::default()
+        };
+        (prev, badge, next, ref_rect)
+    } else if mock_avail >= 3 {
         let badge_w = mock_avail.saturating_sub(2).min(12);
         let prev = Rect {
             x: mock_x,
@@ -613,12 +771,29 @@ fn compute_bottom_mock_rects(
             height: u16::from(badge_w > 0),
         };
         let next = Rect {
-            x: mock_x.saturating_add(1).saturating_add(badge_w),
+            x: badge.right(),
             y: header.y,
             width: 1,
             height: 1,
         };
-        (prev, badge, next)
+        let ref_rect = if ref_w > 0 {
+            Rect {
+                x: next.right().saturating_add(1),
+                y: header.y,
+                width: ref_w,
+                height: 1,
+            }
+        } else {
+            Rect::default()
+        };
+        (prev, badge, next, ref_rect)
+    } else {
+        (
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+            Rect::default(),
+        )
     }
 }
 
@@ -699,19 +874,48 @@ mod tests {
         assert!(min_valid.middle_area.height >= 3);
         assert!(min_valid.bottom_bar.height >= 3);
         assert!(min_valid.title_preview_rect.is_none());
+        assert!(min_valid.ref_divider_rect.is_none());
+        assert!(min_valid.ref_preview_rects.is_empty());
 
-        // At 40x12 with Window Title tab (show_title_preview = true), Title row is still shown
-        // while preserving middle_area.height >= 3.
-        let min_title =
-            WorkbenchLayout::compute_with_title(Rect::new(0, 0, 40, 12), true, false, 8, true);
+        // StatusLine with show_title_ref = true at 40x12 still preserves middle_area.height >= 3.
+        let min_status_ref = WorkbenchLayout::compute_for_frame(
+            Rect::new(0, 0, 40, 12),
+            true,
+            false,
+            8,
+            PreviewDockMode::StatusLine {
+                show_title_ref: true,
+                auto_ref: false,
+            },
+            false,
+        );
+        assert!(min_status_ref.middle_area.height >= 3);
+        assert!(min_status_ref.title_preview_rect.is_none());
+        assert_eq!(min_status_ref.ref_preview_rects.len(), 1);
+        assert!(min_status_ref.ref_divider_rect.is_some());
+        assert!(!min_status_ref.preview_line_rects.is_empty());
+
+        // At 40x12 in WindowTitle mode, Title row is shown without status lines or line actions.
+        let min_title = WorkbenchLayout::compute_for_frame(
+            Rect::new(0, 0, 40, 12),
+            true,
+            false,
+            8,
+            PreviewDockMode::WindowTitle { show_bar_ref: true },
+            false,
+        );
         assert!(min_title.middle_area.height >= 3);
         assert!(min_title.title_preview_rect.is_some());
-        assert!(!min_title.preview_line_rects.is_empty());
+        assert!(min_title.preview_line_rects.is_empty());
+        assert!(min_title.line_action_rects.is_empty());
+        assert!(min_title.ref_divider_rect.is_some());
+        assert!(!min_title.ref_preview_rects.is_empty());
 
-        // At height >= 16, default compute shows Title preview row inside [4].
+        // At height >= 16 on StatusLine with Reference OFF, title_preview_rect stays None.
         let height16 = WorkbenchLayout::compute(Rect::new(0, 0, 40, 16), false, false, 1);
-        assert!(height16.title_preview_rect.is_some());
+        assert!(height16.title_preview_rect.is_none());
         assert_eq!(height16.preview_line_rects.len(), 1);
+        assert!(height16.ref_preview_rects.is_empty());
     }
 
     #[test]
@@ -719,6 +923,7 @@ mod tests {
         let sizes = [
             (160, 45),
             (120, 35),
+            (96, 24),
             (80, 24),
             (76, 24),
             (75, 24),
@@ -726,13 +931,36 @@ mod tests {
             (40, 16),
             (40, 12),
         ];
+        let dock_modes = [
+            PreviewDockMode::StatusLine {
+                show_title_ref: false,
+                auto_ref: false,
+            },
+            PreviewDockMode::StatusLine {
+                show_title_ref: true,
+                auto_ref: false,
+            },
+            PreviewDockMode::StatusLine {
+                show_title_ref: true,
+                auto_ref: true,
+            },
+            PreviewDockMode::WindowTitle {
+                show_bar_ref: false,
+            },
+            PreviewDockMode::WindowTitle { show_bar_ref: true },
+        ];
         for (w, h) in sizes {
             for degraded in [false, true] {
                 for overlay in [false, true] {
-                    for show_title in [false, true] {
+                    for preview_mode in dock_modes {
                         let area = Rect::new(0, 0, w, h);
-                        let layout = WorkbenchLayout::compute_with_title(
-                            area, degraded, overlay, 3, show_title,
+                        let layout = WorkbenchLayout::compute_for_frame(
+                            area,
+                            degraded,
+                            overlay,
+                            3,
+                            preview_mode,
+                            false,
                         );
 
                         assert_eq!(layout.top_strip.y, 0);
@@ -787,17 +1015,27 @@ mod tests {
                             }
                         }
 
-                        // Mock cycle rects + line action rects never overlap and stay inside bottom_header.
+                        // Title + mock + ref toggle + line action rects never overlap and stay inside bottom_header.
+                        assert!(layout.ref_toggle_rect.width > 0);
+                        assert!(layout.hit_test_ref_toggle(
+                            layout.ref_toggle_rect.x,
+                            layout.ref_toggle_rect.y
+                        ));
                         let mut header_rects = vec![
+                            layout.bottom_header_title_rect(),
                             layout.mock_prev_rect,
                             layout.mock_badge_rect,
                             layout.mock_next_rect,
+                            layout.ref_toggle_rect,
                         ];
+                        if let Some(prefix_rect) = layout.bottom_header_mock_prefix_rect() {
+                            header_rects.push(prefix_rect);
+                        }
                         header_rects.extend(layout.line_action_rects.iter().map(|(_, r)| *r));
                         for r in &header_rects {
                             assert!(
                                 rect_within(*r, layout.bottom_header),
-                                "{r:?} outside {:?} at {w}x{h}",
+                                "{r:?} outside {:?} at {w}x{h} ({preview_mode:?})",
                                 layout.bottom_header
                             );
                         }
@@ -805,7 +1043,7 @@ mod tests {
                             for j in (i + 1)..header_rects.len() {
                                 assert!(
                                     !rects_overlap(header_rects[i], header_rects[j]),
-                                    "header rect overlap {:?} vs {:?} at {w}x{h}",
+                                    "header rect overlap {:?} vs {:?} at {w}x{h} ({preview_mode:?})",
                                     header_rects[i],
                                     header_rects[j]
                                 );
@@ -834,11 +1072,15 @@ mod tests {
                             Some(1)
                         );
 
-                        // Preview title + lines stay inside preview_inner and never overlap.
+                        // Preview title, divider, ref rows, and status lines stay inside preview_inner and never overlap.
                         let mut inner_rects = Vec::new();
                         if let Some(title_rect) = layout.title_preview_rect {
                             inner_rects.push(title_rect);
                         }
+                        if let Some(div_rect) = layout.ref_divider_rect {
+                            inner_rects.push(div_rect);
+                        }
+                        inner_rects.extend(layout.ref_preview_rects.iter().copied());
                         inner_rects.extend(layout.preview_line_rects.iter().copied());
                         for r in &inner_rects {
                             assert!(rect_within(*r, layout.preview_inner));
@@ -856,10 +1098,14 @@ mod tests {
 
     #[test]
     fn nerd_font_top_strip_hit_rects_expand_without_overlap_and_collapse_below_76_cols() {
+        let mode = PreviewDockMode::StatusLine {
+            show_title_ref: false,
+            auto_ref: false,
+        };
         for width in [76u16, 80, 120, 160] {
             let area = Rect::new(0, 0, width, 24);
-            let ascii = WorkbenchLayout::compute_for_frame(area, false, false, 1, true, false);
-            let nf = WorkbenchLayout::compute_for_frame(area, false, false, 1, true, true);
+            let ascii = WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, false);
+            let nf = WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, true);
             assert!(!ascii.show_tab_icons);
             assert!(nf.show_tab_icons);
             assert_eq!(nf.settings_button_rect.width, 12);
@@ -884,8 +1130,8 @@ mod tests {
         for width in [40u16, 60, 75] {
             let area = Rect::new(0, 0, width, 20);
             let ascii_narrow =
-                WorkbenchLayout::compute_for_frame(area, false, false, 1, true, false);
-            let nf_narrow = WorkbenchLayout::compute_for_frame(area, false, false, 1, true, true);
+                WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, false);
+            let nf_narrow = WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, true);
             assert!(!nf_narrow.show_tab_icons);
             assert_eq!(nf_narrow.tab_rects, ascii_narrow.tab_rects);
             assert_eq!(

@@ -172,6 +172,7 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
         }
         KeyCode::Char('m') => app.next_mock_scenario(),
         KeyCode::Char('M') => app.prev_mock_scenario(),
+        KeyCode::Char('v') => app.toggle_preview_reference(),
         KeyCode::Char(',') => app.open_settings(),
         KeyCode::Char('i') => {
             app.toggle_inspector_overlay();
@@ -539,9 +540,24 @@ fn handle_left_click(app: &mut WorkbenchApp, col: u16, row: u16) {
         app.focus_section(WorkbenchSection::BottomBar);
         return;
     }
+    if layout.hit_test_ref_toggle(col, row) {
+        app.toggle_preview_reference();
+        app.focus_section(WorkbenchSection::BottomBar);
+        return;
+    }
     if let Some(action) = layout.hit_test_line_action(col, row) {
         app.apply_line_action(action);
         app.focus_section(WorkbenchSection::BottomBar);
+        return;
+    }
+    if layout
+        .ref_divider_rect
+        .is_some_and(|r| rect_contains(r, col, row))
+        || layout
+            .ref_preview_rects
+            .iter()
+            .any(|r| rect_contains(*r, col, row))
+    {
         return;
     }
 
@@ -942,5 +958,76 @@ mod tests {
             },
         );
         assert!(app.inspector.scroll_offset > 0);
+    }
+
+    #[test]
+    fn hotkey_v_and_ref_toggle_click_toggle_reference_while_reference_rows_ignore_clicks() {
+        let mut app = test_app();
+        let mut terminal = Terminal::new(TestBackend::new(120, 35)).expect("terminal");
+        terminal
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw");
+        assert!(!app.show_preview_reference);
+
+        // Hotkey 'v' toggles Reference ON.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+        );
+        assert!(app.show_preview_reference);
+        terminal
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw with ref");
+
+        // Clicking read-only Ref Title row is a no-op even when a gallery widget is active.
+        let ref_rect = app.last_layout.as_ref().unwrap().ref_preview_rects[0];
+        let tile_rect = app.gallery.tile_rects[0].1;
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: tile_rect.x + 1,
+                row: tile_rect.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(app.interaction.is_active());
+        let title_before = app.config.title.clone();
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: ref_rect.x + 12,
+                row: ref_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(app.interaction.is_active());
+        assert_eq!(app.config.title, title_before);
+
+        // Clicking ref_toggle_rect toggles Reference OFF.
+        let ref_btn = app.last_layout.as_ref().unwrap().ref_toggle_rect;
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: ref_btn.x + 1,
+                row: ref_btn.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(!app.show_preview_reference);
+
+        // In TextCapture mode, 'v' is captured literally and does NOT toggle Reference.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+        );
+        assert_eq!(app.gallery.search_query, "v");
+        assert!(!app.show_preview_reference);
     }
 }

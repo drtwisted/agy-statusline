@@ -163,6 +163,32 @@ impl WorkbenchSection {
     }
 }
 
+/// Separated `[4]` live preview dock mode driven by the active tab and Reference toggle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewDockMode {
+    /// Editing status lines (`Status Line`, `Themes`, `Host`): interactive lines plus optional read-only Title Ref.
+    StatusLine {
+        /// Whether the dimmed read-only `Ref Title` row is shown.
+        show_title_ref: bool,
+        /// Whether `show_title_ref` was auto-revealed on `[Themes]` rather than manually toggled.
+        auto_ref: bool,
+    },
+    /// Editing window title (`Window Title`): interactive Title row plus optional read-only Bar Ref.
+    WindowTitle {
+        /// Whether the dimmed read-only `Ref Bar` row(s) are shown.
+        show_bar_ref: bool,
+    },
+}
+
+impl Default for PreviewDockMode {
+    fn default() -> Self {
+        Self::StatusLine {
+            show_title_ref: false,
+            auto_ref: false,
+        }
+    }
+}
+
 /// Interactive actions exposed in the Bottom Live Status Line preview header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LineAction {
@@ -1095,6 +1121,10 @@ pub struct WorkbenchApp {
     pub cli_config_override: Option<PathBuf>,
     /// Click-activate / hover-place-or-swap and opt-in drag-and-drop state.
     pub interaction: InteractionState,
+    /// Session-only read-only Reference preview toggle inside `[4]` (default `false`, never persisted).
+    pub show_preview_reference: bool,
+    /// Suppresses automatic `Title Ref` staging on `[Themes]` until tab switch or `apply_mode` change.
+    pub themes_auto_ref_suppressed: bool,
     /// Hit-testable spans for the top single-line Window Title preview bar.
     pub title_bar_spans: Vec<TitleHitSpan>,
     /// Bounding rect of the clickable Window Title strip inside the `[Window Title]` tab.
@@ -1175,6 +1205,8 @@ impl WorkbenchApp {
             },
             cli_config_override: None,
             interaction: InteractionState::default(),
+            show_preview_reference: false,
+            themes_auto_ref_suppressed: false,
             title_bar_spans: Vec::new(),
             title_strip_rect: None,
             title_strip_spans: Vec::new(),
@@ -1603,9 +1635,58 @@ impl WorkbenchApp {
         }
     }
 
+    /// Returns whether the currently highlighted `[Themes]` preset includes a paired window title.
+    #[must_use]
+    pub fn staged_theme_affects_title(&self) -> bool {
+        self.themes
+            .catalog
+            .presets
+            .get(self.themes.selected_preset)
+            .is_some_and(|preset| preset.title.is_some())
+    }
+
+    /// Computes the separated `[4]` preview dock mode for the active tab, Reference toggle, and
+    /// `[Themes]` auto-reveal eligibility.
+    #[must_use]
+    pub fn preview_dock_mode(&self) -> PreviewDockMode {
+        if self.active_tab == WorkbenchTab::WindowTitle {
+            return PreviewDockMode::WindowTitle {
+                show_bar_ref: self.show_preview_reference,
+            };
+        }
+        let auto_eligible = self.active_tab == WorkbenchTab::Themes
+            && !self.themes_auto_ref_suppressed
+            && matches!(
+                self.themes.apply_mode,
+                ThemeApplyMode::LinesAndTitle | ThemeApplyMode::Full
+            )
+            && self.staged_theme_affects_title();
+        PreviewDockMode::StatusLine {
+            show_title_ref: self.show_preview_reference || auto_eligible,
+            auto_ref: !self.show_preview_reference && auto_eligible,
+        }
+    }
+
+    /// Toggles the session-only read-only Reference row inside `[4]`, or suppresses `[Themes]`
+    /// auto-reveal when collapsing an automatically revealed `Title Ref`.
+    pub fn toggle_preview_reference(&mut self) {
+        if matches!(
+            self.preview_dock_mode(),
+            PreviewDockMode::StatusLine { auto_ref: true, .. }
+        ) {
+            self.themes_auto_ref_suppressed = true;
+        } else {
+            self.show_preview_reference = !self.show_preview_reference;
+            self.themes_auto_ref_suppressed = false;
+        }
+    }
+
     /// Switches the active workbench tab, auto-reverting any staged `[Themes]` preview when
     /// leaving [`WorkbenchTab::Themes`].
     pub fn set_tab(&mut self, tab: WorkbenchTab) {
+        if self.active_tab != tab {
+            self.themes_auto_ref_suppressed = false;
+        }
         if self.active_tab == WorkbenchTab::Themes && tab != WorkbenchTab::Themes {
             self.themes.staged_preview = None;
             self.themes.hovered_preset = None;
@@ -2005,5 +2086,122 @@ mod tests {
         }));
         assert!(app.undo());
         assert!(app.redo());
+    }
+
+    #[test]
+    fn preview_dock_mode_separates_tabs_toggles_reference_and_auto_reveals_on_themes() {
+        let mut app = test_app();
+        assert!(!app.show_preview_reference);
+        assert!(!app.themes_auto_ref_suppressed);
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::StatusLine {
+                show_title_ref: false,
+                auto_ref: false,
+            }
+        );
+
+        // Toggle reference ON on StatusLine -> WindowTitle inherits show_preview_reference as show_bar_ref.
+        app.toggle_preview_reference();
+        assert!(app.show_preview_reference);
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::StatusLine {
+                show_title_ref: true,
+                auto_ref: false,
+            }
+        );
+        app.set_tab(WorkbenchTab::WindowTitle);
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::WindowTitle { show_bar_ref: true }
+        );
+        app.toggle_preview_reference();
+        assert!(!app.show_preview_reference);
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::WindowTitle {
+                show_bar_ref: false
+            }
+        );
+
+        // Switching to Themes with a paired-title preset under LinesOnly stays collapsed;
+        // LinesAndTitle / Full auto-reveals Title Ref with auto_ref = true.
+        app.set_tab(WorkbenchTab::Themes);
+        let paired_idx = app
+            .themes
+            .catalog
+            .presets
+            .iter()
+            .position(|p| p.title.is_some())
+            .expect("built-in preset with paired title");
+        let color_only_idx = app
+            .themes
+            .catalog
+            .presets
+            .iter()
+            .position(|p| p.title.is_none())
+            .expect("built-in color preset without paired title");
+        app.themes.selected_preset = paired_idx;
+        app.themes.apply_mode = ThemeApplyMode::LinesOnly;
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::StatusLine {
+                show_title_ref: false,
+                auto_ref: false,
+            }
+        );
+
+        app.themes.apply_mode = ThemeApplyMode::LinesAndTitle;
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::StatusLine {
+                show_title_ref: true,
+                auto_ref: true,
+            }
+        );
+
+        // Color-only preset without paired title does NOT auto-reveal.
+        app.themes.selected_preset = color_only_idx;
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::StatusLine {
+                show_title_ref: false,
+                auto_ref: false,
+            }
+        );
+
+        // Back to paired preset under Full scope -> auto-reveals; toggle_preview_reference suppresses it.
+        app.themes.selected_preset = paired_idx;
+        app.themes.apply_mode = ThemeApplyMode::Full;
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::StatusLine {
+                show_title_ref: true,
+                auto_ref: true,
+            }
+        );
+        app.toggle_preview_reference();
+        assert!(app.themes_auto_ref_suppressed);
+        assert!(!app.show_preview_reference);
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::StatusLine {
+                show_title_ref: false,
+                auto_ref: false,
+            }
+        );
+
+        // Switching tabs resets themes_auto_ref_suppressed.
+        app.set_tab(WorkbenchTab::Host);
+        assert!(!app.themes_auto_ref_suppressed);
+        app.set_tab(WorkbenchTab::Themes);
+        assert_eq!(
+            app.preview_dock_mode(),
+            PreviewDockMode::StatusLine {
+                show_title_ref: true,
+                auto_ref: true,
+            }
+        );
     }
 }
