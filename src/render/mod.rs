@@ -1,5 +1,6 @@
 //! Multi-line ANSI layout engine, terminal width truncation, `--title` plain text, and hit spans (Wave 6).
 
+pub mod caps;
 pub mod color;
 pub mod layout;
 pub mod nerd_font;
@@ -14,6 +15,11 @@ use crate::config::Config;
 use crate::ingest::RenderContext;
 use crate::widgets::WidgetRegistry;
 
+pub use caps::{
+    CapSide, ResolvedCap, degrade_cap_for_nerd_font_off, degrade_separator_for_nerd_font_off,
+    mirror_cap_str, resolve_cap_fg, resolve_cap_for_slot, resolve_cap_style,
+    resolve_cap_style_for_fg, resolve_cap_symbol, sanitize_symbol,
+};
 pub use color::{
     ANSI_RESET, ColorEnv, OSC8_CLOSE, ResolvedColorLevel, ansi256_to_rgb, detect_color_level,
     downsample_color, format_styled_text, resolve_color_level, rgb_to_ansi256, rgb_to_basic16,
@@ -31,7 +37,7 @@ pub use pipeline::{
 };
 pub use style::{
     EffectivePadding, InheritedColors, ResolvedStyle, SpanStyleContext, effective_merge_mode,
-    resolve_separator_style, resolve_slot_padding, resolve_span_style,
+    outer_bar_bg, resolve_separator_style, resolve_slot_padding, resolve_span_style,
     resolve_span_style_with_context, resolve_widget_base_style,
     resolve_widget_base_style_with_context, suppresses_separator,
 };

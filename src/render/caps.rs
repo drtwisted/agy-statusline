@@ -1,0 +1,790 @@
+//! Pure element cap symbol resolution, auto pill-blend coloring, directional glyph
+//! reflection (`CenterMode::Mirror`), and deterministic Nerd Font Off PUA degradation.
+
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::config::{ColorSpec, GlobalConfig, WidgetInstance};
+use crate::render::style::ResolvedStyle;
+pub use crate::render::style::outer_bar_bg;
+use crate::render::width::strip_ansi;
+
+/// Which edge of a widget or capsule a cap occupies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CapSide {
+    /// Leading (`start_cap`) edge.
+    Start,
+    /// Trailing (`end_cap`) edge.
+    End,
+}
+
+/// Sanitized, styled cap ready to be emitted as a rendered run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCap {
+    /// Sanitized (and optionally mirrored / degraded) cap text.
+    pub text: String,
+    /// Resolved terminal style for the cap run.
+    pub style: ResolvedStyle,
+}
+
+impl ResolvedCap {
+    /// Constructs a [`ResolvedCap`] from rendered `text` and `style`.
+    #[must_use]
+    pub fn new(text: impl Into<String>, style: ResolvedStyle) -> Self {
+        Self {
+            text: text.into(),
+            style,
+        }
+    }
+}
+
+/// Strips ANSI escape sequences and Unicode control characters from a cap or separator symbol.
+#[must_use]
+pub fn sanitize_symbol(raw: &str) -> String {
+    let stripped = strip_ansi(raw);
+    stripped.chars().filter(|ch| !ch.is_control()).collect()
+}
+
+/// Resolves the effective cap symbol for `side` (`instance` overrides `globals`,
+/// `Some("")` suppresses inheritance, empty sanitized results return `None`).
+#[must_use]
+pub fn resolve_cap_symbol(
+    instance: &WidgetInstance,
+    globals: &GlobalConfig,
+    side: CapSide,
+) -> Option<String> {
+    let raw = match side {
+        CapSide::Start => instance
+            .start_cap
+            .as_deref()
+            .or(globals.start_cap.as_deref()),
+        CapSide::End => instance.end_cap.as_deref().or(globals.end_cap.as_deref()),
+    }?;
+    let sanitized = sanitize_symbol(raw);
+    if sanitized.is_empty() {
+        None
+    } else {
+        Some(sanitized)
+    }
+}
+
+/// Resolves the explicit cap foreground override for `side` (`instance` before `globals`).
+#[must_use]
+pub const fn resolve_cap_fg(
+    instance: &WidgetInstance,
+    globals: &GlobalConfig,
+    side: CapSide,
+) -> Option<ColorSpec> {
+    match side {
+        CapSide::Start => match instance.start_cap_fg {
+            Some(fg) => Some(fg),
+            None => globals.start_cap_fg,
+        },
+        CapSide::End => match instance.end_cap_fg {
+            Some(fg) => Some(fg),
+            None => globals.end_cap_fg,
+        },
+    }
+}
+
+/// Resolves cap styling from an optional explicit foreground override and the widget's base style.
+///
+/// Precedence:
+/// 1. `explicit_fg` on `outer_bar_bg(globals)` (`bold: false, dim: false`).
+/// 2. Auto pill-blend: `fg = widget_base_style.bg` on `outer_bar_bg(globals)` (`bold: false, dim: false`)
+///    when `widget_base_style.bg` is present and distinct from `outer_bar_bg(globals)`.
+/// 3. Fallback: `fg = widget_base_style.fg` on `outer_bar_bg(globals)` (`bold: false, dim: widget_base_style.dim`).
+#[must_use]
+pub const fn resolve_cap_style_for_fg(
+    explicit_fg: Option<ColorSpec>,
+    globals: &GlobalConfig,
+    widget_base_style: ResolvedStyle,
+) -> ResolvedStyle {
+    let cap_bg = outer_bar_bg(globals);
+    if explicit_fg.is_some() {
+        ResolvedStyle {
+            fg: explicit_fg,
+            bg: cap_bg,
+            bold: false,
+            dim: false,
+        }
+    } else if has_distinct_bg(widget_base_style.bg, cap_bg) {
+        ResolvedStyle {
+            fg: widget_base_style.bg,
+            bg: cap_bg,
+            bold: false,
+            dim: false,
+        }
+    } else {
+        ResolvedStyle {
+            fg: widget_base_style.fg,
+            bg: cap_bg,
+            bold: false,
+            dim: widget_base_style.dim,
+        }
+    }
+}
+
+const fn has_distinct_bg(widget_bg: Option<ColorSpec>, bar_bg: Option<ColorSpec>) -> bool {
+    let Some(wbg) = widget_bg else {
+        return false;
+    };
+    let Some(bbg) = bar_bg else {
+        return true;
+    };
+    !color_spec_eq(wbg, bbg)
+}
+
+const fn color_spec_eq(a: ColorSpec, b: ColorSpec) -> bool {
+    match (a, b) {
+        (ColorSpec::Basic(x), ColorSpec::Basic(y)) => x as u8 == y as u8,
+        (ColorSpec::Ansi256(x), ColorSpec::Ansi256(y)) => x == y,
+        (
+            ColorSpec::Rgb {
+                r: r1,
+                g: g1,
+                b: b1,
+            },
+            ColorSpec::Rgb {
+                r: r2,
+                g: g2,
+                b: b2,
+            },
+        ) => r1 == r2 && g1 == g2 && b1 == b2,
+        _ => false,
+    }
+}
+
+/// Resolves the [`ResolvedStyle`] for `instance`'s cap on `side`.
+#[must_use]
+pub const fn resolve_cap_style(
+    instance: &WidgetInstance,
+    globals: &GlobalConfig,
+    widget_base_style: ResolvedStyle,
+    side: CapSide,
+) -> ResolvedStyle {
+    resolve_cap_style_for_fg(
+        resolve_cap_fg(instance, globals, side),
+        globals,
+        widget_base_style,
+    )
+}
+
+const fn mirror_glyph(ch: char) -> char {
+    match ch {
+        // Powerline / Nerd Font directional pairs
+        '\u{e0b0}' => '\u{e0b2}',
+        '\u{e0b2}' => '\u{e0b0}',
+        '\u{e0b1}' => '\u{e0b3}',
+        '\u{e0b3}' => '\u{e0b1}',
+        '\u{e0b4}' => '\u{e0b6}',
+        '\u{e0b6}' => '\u{e0b4}',
+        '\u{e0b5}' => '\u{e0b7}',
+        '\u{e0b7}' => '\u{e0b5}',
+        '\u{e0b8}' => '\u{e0ba}',
+        '\u{e0ba}' => '\u{e0b8}',
+        '\u{e0b9}' => '\u{e0bb}',
+        '\u{e0bb}' => '\u{e0b9}',
+        '\u{e0bc}' => '\u{e0be}',
+        '\u{e0be}' => '\u{e0bc}',
+        '\u{e0bd}' => '\u{e0bf}',
+        '\u{e0bf}' => '\u{e0bd}',
+        '\u{e0c0}' => '\u{e0c2}',
+        '\u{e0c2}' => '\u{e0c0}',
+        '\u{e0c1}' => '\u{e0c3}',
+        '\u{e0c3}' => '\u{e0c1}',
+        '\u{e0c4}' => '\u{e0c6}',
+        '\u{e0c6}' => '\u{e0c4}',
+        '\u{e0c5}' => '\u{e0c7}',
+        '\u{e0c7}' => '\u{e0c5}',
+        '\u{e0c8}' => '\u{e0ca}',
+        '\u{e0ca}' => '\u{e0c8}',
+        '\u{e0cc}' => '\u{e0ce}',
+        '\u{e0ce}' => '\u{e0cc}',
+        '\u{e0d2}' => '\u{e0d4}',
+        '\u{e0d4}' => '\u{e0d2}',
+        // Half-blocks
+        '▌' => '▐',
+        '▐' => '▌',
+        // Paired brackets, chevrons, corner triangles, and slashes
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '‹' => '›',
+        '›' => '‹',
+        '«' => '»',
+        '»' => '«',
+        '⟨' => '⟩',
+        '⟩' => '⟨',
+        '◤' => '◥',
+        '◥' => '◤',
+        '◣' => '◢',
+        '◢' => '◣',
+        '/' => '\\',
+        '\\' => '/',
+        other => other,
+    }
+}
+
+/// Reflects directional glyphs horizontally and reverses grapheme order for multi-grapheme caps.
+///
+/// The mapping is an involution (`mirror_cap_str(&mirror_cap_str(s)) == s`) and preserves display
+/// width across all paired Powerline, half-block, bracket, chevron, triangle, and slash glyphs.
+#[must_use]
+pub fn mirror_cap_str(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for grapheme in input.graphemes(true).rev() {
+        let mut chars = grapheme.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next()) {
+            out.push(mirror_glyph(ch));
+        } else {
+            out.push_str(grapheme);
+        }
+    }
+    out
+}
+
+const fn is_bmp_pua(ch: char) -> bool {
+    matches!(ch, '\u{e000}'..='\u{f8ff}')
+}
+
+const fn is_solid_pua_cap(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{e0b0}'
+            | '\u{e0b2}'
+            | '\u{e0b4}'
+            | '\u{e0b6}'
+            | '\u{e0b8}'
+            | '\u{e0ba}'
+            | '\u{e0bc}'
+            | '\u{e0be}'
+            | '\u{e0c0}'
+            | '\u{e0c2}'
+            | '\u{e0c4}'
+            | '\u{e0c6}'
+            | '\u{e0c8}'
+            | '\u{e0ca}'
+            | '\u{e0cc}'
+            | '\u{e0ce}'
+            | '\u{e0d2}'
+            | '\u{e0d4}'
+    )
+}
+
+const fn map_thin_pua_separator(ch: char) -> Option<char> {
+    match ch {
+        '\u{e0b1}' | '\u{e0b3}' => Some('│'),
+        '\u{e0b5}' | '\u{e0b7}' | '\u{e0c1}' | '\u{e0c3}' => Some('·'),
+        '\u{e0b9}' | '\u{e0bb}' => Some('/'),
+        '\u{e0bd}' | '\u{e0bf}' => Some('\\'),
+        _ => None,
+    }
+}
+
+/// Degrades BMP PUA (`U+E000..=U+F8FF`) glyphs in a cap string for Nerd Font Off terminals.
+///
+/// - Solid PUA Powerline/pill caps become a 1-cell `' '` when `has_distinct_widget_bg` is `true`,
+///   or empty when `false`.
+/// - Thin PUA separators map deterministically to `'│'`, `'·'`, `'/'`, or `'\\'`.
+/// - All other BMP PUA codepoints are stripped cleanly.
+#[must_use]
+pub fn degrade_cap_for_nerd_font_off(raw: &str, has_distinct_widget_bg: bool) -> String {
+    let sanitized = sanitize_symbol(raw);
+    let mut out = String::with_capacity(sanitized.len());
+    for ch in sanitized.chars() {
+        if is_solid_pua_cap(ch) {
+            if has_distinct_widget_bg {
+                out.push(' ');
+            }
+        } else if let Some(mapped) = map_thin_pua_separator(ch) {
+            out.push(mapped);
+        } else if is_bmp_pua(ch) {
+            // Strip unknown BMP PUA codepoints cleanly.
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Degrades BMP PUA (`U+E000..=U+F8FF`) glyphs in a separator string for Nerd Font Off terminals.
+///
+/// Maps thin PUA separators deterministically to `'│'`, `'·'`, `'/'`, or `'\\'` and strips all
+/// other BMP PUA codepoints.
+#[must_use]
+pub fn degrade_separator_for_nerd_font_off(raw: &str) -> String {
+    degrade_cap_for_nerd_font_off(raw, false)
+}
+
+/// Resolves a cap slot from an explicit symbol and foreground override, handling sanitization,
+/// optional `CenterMode::Mirror` reflection, Nerd Font Off PUA degradation, and auto pill-blend
+/// styling.
+///
+/// Returns `None` if the resolved cap text is empty after sanitization and degradation.
+#[must_use]
+pub fn resolve_cap_for_slot(
+    raw_symbol: &str,
+    explicit_fg: Option<ColorSpec>,
+    globals: &GlobalConfig,
+    widget_base_style: ResolvedStyle,
+    mirror_glyphs: bool,
+    nerd_font: bool,
+) -> Option<ResolvedCap> {
+    let sanitized = sanitize_symbol(raw_symbol);
+    if sanitized.is_empty() {
+        return None;
+    }
+
+    let oriented = if mirror_glyphs {
+        mirror_cap_str(&sanitized)
+    } else {
+        sanitized
+    };
+
+    if nerd_font {
+        let style = resolve_cap_style_for_fg(explicit_fg, globals, widget_base_style);
+        return Some(ResolvedCap::new(oriented, style));
+    }
+
+    let distinct_bg = has_distinct_bg(widget_base_style.bg, outer_bar_bg(globals));
+    let had_solid_pua = oriented.chars().any(is_solid_pua_cap);
+    let text = degrade_cap_for_nerd_font_off(&oriented, distinct_bg);
+    if text.is_empty() {
+        return None;
+    }
+
+    let style = if had_solid_pua && distinct_bg {
+        ResolvedStyle {
+            fg: widget_base_style.fg,
+            bg: widget_base_style.bg,
+            bold: false,
+            dim: false,
+        }
+    } else {
+        resolve_cap_style_for_fg(explicit_fg, globals, widget_base_style)
+    };
+
+    Some(ResolvedCap::new(text, style))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{BasicColor, ThemePalette};
+    use crate::render::width::display_width_plain;
+
+    fn has_bmp_pua(s: &str) -> bool {
+        s.chars().any(is_bmp_pua)
+    }
+
+    fn theme_globals(use_theme_bg: bool, palette_bg: Option<ColorSpec>) -> GlobalConfig {
+        GlobalConfig {
+            use_theme_bg,
+            palette: Some(ThemePalette {
+                bg: palette_bg,
+                ..ThemePalette::default()
+            }),
+            ..GlobalConfig::default()
+        }
+    }
+
+    #[test]
+    fn cap_symbol_resolution_handles_inheritance_suppression_override_and_sanitization() {
+        let globals = GlobalConfig {
+            start_cap: Some("\u{e0b6}".to_owned()),
+            end_cap: Some("\x1b[31m\u{e0b4}\x07\n".to_owned()),
+            ..GlobalConfig::default()
+        };
+
+        // None inherits from globals
+        let inherit = WidgetInstance::new("model");
+        assert_eq!(
+            resolve_cap_symbol(&inherit, &globals, CapSide::Start).as_deref(),
+            Some("\u{e0b6}")
+        );
+        assert_eq!(
+            resolve_cap_symbol(&inherit, &globals, CapSide::End).as_deref(),
+            Some("\u{e0b4}")
+        );
+
+        // Some("") suppresses global cap
+        let suppressed = WidgetInstance::new("model").with_start_cap("");
+        assert_eq!(resolve_cap_symbol(&suppressed, &globals, CapSide::Start), None);
+
+        // Control/ANSI-only override also sanitizes to None
+        let control_only = WidgetInstance::new("model").with_start_cap("\x1b[1m\r\n\t\x00");
+        assert_eq!(
+            resolve_cap_symbol(&control_only, &globals, CapSide::Start),
+            None
+        );
+
+        // Explicit symbol overrides global and strips embedded escapes/controls
+        let overridden = WidgetInstance::new("model")
+            .with_start_cap("\x1b]0;title\x07▌\x7f")
+            .with_end_cap("▐");
+        assert_eq!(
+            resolve_cap_symbol(&overridden, &globals, CapSide::Start).as_deref(),
+            Some("▌")
+        );
+        assert_eq!(
+            resolve_cap_symbol(&overridden, &globals, CapSide::End).as_deref(),
+            Some("▐")
+        );
+    }
+
+    #[test]
+    fn outer_bar_bg_respects_use_theme_bg_and_ignores_globals_bg() {
+        let bg = ColorSpec::Rgb {
+            r: 0x1e,
+            g: 0x1e,
+            b: 0x2e,
+        };
+        let mut globals = theme_globals(false, Some(bg));
+        globals.bg = Some(ColorSpec::Basic(BasicColor::Blue));
+        assert_eq!(outer_bar_bg(&globals), None);
+
+        globals.use_theme_bg = true;
+        assert_eq!(outer_bar_bg(&globals), Some(bg));
+
+        globals.palette = None;
+        assert_eq!(outer_bar_bg(&globals), None);
+    }
+
+    #[test]
+    fn resolve_cap_style_pill_blends_falls_back_on_same_bg_and_honors_overrides() {
+        let bar_bg = ColorSpec::Rgb {
+            r: 0x1e,
+            g: 0x1e,
+            b: 0x2e,
+        };
+        let pill_bg = ColorSpec::Rgb {
+            r: 0x31,
+            g: 0x32,
+            b: 0x44,
+        };
+        let widget_fg = ColorSpec::Basic(BasicColor::BrightWhite);
+        let widget_style = ResolvedStyle {
+            fg: Some(widget_fg),
+            bg: Some(pill_bg),
+            bold: true,
+            dim: true,
+        };
+
+        let instance = WidgetInstance::new("model");
+
+        // Transparent bar: auto pill-blend fg=widget.bg, bg=None, non-bold, non-dim
+        let transparent_globals = theme_globals(false, Some(bar_bg));
+        assert_eq!(
+            resolve_cap_style(&instance, &transparent_globals, widget_style, CapSide::Start),
+            ResolvedStyle {
+                fg: Some(pill_bg),
+                bg: None,
+                bold: false,
+                dim: false,
+            }
+        );
+
+        // Themed bar with distinct widget bg: auto pill-blend fg=widget.bg, bg=palette.bg
+        let themed_globals = theme_globals(true, Some(bar_bg));
+        assert_eq!(
+            resolve_cap_style(&instance, &themed_globals, widget_style, CapSide::Start),
+            ResolvedStyle {
+                fg: Some(pill_bg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: false,
+            }
+        );
+
+        // Same-bg widget (widget.bg == outer_bar_bg): falls back to widget.fg and preserves dim
+        let same_bg_widget = ResolvedStyle {
+            fg: Some(widget_fg),
+            bg: Some(bar_bg),
+            bold: true,
+            dim: true,
+        };
+        assert_eq!(
+            resolve_cap_style(&instance, &themed_globals, same_bg_widget, CapSide::Start),
+            ResolvedStyle {
+                fg: Some(widget_fg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: true,
+            }
+        );
+
+        // Transparent widget (widget.bg == None): falls back to widget.fg on outer_bar_bg
+        let no_bg_widget = ResolvedStyle {
+            fg: Some(widget_fg),
+            bg: None,
+            bold: true,
+            dim: true,
+        };
+        assert_eq!(
+            resolve_cap_style(&instance, &themed_globals, no_bg_widget, CapSide::End),
+            ResolvedStyle {
+                fg: Some(widget_fg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: true,
+            }
+        );
+
+        // Explicit global override beats auto pill-blend; instance override beats global override
+        let global_fg = ColorSpec::Basic(BasicColor::Cyan);
+        let instance_fg = ColorSpec::Basic(BasicColor::Yellow);
+        let mut globals_with_fg = themed_globals;
+        globals_with_fg.start_cap_fg = Some(global_fg);
+        globals_with_fg.end_cap_fg = Some(global_fg);
+
+        assert_eq!(
+            resolve_cap_style(&instance, &globals_with_fg, widget_style, CapSide::Start),
+            ResolvedStyle {
+                fg: Some(global_fg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: false,
+            }
+        );
+
+        let override_inst = instance.with_start_cap_fg(instance_fg);
+        assert_eq!(
+            resolve_cap_style(
+                &override_inst,
+                &globals_with_fg,
+                widget_style,
+                CapSide::Start
+            ),
+            ResolvedStyle {
+                fg: Some(instance_fg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: false,
+            }
+        );
+        // End side still inherits global override
+        assert_eq!(
+            resolve_cap_style(&override_inst, &globals_with_fg, widget_style, CapSide::End).fg,
+            Some(global_fg)
+        );
+    }
+
+    #[test]
+    fn mirror_cap_str_is_involution_preserves_width_and_reverses_graphemes() {
+        let pairs = [
+            ("\u{e0b0}", "\u{e0b2}"),
+            ("\u{e0b1}", "\u{e0b3}"),
+            ("\u{e0b4}", "\u{e0b6}"),
+            ("\u{e0b5}", "\u{e0b7}"),
+            ("\u{e0b8}", "\u{e0ba}"),
+            ("\u{e0b9}", "\u{e0bb}"),
+            ("\u{e0bc}", "\u{e0be}"),
+            ("\u{e0bd}", "\u{e0bf}"),
+            ("\u{e0c0}", "\u{e0c2}"),
+            ("\u{e0c1}", "\u{e0c3}"),
+            ("\u{e0c4}", "\u{e0c6}"),
+            ("\u{e0c5}", "\u{e0c7}"),
+            ("\u{e0c8}", "\u{e0ca}"),
+            ("\u{e0cc}", "\u{e0ce}"),
+            ("\u{e0d2}", "\u{e0d4}"),
+            ("▌", "▐"),
+            ("(", ")"),
+            ("[", "]"),
+            ("{", "}"),
+            ("<", ">"),
+            ("‹", "›"),
+            ("«", "»"),
+            ("⟨", "⟩"),
+            ("◤", "◥"),
+            ("◣", "◢"),
+            ("/", "\\"),
+        ];
+
+        for (left, right) in pairs {
+            assert_eq!(mirror_cap_str(left), right, "mirror({left:?})");
+            assert_eq!(mirror_cap_str(right), left, "mirror({right:?})");
+            assert_eq!(
+                display_width_plain(left),
+                display_width_plain(right),
+                "width mismatch for {left:?} <-> {right:?}"
+            );
+        }
+
+        // Multi-grapheme reversal & symmetric passthrough
+        assert_eq!(mirror_cap_str("[>"), "<]");
+        assert_eq!(mirror_cap_str(&mirror_cap_str("[>")), "[>");
+        assert_eq!(mirror_cap_str("│"), "│");
+        assert_eq!(mirror_cap_str(" (·"), "·) ");
+        assert_eq!(
+            display_width_plain(" (·"),
+            display_width_plain(&mirror_cap_str(" (·"))
+        );
+
+        // Multi-codepoint grapheme cluster stays intact while reversing order
+        let multi = "[e\u{0301}>";
+        let mirrored = mirror_cap_str(multi);
+        assert_eq!(mirrored, "<e\u{0301}]");
+        assert_eq!(mirror_cap_str(&mirrored), multi);
+    }
+
+    #[test]
+    fn nerd_font_off_degrades_solid_and_thin_pua_and_strips_unknown_pua() {
+        let solid_caps = [
+            '\u{e0b0}', '\u{e0b2}', '\u{e0b4}', '\u{e0b6}', '\u{e0b8}', '\u{e0ba}', '\u{e0bc}',
+            '\u{e0be}', '\u{e0c0}', '\u{e0c2}', '\u{e0c4}', '\u{e0c6}', '\u{e0c8}', '\u{e0ca}',
+            '\u{e0cc}', '\u{e0ce}', '\u{e0d2}', '\u{e0d4}',
+        ];
+        for ch in solid_caps {
+            let s = ch.to_string();
+            let with_bg = degrade_cap_for_nerd_font_off(&s, true);
+            assert_eq!(with_bg, " ", "solid cap {ch:?} with distinct bg");
+            assert!(!has_bmp_pua(&with_bg));
+
+            let without_bg = degrade_cap_for_nerd_font_off(&s, false);
+            assert_eq!(without_bg, "", "solid cap {ch:?} without distinct bg");
+            assert!(!has_bmp_pua(&without_bg));
+        }
+
+        // Thin PUA separators
+        assert_eq!(degrade_separator_for_nerd_font_off(" \u{e0b1} "), " │ ");
+        assert_eq!(degrade_separator_for_nerd_font_off("\u{e0b3}"), "│");
+        for dot in ['\u{e0b5}', '\u{e0b7}', '\u{e0c1}', '\u{e0c3}'] {
+            assert_eq!(degrade_separator_for_nerd_font_off(&dot.to_string()), "·");
+        }
+        assert_eq!(degrade_separator_for_nerd_font_off("\u{e0b9}"), "/");
+        assert_eq!(degrade_separator_for_nerd_font_off("\u{e0bb}"), "/");
+        assert_eq!(degrade_separator_for_nerd_font_off("\u{e0bd}"), "\\");
+        assert_eq!(degrade_separator_for_nerd_font_off("\u{e0bf}"), "\\");
+
+        // Unknown BMP PUA stripped completely
+        assert_eq!(degrade_separator_for_nerd_font_off("\u{f135}"), "");
+        assert_eq!(degrade_cap_for_nerd_font_off("\u{f135}", true), "");
+        assert_eq!(degrade_cap_for_nerd_font_off("[\u{f135}]", false), "[]");
+
+        // Non-PUA Unicode/ASCII/emoji preserved
+        assert_eq!(degrade_cap_for_nerd_font_off("▌", false), "▌");
+        assert_eq!(degrade_separator_for_nerd_font_off(" | "), " | ");
+        assert_eq!(degrade_cap_for_nerd_font_off("🌿", false), "🌿");
+    }
+
+    #[test]
+    fn resolve_cap_for_slot_integrates_mirror_degradation_and_styles() {
+        let bar_bg = ColorSpec::Rgb {
+            r: 0x1e,
+            g: 0x1e,
+            b: 0x2e,
+        };
+        let pill_bg = ColorSpec::Rgb {
+            r: 0x31,
+            g: 0x32,
+            b: 0x44,
+        };
+        let fg = ColorSpec::Basic(BasicColor::White);
+        let globals = theme_globals(true, Some(bar_bg));
+        let pill_style = ResolvedStyle {
+            fg: Some(fg),
+            bg: Some(pill_bg),
+            bold: true,
+            dim: true,
+        };
+
+        // Nerd Font ON, mirrored: \u{e0b6} -> \u{e0b4} with auto pill-blend
+        let on_mirrored =
+            resolve_cap_for_slot("\u{e0b6}", None, &globals, pill_style, true, true)
+                .expect("cap should render");
+        assert_eq!(
+            on_mirrored,
+            ResolvedCap::new(
+                "\u{e0b4}",
+                ResolvedStyle {
+                    fg: Some(pill_bg),
+                    bg: Some(bar_bg),
+                    bold: false,
+                    dim: false,
+                }
+            )
+        );
+
+        // Nerd Font OFF, distinct bg: solid PUA cap becomes 1-cell space styled with widget.bg
+        let off_pill =
+            resolve_cap_for_slot("\u{e0b6}", None, &globals, pill_style, true, false)
+                .expect("pill padding space should render");
+        assert_eq!(
+            off_pill,
+            ResolvedCap::new(
+                " ",
+                ResolvedStyle {
+                    fg: Some(fg),
+                    bg: Some(pill_bg),
+                    bold: false,
+                    dim: false,
+                }
+            )
+        );
+        assert!(!has_bmp_pua(&off_pill.text));
+
+        // Nerd Font OFF, transparent widget: solid PUA cap drops to None
+        let transparent_widget = ResolvedStyle {
+            fg: Some(fg),
+            bg: None,
+            bold: false,
+            dim: false,
+        };
+        assert_eq!(
+            resolve_cap_for_slot("\u{e0b6}", None, &globals, transparent_widget, false, false),
+            None
+        );
+
+        // Nerd Font OFF, same-bg widget: solid PUA cap drops to None
+        let same_bg_widget = ResolvedStyle {
+            fg: Some(fg),
+            bg: Some(bar_bg),
+            bold: false,
+            dim: false,
+        };
+        assert_eq!(
+            resolve_cap_for_slot("\u{e0b4}", None, &globals, same_bg_widget, false, false),
+            None
+        );
+
+        // Nerd Font OFF, unknown PUA cap drops to None even with distinct bg
+        assert_eq!(
+            resolve_cap_for_slot("\u{f135}", None, &globals, pill_style, false, false),
+            None
+        );
+
+        // Nerd Font OFF, thin PUA separator maps to │ and keeps explicit fg override
+        let override_fg = ColorSpec::Basic(BasicColor::Cyan);
+        let thin_off = resolve_cap_for_slot(
+            " \u{e0b1} ",
+            Some(override_fg),
+            &globals,
+            pill_style,
+            false,
+            false,
+        )
+        .expect("thin separator should render");
+        assert_eq!(thin_off.text, " │ ");
+        assert_eq!(
+            thin_off.style,
+            ResolvedStyle {
+                fg: Some(override_fg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: false,
+            }
+        );
+        assert!(!has_bmp_pua(&thin_off.text));
+
+        // Empty / control-only input returns None
+        assert_eq!(
+            resolve_cap_for_slot("\x1b[31m\x07", None, &globals, pill_style, false, true),
+            None
+        );
+    }
+}

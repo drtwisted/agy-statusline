@@ -141,7 +141,13 @@ impl<'a> SpanStyleContext<'a> {
     }
 }
 
-const fn palette_bg(globals: &GlobalConfig) -> Option<ColorSpec> {
+/// Returns the outer status bar background color used for pill-cap blending.
+///
+/// Resolves to `palette.bg` when `globals.use_theme_bg` is enabled; otherwise `None`
+/// (transparent terminal surface). Intentionally ignores `globals.bg` so widgets tinted
+/// with `globals.bg` on a transparent bar still render distinct pill caps.
+#[must_use]
+pub const fn outer_bar_bg(globals: &GlobalConfig) -> Option<ColorSpec> {
     if !globals.use_theme_bg {
         return None;
     }
@@ -185,7 +191,7 @@ fn resolve_inherited_or_override_bg(
     instance
         .bg
         .or_else(|| globals.inherit_colors.then_some(inherited.bg).flatten())
-        .or_else(|| palette_bg(globals))
+        .or_else(|| outer_bar_bg(globals))
         .or(globals.bg)
 }
 
@@ -337,7 +343,7 @@ pub fn resolve_separator_style(globals: &GlobalConfig) -> ResolvedStyle {
         .as_ref()
         .and_then(|p| p.separator.or(p.muted).or(p.fg))
         .or(globals.fg);
-    let bg = palette_bg(globals).or(globals.bg);
+    let bg = outer_bar_bg(globals).or(globals.bg);
 
     ResolvedStyle {
         fg,
