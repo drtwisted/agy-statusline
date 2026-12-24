@@ -21,8 +21,9 @@ use crate::tui::interaction::{
 };
 use crate::tui::render_bridge::{color_spec_to_ratatui, rendered_line_to_ratatui_line};
 use crate::tui::style::{
-    action_pill_span, section_divider_line, semantic_check_circle_span, semantic_switch_spans,
-    semantic_tri_bool_span, stepper_text,
+    action_button_slot_spans, action_pill_span, section_divider_line, selected_row_line,
+    semantic_check_circle_span, semantic_switch_spans, semantic_tri_bool_span, split_form_row_line,
+    stepper_text,
 };
 use crate::widgets::{
     EnumVariant, OptionBag, OptionDefault, OptionKind, WidgetDescriptor, WidgetRegistry,
@@ -1371,11 +1372,14 @@ pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
             height: 1,
         };
         let row = &rows[row_idx];
+        let is_selected = row_idx == app.inspector.selected_row;
+        let highlighted = is_selected && insp_focused;
         let hit_rect = if let Some(pill_label) = action_pill_label(row, app) {
             let prefix_w: u16 = 2;
             let pill_x = area.x.saturating_add(prefix_w);
             let avail_w = area.width.saturating_sub(prefix_w);
-            let pill_w = u16::try_from(display_width_plain(&pill_label).saturating_add(4))
+            let extra_w = if highlighted { 2 } else { 4 };
+            let pill_w = u16::try_from(display_width_plain(&pill_label).saturating_add(extra_w))
                 .unwrap_or(avail_w)
                 .min(avail_w);
             Rect {
@@ -1391,18 +1395,18 @@ pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
             app.inspector.row_rects.push((row_idx, hit_rect));
         }
 
-        let is_selected = row_idx == app.inspector.selected_row;
+        let icons = app.icons();
         let line = if let InspectorRow::ColorRow { slot, label } = row {
             let color = instance.as_ref().and_then(|i| get_color_slot(i, slot));
-            let icons = app.icons();
-            let prefix = icons.row_prefix(is_selected && insp_focused);
+            let prefix = icons.row_prefix(highlighted);
             let (line, clear_offset, clear_w) = format_compact_color_row(
                 prefix,
                 label,
                 color,
                 level,
                 icons,
-                is_selected && insp_focused,
+                highlighted,
+                row_rect.width,
             );
             let clear_x = row_rect.x.saturating_add(clear_offset);
             if clear_x < row_rect.right() {
@@ -1427,18 +1431,23 @@ pub fn render_inspector(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
                 instance.as_ref(),
                 app,
                 level,
-                is_selected && insp_focused,
+                highlighted,
                 usize::from(area.width),
             )
         };
-        let style = if is_selected && insp_focused {
-            Style::default().bg(Color::DarkGray)
+        if highlighted {
+            frame.render_widget(
+                Paragraph::new(selected_row_line(line, row_rect.width, icons)),
+                row_rect,
+            );
         } else if is_selected {
-            Style::default().add_modifier(Modifier::BOLD)
+            frame.render_widget(
+                Paragraph::new(line).style(Style::default().add_modifier(Modifier::BOLD)),
+                row_rect,
+            );
         } else {
-            Style::default()
-        };
-        frame.render_widget(Paragraph::new(line).style(style), row_rect);
+            frame.render_widget(Paragraph::new(line), row_rect);
+        }
     }
 
     if footer_h > 0
@@ -1586,6 +1595,7 @@ fn format_inspector_row(
 ) -> Line<'static> {
     let icons = app.icons();
     let prefix = icons.row_prefix(highlighted);
+    let row_w = u16::try_from(width).unwrap_or(u16::MAX);
     let key_style = Style::default().fg(Color::Gray);
     let val_style = Style::default()
         .fg(Color::White)
@@ -1593,29 +1603,66 @@ fn format_inspector_row(
 
     match row {
         InspectorRow::SectionHeader(title) => section_divider_line(title, width),
-        InspectorRow::ActionAddToLine => Line::from(vec![
-            Span::raw(prefix),
-            action_pill_span(
-                &format!("+ Add to Line {}", app.selected_line + 1),
+        InspectorRow::ActionAddToLine => {
+            let label = format!("+ Add to Line {}", app.selected_line + 1);
+            let mut spans = vec![Span::raw(prefix)];
+            spans.extend(action_button_slot_spans(
+                &label,
+                highlighted,
                 Color::Green,
                 true,
-            ),
-        ]),
-        InspectorRow::ActionAddToTitle => Line::from(vec![
-            Span::raw(prefix),
-            action_pill_span("+ Add to Title", Color::Green, true),
-        ]),
+                Color::Black,
+                Color::Green,
+                Some(Color::DarkGray),
+                false,
+                icons,
+            ));
+            Line::from(spans)
+        }
+        InspectorRow::ActionAddToTitle => {
+            let mut spans = vec![Span::raw(prefix)];
+            spans.extend(action_button_slot_spans(
+                "+ Add to Title",
+                highlighted,
+                Color::Green,
+                true,
+                Color::Black,
+                Color::Green,
+                Some(Color::DarkGray),
+                false,
+                icons,
+            ));
+            Line::from(spans)
+        }
         InspectorRow::ActionDuplicateBarWidget | InspectorRow::ActionDuplicateTitleWidget => {
-            Line::from(vec![
-                Span::raw(prefix),
-                action_pill_span("+ Duplicate", Color::Cyan, true),
-            ])
+            let mut spans = vec![Span::raw(prefix)];
+            spans.extend(action_button_slot_spans(
+                "+ Duplicate",
+                highlighted,
+                Color::Cyan,
+                true,
+                Color::Black,
+                Color::Cyan,
+                Some(Color::DarkGray),
+                false,
+                icons,
+            ));
+            Line::from(spans)
         }
         InspectorRow::ActionRemoveBarWidget | InspectorRow::ActionRemoveTitleWidget => {
-            Line::from(vec![
-                Span::raw(prefix),
-                action_pill_span("\u{00d7} Remove", Color::LightRed, true),
-            ])
+            let mut spans = vec![Span::raw(prefix)];
+            spans.extend(action_button_slot_spans(
+                "\u{00d7} Remove",
+                highlighted,
+                Color::LightRed,
+                true,
+                Color::Black,
+                Color::LightRed,
+                Some(Color::DarkGray),
+                false,
+                icons,
+            ));
+            Line::from(spans)
         }
         InspectorRow::OptionBool {
             key,
@@ -1625,9 +1672,16 @@ fn format_inspector_row(
             let checked = instance
                 .map(|i| OptionBag::from_instance(i).get_bool(key, *default))
                 .unwrap_or(*default);
-            let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
-            spans.extend(semantic_switch_spans(checked, "On", "Off", icons));
-            Line::from(spans)
+            split_form_row_line(
+                prefix,
+                label,
+                key_style,
+                semantic_switch_spans(checked, "On", "Off", icons),
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::OptionEnum {
             key,
@@ -1639,10 +1693,16 @@ fn format_inspector_row(
             let cur = instance
                 .map(|i| OptionBag::from_instance(i).get_enum(key, &allowed, default))
                 .unwrap_or(*default);
-            Line::from(vec![
-                Span::styled(format!("{prefix}{label}: "), key_style),
-                Span::styled(stepper_text(cur), val_style),
-            ])
+            split_form_row_line(
+                prefix,
+                label,
+                key_style,
+                vec![Span::styled(stepper_text(cur), val_style)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::OptionMultiSelectItem {
             key,
@@ -1660,12 +1720,17 @@ fn format_inspector_row(
                         .any(|v| v == variant_value)
                 })
                 .unwrap_or(false);
-            Line::from(vec![
-                Span::raw(format!("{prefix}  ")),
-                semantic_check_circle_span(selected, icons),
-                Span::raw(" "),
-                Span::styled((*variant_label).to_owned(), key_style),
-            ])
+            let ms_prefix = format!("{prefix}  ");
+            split_form_row_line(
+                &ms_prefix,
+                variant_label,
+                key_style,
+                vec![semantic_check_circle_span(selected, icons)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::OptionInt {
             key,
@@ -1678,10 +1743,16 @@ fn format_inspector_row(
             let val = instance
                 .map(|i| OptionBag::from_instance(i).get_int(key, *min, *max, *default))
                 .unwrap_or(*default);
-            Line::from(vec![
-                Span::styled(format!("{prefix}{label}: "), key_style),
-                Span::styled(stepper_text(&val.to_string()), val_style),
-            ])
+            split_form_row_line(
+                prefix,
+                label,
+                key_style,
+                vec![Span::styled(stepper_text(&val.to_string()), val_style)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::OptionText {
             key,
@@ -1711,10 +1782,16 @@ fn format_inspector_row(
                     (v.to_owned(), val_style)
                 }
             };
-            Line::from(vec![
-                Span::styled(format!("{prefix}{label}: "), key_style),
-                Span::styled(text, style),
-            ])
+            split_form_row_line(
+                prefix,
+                label,
+                key_style,
+                vec![Span::styled(text, style)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::OptionGlyph {
             key,
@@ -1755,9 +1832,11 @@ fn format_inspector_row(
                     v.to_owned()
                 }
             };
-            Line::from(vec![
-                Span::styled(format!("{prefix}{label}: "), key_style),
-                Span::styled(
+            split_form_row_line(
+                prefix,
+                label,
+                key_style,
+                vec![Span::styled(
                     stepper_text(&val),
                     if editing {
                         Style::default()
@@ -1766,12 +1845,16 @@ fn format_inspector_row(
                     } else {
                         val_style
                     },
-                ),
-            ])
+                )],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::ColorRow { slot, label } => {
             let color = instance.and_then(|i| get_color_slot(i, slot));
-            format_compact_color_row(prefix, label, color, level, icons, highlighted).0
+            format_compact_color_row(prefix, label, color, level, icons, highlighted, row_w).0
         }
         InspectorRow::CommonLabel => {
             let editing = app.text_capture == TextCapture::InspectorText { row_index: row_idx };
@@ -1802,9 +1885,11 @@ fn format_inspector_row(
                     Some(val) => val.to_owned(),
                 }
             };
-            Line::from(vec![
-                Span::styled(format!("{prefix}label: "), key_style),
-                Span::styled(
+            split_form_row_line(
+                prefix,
+                "label",
+                key_style,
+                vec![Span::styled(
                     badge,
                     if editing {
                         Style::default()
@@ -1813,13 +1898,28 @@ fn format_inspector_row(
                     } else {
                         val_style
                     },
-                ),
-            ])
+                )],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
-        InspectorRow::CommonLabelReset => Line::from(vec![
-            Span::raw(prefix),
-            action_pill_span("Reset label", Color::DarkGray, false),
-        ]),
+        InspectorRow::CommonLabelReset => {
+            let mut spans = vec![Span::raw(prefix)];
+            spans.extend(action_button_slot_spans(
+                "Reset label",
+                highlighted,
+                Color::DarkGray,
+                false,
+                Color::Black,
+                Color::Gray,
+                Some(Color::DarkGray),
+                false,
+                icons,
+            ));
+            Line::from(spans)
+        }
         InspectorRow::CommonTriBool { field, label } => {
             let val = instance.and_then(|i| match field {
                 TriBoolField::Bold => i.bold,
@@ -1827,10 +1927,16 @@ fn format_inspector_row(
                 TriBoolField::DimParens => i.dim_parens,
                 TriBoolField::Raw => i.raw,
             });
-            Line::from(vec![
-                Span::styled(format!("{prefix}{label}: "), key_style),
-                semantic_tri_bool_span(val, icons),
-            ])
+            split_form_row_line(
+                prefix,
+                label,
+                key_style,
+                vec![semantic_tri_bool_span(val, icons)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::CommonMerge => {
             let mode = instance.and_then(|i| i.merge).unwrap_or(MergeMode::Off);
@@ -1839,26 +1945,48 @@ fn format_inspector_row(
                 MergeMode::Merge => "merge",
                 MergeMode::MergeNoPadding => "merge_no_padding",
             };
-            Line::from(vec![
-                Span::styled(format!("{prefix}merge: "), key_style),
-                Span::styled(stepper_text(txt), val_style),
-            ])
+            split_form_row_line(
+                prefix,
+                "merge",
+                key_style,
+                vec![Span::styled(stepper_text(txt), val_style)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::CommonPaddingInfo => {
             let p = app.config.globals.default_padding;
-            Line::from(Span::styled(
-                format!("{prefix}padding: L={} R={} (global)", p.left, p.right),
-                Style::default().fg(Color::DarkGray),
-            ))
+            let muted = Style::default().fg(Color::DarkGray);
+            split_form_row_line(
+                prefix,
+                "padding",
+                muted,
+                vec![Span::styled(
+                    format!("L={} R={} (global)", p.left, p.right),
+                    muted,
+                )],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::CommonPriority => {
             let val = instance
                 .and_then(|i| i.priority)
                 .map_or_else(|| "128 (default)".to_owned(), |p| p.to_string());
-            Line::from(vec![
-                Span::styled(format!("{prefix}priority: "), key_style),
-                Span::styled(stepper_text(&val), val_style),
-            ])
+            split_form_row_line(
+                prefix,
+                "priority",
+                key_style,
+                vec![Span::styled(stepper_text(&val), val_style)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::CommonNumberFormatMode => {
             let txt = match instance.and_then(|i| i.number_format).map(|nf| nf.mode) {
@@ -1867,32 +1995,46 @@ fn format_inspector_row(
                 Some(NumberFormatMode::Precise) => "precise",
                 Some(NumberFormatMode::Whole) => "whole",
             };
-            Line::from(vec![
-                Span::styled(format!("{prefix}number_format: "), key_style),
-                Span::styled(stepper_text(txt), val_style),
-            ])
+            split_form_row_line(
+                prefix,
+                "number_format",
+                key_style,
+                vec![Span::styled(stepper_text(txt), val_style)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::CommonNumberFormatDecimals => {
             let txt = instance
                 .and_then(|i| i.number_format)
                 .and_then(|nf| nf.decimals)
                 .map_or_else(|| "auto".to_owned(), |d| d.to_string());
-            Line::from(vec![
-                Span::styled(format!("{prefix}decimals: "), key_style),
-                Span::styled(stepper_text(&txt), val_style),
-            ])
+            split_form_row_line(
+                prefix,
+                "decimals",
+                key_style,
+                vec![Span::styled(stepper_text(&txt), val_style)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::HideConditionRow { condition } => {
             let active = instance.is_some_and(|i| i.hide_when.contains(condition));
-            Line::from(vec![
-                Span::raw(prefix),
-                semantic_check_circle_span(active, icons),
-                Span::raw(" "),
-                Span::styled(
-                    format!("hide_when: {}", hide_condition_label(*condition)),
-                    key_style,
-                ),
-            ])
+            let label = format!("hide_when: {}", hide_condition_label(*condition));
+            split_form_row_line(
+                prefix,
+                &label,
+                key_style,
+                vec![semantic_check_circle_span(active, icons)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::TitleSeparator => {
             let editing = app.text_capture == TextCapture::TitleSeparator;
@@ -1905,9 +2047,11 @@ fn format_inspector_row(
                     .clone()
                     .unwrap_or_else(|| " - ".to_owned())
             };
-            Line::from(vec![
-                Span::styled(format!("{prefix}title.separator: "), key_style),
-                Span::styled(
+            split_form_row_line(
+                prefix,
+                "title.separator",
+                key_style,
+                vec![Span::styled(
                     sep,
                     if editing {
                         Style::default()
@@ -1916,8 +2060,12 @@ fn format_inspector_row(
                     } else {
                         val_style
                     },
-                ),
-            ])
+                )],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
         InspectorRow::TitleMaxLength => {
             let editing = app.text_capture == TextCapture::TitleMaxLength;
@@ -1931,9 +2079,11 @@ fn format_inspector_row(
                         .map_or_else(|| "none".to_owned(), |n| n.to_string()),
                 )
             };
-            Line::from(vec![
-                Span::styled(format!("{prefix}title.max_length: "), key_style),
-                Span::styled(
+            split_form_row_line(
+                prefix,
+                "title.max_length",
+                key_style,
+                vec![Span::styled(
                     val,
                     if editing {
                         Style::default()
@@ -1942,16 +2092,26 @@ fn format_inspector_row(
                     } else {
                         val_style
                     },
-                ),
-            ])
+                )],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
         }
-        InspectorRow::V2ExtensionSlot { label, value } => Line::from(vec![
-            Span::styled(
-                format!("{prefix}{label}: "),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled((*value).to_owned(), Style::default().fg(Color::DarkGray)),
-        ]),
+        InspectorRow::V2ExtensionSlot { label, value } => {
+            let muted = Style::default().fg(Color::DarkGray);
+            split_form_row_line(
+                prefix,
+                label,
+                muted,
+                vec![Span::styled((*value).to_owned(), muted)],
+                row_w,
+                highlighted,
+                icons,
+            )
+            .0
+        }
     }
 }
 
@@ -2099,9 +2259,9 @@ fn set_color_slot(inst: &mut WidgetInstance, slot: &ColorSlot, value: Option<Col
     }
 }
 
-/// Formats a single compact rounded color swatch row
-/// (`<prefix><Label>  ● <value>  ( Pick )  ( × )`) and returns `(line, clear_offset, clear_width)`
-/// so callers can register the `( × )` pill's clickable hit rectangle accurately.
+/// Formats a single compact rounded color swatch row using split-edge alignment
+/// (`<prefix><Label> ··· ● <value>  ( Pick )  ( × )`) and returns `(line, clear_offset, clear_width)`
+/// so callers can register the right-aligned `( × )` pill's clickable hit rectangle accurately.
 pub(crate) fn format_compact_color_row(
     prefix: &str,
     label: &str,
@@ -2109,6 +2269,7 @@ pub(crate) fn format_compact_color_row(
     level: crate::render::ResolvedColorLevel,
     icons: crate::tui::icons::TuiIcons,
     highlighted: bool,
+    width: u16,
 ) -> (Line<'static>, u16, u16) {
     let key_style = Style::default().fg(Color::Gray);
     let val_style = Style::default()
@@ -2116,34 +2277,34 @@ pub(crate) fn format_compact_color_row(
         .add_modifier(Modifier::BOLD);
     let swatch = color.and_then(|c| color_spec_to_ratatui(c, level));
 
-    let mut spans = vec![Span::styled(format!("{prefix}{label}  "), key_style)];
+    let mut control_spans = Vec::new();
     if let Some(c) = color {
         let dot_color = swatch.unwrap_or(Color::White);
         let text_style = swatch.map_or(val_style, |col| {
             Style::default().fg(col).add_modifier(Modifier::BOLD)
         });
-        spans.push(Span::styled(
+        control_spans.push(Span::styled(
             format!("{} ", icons.swatch_dot),
             Style::default().fg(dot_color),
         ));
-        spans.push(Span::styled(format_color_display(c), text_style));
+        control_spans.push(Span::styled(format_color_display(c), text_style));
     } else {
-        spans.push(Span::styled(
+        control_spans.push(Span::styled(
             format!("{} ", icons.swatch_dot),
             Style::default().fg(Color::DarkGray),
         ));
-        spans.push(Span::styled("Inherit", Style::default().fg(Color::DarkGray)));
+        control_spans.push(Span::styled("Inherit", Style::default().fg(Color::DarkGray)));
     }
 
-    spans.push(Span::raw("  "));
-    spans.push(action_pill_span("Pick", Color::Cyan, highlighted));
-    spans.push(Span::raw("  "));
+    control_spans.push(Span::raw("  "));
+    control_spans.push(action_pill_span("Pick", Color::Cyan, highlighted));
+    control_spans.push(Span::raw("  "));
 
-    let clear_offset_usize: usize = spans
+    let clear_rel_offset_usize: usize = control_spans
         .iter()
         .map(|s| display_width_plain(s.content.as_ref()))
         .sum();
-    let clear_offset = u16::try_from(clear_offset_usize).unwrap_or(u16::MAX);
+    let clear_rel_offset = u16::try_from(clear_rel_offset_usize).unwrap_or(u16::MAX);
     let clear_span = action_pill_span(
         "\u{00d7}",
         if color.is_some() {
@@ -2154,9 +2315,20 @@ pub(crate) fn format_compact_color_row(
         false,
     );
     let clear_w = u16::try_from(display_width_plain(clear_span.content.as_ref())).unwrap_or(5);
-    spans.push(clear_span);
+    control_spans.push(clear_span);
 
-    (Line::from(spans), clear_offset, clear_w)
+    let (line, control_start_col) = split_form_row_line(
+        prefix,
+        label,
+        key_style,
+        control_spans,
+        width,
+        highlighted,
+        icons,
+    );
+    let clear_offset = control_start_col.saturating_add(clear_rel_offset);
+
+    (line, clear_offset, clear_w)
 }
 
 /// Formats a [`ColorSpec`] for human-readable display in color-picker rows.
@@ -2700,6 +2872,22 @@ mod tests {
             .position(|r| matches!(r, InspectorRow::CommonLabelReset))
             .expect("CommonLabelReset row");
 
+        let assert_split_label = |rendered: &Line<'_>, expected_val: &str, selected: bool| {
+            let text = line_text(rendered);
+            if selected {
+                assert!(text.starts_with("▸ label "), "got: {text:?}");
+                assert!(!text.contains('·'), "selected row must omit leaders: {text:?}");
+            } else {
+                assert!(text.starts_with("  label "), "got: {text:?}");
+                assert!(!text.contains("label:"), "must omit trailing colon: {text:?}");
+                assert!(text.contains('·'), "unselected row must have dot leaders: {text:?}");
+            }
+            assert!(
+                text.ends_with(expected_val),
+                "expected flush-right {expected_val:?}, got: {text:?}"
+            );
+        };
+
         let rendered_default = format_inspector_row(
             &rows[label_idx],
             label_idx,
@@ -2709,7 +2897,7 @@ mod tests {
             false,
             40,
         );
-        assert_eq!(line_text(&rendered_default), "  label: ctx (default)");
+        assert_split_label(&rendered_default, "ctx (default)", false);
 
         let rendered_reset = format_inspector_row(
             &rows[reset_idx],
@@ -2734,7 +2922,7 @@ mod tests {
             false,
             40,
         );
-        assert_eq!(line_text(&rendered_custom), "  label: C");
+        assert_split_label(&rendered_custom, "C", false);
 
         // Explicit empty hide "" on non-empty default -> (hidden)
         app.inspector.draft_widget.label = Some(String::new());
@@ -2747,7 +2935,7 @@ mod tests {
             false,
             40,
         );
-        assert_eq!(line_text(&rendered_hidden), "  label: (hidden)");
+        assert_split_label(&rendered_hidden, "(hidden)", false);
 
         // Active text capture -> <buffer>_
         app.text_capture = TextCapture::InspectorText {
@@ -2763,8 +2951,11 @@ mod tests {
             true,
             40,
         );
-        assert_eq!(line_text(&rendered_editing), "▸ label: CT_");
-        assert_eq!(rendered_editing.spans[1].style.fg, Some(Color::Yellow));
+        assert_split_label(&rendered_editing, "CT_", true);
+        assert_eq!(
+            rendered_editing.spans.last().unwrap().style.fg,
+            Some(Color::Yellow)
+        );
         app.text_capture = TextCapture::None;
         app.text_buffer.clear();
 
@@ -2785,7 +2976,7 @@ mod tests {
             false,
             40,
         );
-        assert_eq!(line_text(&model_none), "  label: (none)");
+        assert_split_label(&model_none, "(none)", false);
 
         // 3. tokens: dynamically updates default badge as mode cycles split -> total -> input -> output -> cached
         app.inspector
@@ -2801,13 +2992,13 @@ mod tests {
             .expect("tokens CommonLabel row");
 
         let expected = [
-            ("split", "  label: (none)"),
-            ("total", "  label: tok (default)"),
-            ("input", "  label: in (default)"),
-            ("output", "  label: out (default)"),
-            ("cached", "  label: cached (default)"),
+            ("split", "(none)"),
+            ("total", "tok (default)"),
+            ("input", "in (default)"),
+            ("output", "out (default)"),
+            ("cached", "cached (default)"),
         ];
-        for (i, (expected_mode, expected_line)) in expected.iter().enumerate() {
+        for (i, (expected_mode, expected_val)) in expected.iter().enumerate() {
             if i > 0 {
                 assert!(apply_inspector_row(&mut app, mode_idx, 1));
                 assert_eq!(
@@ -2828,7 +3019,7 @@ mod tests {
                 false,
                 40,
             );
-            assert_eq!(line_text(&rendered), *expected_line);
+            assert_split_label(&rendered, expected_val, false);
         }
     }
 
@@ -3080,30 +3271,31 @@ mod tests {
             line_text(&line)
         };
 
-        assert_eq!(render_label(&app), "  label: 5h (default)");
+        assert!(render_label(&app).starts_with("  label "));
+        assert!(render_label(&app).ends_with("5h (default)"));
         assert!(apply_inspector_row(&mut app, window_idx, 1)); // weekly
-        assert_eq!(render_label(&app), "  label: 7d (default)");
+        assert!(render_label(&app).ends_with("7d (default)"));
         assert!(apply_inspector_row(&mut app, window_idx, 1)); // any
-        assert_eq!(render_label(&app), "  label: quota (default)");
+        assert!(render_label(&app).ends_with("quota (default)"));
 
         // selection -> all with window=any => (none), then 5h => 5h (default), weekly => 7d (default)
         assert!(apply_inspector_row(&mut app, selection_idx, -1)); // active_model -> all
-        assert_eq!(render_label(&app), "  label: (none)");
+        assert!(render_label(&app).ends_with("(none)"));
         assert!(apply_inspector_row(&mut app, window_idx, 1)); // 5h
-        assert_eq!(render_label(&app), "  label: 5h (default)");
+        assert!(render_label(&app).ends_with("5h (default)"));
         assert!(apply_inspector_row(&mut app, window_idx, 1)); // weekly
-        assert_eq!(render_label(&app), "  label: 7d (default)");
+        assert!(render_label(&app).ends_with("7d (default)"));
 
         // selection -> specific: weekly bucket => 7d (default), suffixless => quota (default)
         assert!(apply_inspector_row(&mut app, selection_idx, -1)); // specific
         apply_inspector_row(&mut app, bucket_idx, 0);
         app.text_buffer = "gemini-weekly".to_owned();
         assert!(commit_text_capture(&mut app));
-        assert_eq!(render_label(&app), "  label: 7d (default)");
+        assert!(render_label(&app).ends_with("7d (default)"));
         apply_inspector_row(&mut app, bucket_idx, 0);
         app.text_buffer = "custom-tier".to_owned();
         assert!(commit_text_capture(&mut app));
-        assert_eq!(render_label(&app), "  label: quota (default)");
+        assert!(render_label(&app).ends_with("quota (default)"));
 
         // 2. inspector_row_hint checks for quota.window and CommonLabel.
         let quota_desc = app.registry.descriptor(widget_ids::QUOTA);
@@ -3316,10 +3508,8 @@ mod tests {
 
         // Initial omitted state -> Default (<glyph>) when Nerd Font is On, Default when Off.
         assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
-        assert_eq!(
-            render_icon_row(&app, icon_idx),
-            "  Icon: ‹ Default (\u{f135}) ›"
-        );
+        let default_nf = render_icon_row(&app, icon_idx);
+        assert!(default_nf.starts_with("  Icon ") && default_nf.ends_with("‹ Default (\u{f135}) ›"));
         let hint = inspector_row_hint(
             &rows[icon_idx],
             Some(&app.config.lines[0].widgets[0]),
@@ -3332,7 +3522,8 @@ mod tests {
         );
 
         app.config.globals.nerd_font = NerdFontMode::Off;
-        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: ‹ Default ›");
+        let default_off = render_icon_row(&app, icon_idx);
+        assert!(default_off.starts_with("  Icon ") && default_off.ends_with("‹ Default ›"));
         app.config.globals.nerd_font = NerdFontMode::On;
 
         // Step +1: Default -> None (stores explicit "").
@@ -3341,7 +3532,7 @@ mod tests {
             app.config.lines[0].widgets[0].options.get("icon"),
             Some(&json!(""))
         );
-        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: ‹ None ›");
+        assert!(render_icon_row(&app, icon_idx).ends_with("‹ None ›"));
 
         // Step +1: None -> Custom("●") (first non-empty preset).
         assert!(apply_inspector_row(&mut app, icon_idx, 1));
@@ -3349,7 +3540,7 @@ mod tests {
             app.config.lines[0].widgets[0].options.get("icon"),
             Some(&json!("●"))
         );
-        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: ‹ ● ›");
+        assert!(render_icon_row(&app, icon_idx).ends_with("‹ ● ›"));
 
         // Step -1 twice: Custom("●") -> None -> Default.
         assert!(apply_inspector_row(&mut app, icon_idx, -1));
@@ -3357,14 +3548,11 @@ mod tests {
             app.config.lines[0].widgets[0].options.get("icon"),
             Some(&json!(""))
         );
-        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: ‹ None ›");
+        assert!(render_icon_row(&app, icon_idx).ends_with("‹ None ›"));
 
         assert!(apply_inspector_row(&mut app, icon_idx, -1));
         assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
-        assert_eq!(
-            render_icon_row(&app, icon_idx),
-            "  Icon: ‹ Default (\u{f135}) ›"
-        );
+        assert!(render_icon_row(&app, icon_idx).ends_with("‹ Default (\u{f135}) ›"));
 
         // Wraparound: step -1 from Default -> last non-empty preset; step +1 -> Default.
         assert!(apply_inspector_row(&mut app, icon_idx, -1));
@@ -3379,7 +3567,7 @@ mod tests {
         app.config.lines[0].widgets[0]
             .options
             .insert("icon".to_owned(), json!("★"));
-        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: ‹ ★ ›");
+        assert!(render_icon_row(&app, icon_idx).ends_with("‹ ★ ›"));
         assert!(apply_inspector_row(&mut app, icon_idx, 1));
         assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
 
@@ -3402,7 +3590,7 @@ mod tests {
             app.config.lines[0].widgets[0].options.get("icon"),
             Some(&json!(""))
         );
-        assert_eq!(render_icon_row(&app, icon_idx), "  Icon: ‹ None ›");
+        assert!(render_icon_row(&app, icon_idx).ends_with("‹ None ›"));
 
         // Undo / redo across text commit -> wrap -> Default.
         assert!(app.undo());
@@ -3423,7 +3611,7 @@ mod tests {
             .iter()
             .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
             .expect("context_bar icon row");
-        assert_eq!(render_icon_row(&app, cb_icon_idx), "  Icon: ‹ Default ›");
+        assert!(render_icon_row(&app, cb_icon_idx).ends_with("‹ Default ›"));
 
         // 3. Non-icon OptionGlyph (`custom_symbol` key == "symbol") preserves legacy behavior.
         app.inspector.inspect_bar_widget(0, 2);
@@ -3432,7 +3620,8 @@ mod tests {
             .iter()
             .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "symbol", .. }))
             .expect("custom_symbol symbol row");
-        assert_eq!(render_icon_row(&app, sym_idx), "  Symbol: ‹ * ›");
+        let sym_text = render_icon_row(&app, sym_idx);
+        assert!(sym_text.starts_with("  Symbol ") && sym_text.ends_with("‹ * ›"));
         assert!(apply_inspector_row(&mut app, sym_idx, 1));
         assert_eq!(
             app.config.lines[0].widgets[2].options.get("symbol"),
@@ -3592,8 +3781,10 @@ mod tests {
             false,
             40,
         );
-        assert_eq!(line_text(&tri_inherit), "  bold: ◐ Inherit");
-        assert_eq!(tri_inherit.spans[1].style.fg, Some(Color::Gray));
+        let tri_inherit_text = line_text(&tri_inherit);
+        assert!(tri_inherit_text.starts_with("  bold ") && tri_inherit_text.ends_with("◐ Inherit"));
+        assert!(tri_inherit_text.contains('·'));
+        assert_eq!(tri_inherit.spans.last().unwrap().style.fg, Some(Color::Gray));
 
         app.inspector.draft_widget.bold = Some(true);
         let tri_on = format_inspector_row(
@@ -3605,9 +3796,18 @@ mod tests {
             false,
             40,
         );
-        assert_eq!(line_text(&tri_on), "  bold: ● On");
-        assert_eq!(tri_on.spans[1].style.fg, Some(Color::Green));
-        assert!(tri_on.spans[1].style.add_modifier.contains(Modifier::BOLD));
+        let tri_on_text = line_text(&tri_on);
+        assert!(tri_on_text.starts_with("  bold ") && tri_on_text.ends_with("● On"));
+        assert_eq!(tri_on.spans.last().unwrap().style.fg, Some(Color::Green));
+        assert!(
+            tri_on
+                .spans
+                .last()
+                .unwrap()
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
 
         app.inspector.draft_widget.bold = Some(false);
         let tri_off = format_inspector_row(
@@ -3619,10 +3819,11 @@ mod tests {
             false,
             40,
         );
-        assert_eq!(line_text(&tri_off), "  bold: ○ Off");
-        assert_eq!(tri_off.spans[1].style.fg, Some(Color::DarkGray));
+        let tri_off_text = line_text(&tri_off);
+        assert!(tri_off_text.starts_with("  bold ") && tri_off_text.ends_with("○ Off"));
+        assert_eq!(tri_off.spans.last().unwrap().style.fg, Some(Color::Gray));
 
-        // 5. HideConditionRow uses semantic_check_circle_span.
+        // 5. HideConditionRow aligns check-circle flush-right with dimmed dot leader.
         let hide_idx = rows
             .iter()
             .position(|r| {
@@ -3644,8 +3845,13 @@ mod tests {
             false,
             40,
         );
-        assert_eq!(line_text(&hide_checked), "  ◉ hide_when: no_vcs");
-        assert_eq!(hide_checked.spans[1].style.fg, Some(Color::Green));
+        let hide_checked_text = line_text(&hide_checked);
+        assert!(
+            hide_checked_text.starts_with("  hide_when: no_vcs ")
+                && hide_checked_text.ends_with('◉'),
+            "got: {hide_checked_text:?}"
+        );
+        assert_eq!(hide_checked.spans.last().unwrap().style.fg, Some(Color::Green));
         app.inspector.draft_widget.hide_when.clear();
         let hide_unchecked = format_inspector_row(
             &rows[hide_idx],
@@ -3656,10 +3862,18 @@ mod tests {
             false,
             40,
         );
-        assert_eq!(line_text(&hide_unchecked), "  ○ hide_when: no_vcs");
-        assert_eq!(hide_unchecked.spans[1].style.fg, Some(Color::DarkGray));
+        let hide_unchecked_text = line_text(&hide_unchecked);
+        assert!(
+            hide_unchecked_text.starts_with("  hide_when: no_vcs ")
+                && hide_unchecked_text.ends_with('○'),
+            "got: {hide_unchecked_text:?}"
+        );
+        assert_eq!(
+            hide_unchecked.spans.last().unwrap().style.fg,
+            Some(Color::Gray)
+        );
 
-        // 6. OptionMultiSelectItem uses semantic_check_circle_span.
+        // 6. OptionMultiSelectItem aligns check-circle flush-right.
         app.inspector
             .inspect_gallery_widget(widget_ids::MODES.to_owned());
         let mode_rows = build_inspector_rows(&app);
@@ -3677,7 +3891,7 @@ mod tests {
             40,
         );
         let ms_text = line_text(&ms_line);
-        assert!(ms_text.contains('◉') || ms_text.contains('○'));
+        assert!(ms_text.ends_with('◉') || ms_text.ends_with('○'), "got: {ms_text:?}");
 
         // 7. Placed bar widget: ActionDuplicateBarWidget, ActionRemoveBarWidget, CommonLabelReset exact rects.
         app.config.lines[0].widgets = vec![WidgetInstance::new(widget_ids::CONTEXT_WINDOW)];
@@ -3744,5 +3958,35 @@ mod tests {
         assert_eq!(app.config.lines[0].widgets.len(), 1);
         assert!(handle_inspector_click(&mut app, dup_rect.x, dup_rect.y));
         assert_eq!(app.config.lines[0].widgets.len(), 2);
+
+        // 8. Selected action row renders tight rounded-capped pill with cap_bg = DarkGray & right-capped row under NF ON.
+        app.config.globals.nerd_font = NerdFontMode::On;
+        app.focus_section(WorkbenchSection::Inspector);
+        app.inspector.selected_row = dup_idx;
+        terminal
+            .draw(|frame| render_inspector(frame, &mut app, Rect::new(0, 0, 48, 30)))
+            .expect("draw selected action row");
+        let buf = terminal.backend().buffer();
+        let sel_dup_rect = app
+            .inspector
+            .row_rects
+            .iter()
+            .find(|(i, _)| *i == dup_idx)
+            .expect("selected dup rect")
+            .1;
+        assert_eq!(
+            usize::from(sel_dup_rect.width),
+            display_width_plain("+ Duplicate") + 2
+        );
+        assert_eq!(buf[(sel_dup_rect.x, sel_dup_rect.y)].symbol(), "\u{e0b6}");
+        assert_eq!(buf[(sel_dup_rect.x, sel_dup_rect.y)].fg, Color::Cyan);
+        assert_eq!(buf[(sel_dup_rect.x, sel_dup_rect.y)].bg, Color::DarkGray);
+        assert_eq!(
+            buf[(sel_dup_rect.right() - 1, sel_dup_rect.y)].symbol(),
+            "\u{e0b4}"
+        );
+        assert_eq!(buf[(47, sel_dup_rect.y)].symbol(), "\u{e0b4}");
+        assert_eq!(buf[(47, sel_dup_rect.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(47, sel_dup_rect.y)].bg, Color::Reset);
     }
 }

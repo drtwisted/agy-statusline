@@ -16,7 +16,8 @@ use crate::host::{
 use crate::tui::app::{ActiveDialog, HostConflictAction, HostForceOverwriteDialog, WorkbenchApp};
 use crate::tui::interaction::rect_contains;
 use crate::tui::style::{
-    action_pill_span, section_divider_line, semantic_switch_spans, stepper_text,
+    action_button_slot_spans, section_divider_line, selected_row_line, semantic_switch_spans,
+    split_form_row_line, stepper_text,
 };
 use crate::tui::welcome::format_hook_command_with_fallback;
 
@@ -669,33 +670,75 @@ pub fn render_host_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: Rec
         }
 
         let selected = row_idx == app.host_tab.selected_row;
-        let line = format_host_row(row, app, area.width);
-        let style = if selected {
-            Style::default().bg(Color::DarkGray)
+        let line = format_host_row(row, app, area.width, selected);
+        if selected {
+            frame.render_widget(
+                Paragraph::new(selected_row_line(line, row_rect.width, app.icons())),
+                row_rect,
+            );
         } else {
-            Style::default()
-        };
-        frame.render_widget(Paragraph::new(line).style(style), row_rect);
+            frame.render_widget(Paragraph::new(line), row_rect);
+        }
     }
 }
 
-fn format_host_row(row: &HostTabRow, app: &WorkbenchApp, row_width: u16) -> Line<'static> {
+fn format_host_row(
+    row: &HostTabRow,
+    app: &WorkbenchApp,
+    row_width: u16,
+    selected: bool,
+) -> Line<'static> {
     let icons = app.icons();
+    let prefix = icons.row_prefix(selected);
     let key_style = Style::default().fg(Color::Gray);
     let val_style = Style::default()
         .fg(Color::White)
         .add_modifier(Modifier::BOLD);
+
+    let action_row = |label: &str, fg: Color, unselected_bold: bool, selected_bg: Color| {
+        let mut spans = vec![Span::raw(prefix)];
+        spans.extend(action_button_slot_spans(
+            label,
+            selected,
+            fg,
+            unselected_bold,
+            Color::Black,
+            selected_bg,
+            Some(Color::DarkGray),
+            false,
+            icons,
+        ));
+        Line::from(spans)
+    };
 
     match row {
         HostTabRow::SectionHeader(title) => section_divider_line(title, usize::from(row_width)),
         HostTabRow::StatusLineSummary => {
             let summary =
                 hook_summary_text(app.host_tab.inspection.as_ref().map(|i| &i.status_line));
-            Line::from(Span::styled(format!("  statusLine: {summary}"), key_style))
+            split_form_row_line(
+                "  ",
+                "statusLine",
+                key_style,
+                vec![Span::styled(summary, key_style)],
+                row_width,
+                false,
+                icons,
+            )
+            .0
         }
         HostTabRow::TitleSummary => {
             let summary = hook_summary_text(app.host_tab.inspection.as_ref().map(|i| &i.title));
-            Line::from(Span::styled(format!("  title: {summary}"), key_style))
+            split_form_row_line(
+                "  ",
+                "title",
+                key_style,
+                vec![Span::styled(summary, key_style)],
+                row_width,
+                false,
+                icons,
+            )
+            .0
         }
         HostTabRow::StatusLineInstall => {
             let (label, color) = if hook_is_stale(app, HookKind::StatusLine) {
@@ -703,51 +746,57 @@ fn format_host_row(row: &HostTabRow, app: &WorkbenchApp, row_width: u16) -> Line
             } else {
                 ("\u{2713} Install / Update statusLine Hook", Color::Green)
             };
-            Line::from(vec![Span::raw("  "), action_pill_span(label, color, true)])
+            action_row(label, color, true, color)
         }
-        HostTabRow::StatusLineToggleEnabled => Line::from(vec![
-            Span::raw("  "),
-            action_pill_span("Toggle statusLine Enabled/Disabled", Color::White, true),
-        ]),
-        HostTabRow::StatusLinePadding => Line::from(vec![
-            Span::styled("  statusLine padding: ", key_style),
-            Span::styled(
+        HostTabRow::StatusLineToggleEnabled => {
+            action_row("Toggle statusLine Enabled/Disabled", Color::White, true, Color::Cyan)
+        }
+        HostTabRow::StatusLinePadding => split_form_row_line(
+            prefix,
+            "statusLine padding",
+            key_style,
+            vec![Span::styled(
                 stepper_text(&app.host_tab.padding_draft.to_string()),
                 val_style,
-            ),
-        ]),
-        HostTabRow::StatusLineStackWithDefault => {
-            let mut spans = vec![Span::styled("  stack_with_default: ", key_style)];
-            spans.extend(semantic_switch_spans(
-                app.host_tab.stack_with_default_draft,
-                "On",
-                "Off",
-                icons,
-            ));
-            Line::from(spans)
+            )],
+            row_width,
+            selected,
+            icons,
+        )
+        .0,
+        HostTabRow::StatusLineStackWithDefault => split_form_row_line(
+            prefix,
+            "stack_with_default",
+            key_style,
+            semantic_switch_spans(app.host_tab.stack_with_default_draft, "On", "Off", icons),
+            row_width,
+            selected,
+            icons,
+        )
+        .0,
+        HostTabRow::StatusLineUninstall => {
+            action_row("\u{00d7} Uninstall statusLine Hook", Color::LightRed, false, Color::LightRed)
         }
-        HostTabRow::StatusLineUninstall => Line::from(vec![
-            Span::raw("  "),
-            action_pill_span("\u{00d7} Uninstall statusLine Hook", Color::LightRed, false),
-        ]),
         HostTabRow::StatusLineRestorePrevious => {
             let has_snap = app
                 .host_tab
                 .inspection
                 .as_ref()
                 .is_some_and(|i| i.status_line.has_displaced_snapshot);
-            let (label, color) = if has_snap {
-                ("\u{21ba} Uninstall & Restore Previous statusLine", Color::Cyan)
+            let (label, color, selected_bg) = if has_snap {
+                (
+                    "\u{21ba} Uninstall & Restore Previous statusLine",
+                    Color::Cyan,
+                    Color::Cyan,
+                )
             } else {
                 (
                     "Uninstall & Restore Previous statusLine (no snapshot)",
                     Color::DarkGray,
+                    Color::Gray,
                 )
             };
-            Line::from(vec![
-                Span::raw("  "),
-                action_pill_span(label, color, has_snap),
-            ])
+            action_row(label, color, has_snap, selected_bg)
         }
         HostTabRow::TitleInstall => {
             let (label, color) = if hook_is_stale(app, HookKind::Title) {
@@ -755,39 +804,38 @@ fn format_host_row(row: &HostTabRow, app: &WorkbenchApp, row_width: u16) -> Line
             } else {
                 ("\u{2713} Install / Update title Hook", Color::Green)
             };
-            Line::from(vec![Span::raw("  "), action_pill_span(label, color, true)])
+            action_row(label, color, true, color)
         }
-        HostTabRow::TitleToggleEnabled => Line::from(vec![
-            Span::raw("  "),
-            action_pill_span("Toggle title Enabled/Disabled", Color::White, true),
-        ]),
-        HostTabRow::TitleUninstall => Line::from(vec![
-            Span::raw("  "),
-            action_pill_span("\u{00d7} Uninstall title Hook", Color::LightRed, false),
-        ]),
+        HostTabRow::TitleToggleEnabled => {
+            action_row("Toggle title Enabled/Disabled", Color::White, true, Color::Cyan)
+        }
+        HostTabRow::TitleUninstall => {
+            action_row("\u{00d7} Uninstall title Hook", Color::LightRed, false, Color::LightRed)
+        }
         HostTabRow::TitleRestorePrevious => {
             let has_snap = app
                 .host_tab
                 .inspection
                 .as_ref()
                 .is_some_and(|i| i.title.has_displaced_snapshot);
-            let (label, color) = if has_snap {
-                ("\u{21ba} Uninstall & Restore Previous title", Color::Cyan)
+            let (label, color, selected_bg) = if has_snap {
+                (
+                    "\u{21ba} Uninstall & Restore Previous title",
+                    Color::Cyan,
+                    Color::Cyan,
+                )
             } else {
                 (
                     "Uninstall & Restore Previous title (no snapshot)",
                     Color::DarkGray,
+                    Color::Gray,
                 )
             };
-            Line::from(vec![
-                Span::raw("  "),
-                action_pill_span(label, color, has_snap),
-            ])
+            action_row(label, color, has_snap, selected_bg)
         }
-        HostTabRow::RefreshDoctor => Line::from(vec![
-            Span::raw("  "),
-            action_pill_span("Refresh / Run Doctor (r)", Color::Cyan, true),
-        ]),
+        HostTabRow::RefreshDoctor => {
+            action_row("Refresh / Run Doctor (r)", Color::Cyan, true, Color::Cyan)
+        }
         HostTabRow::DiagnosticItem(idx) => {
             if let Some(diag) = app
                 .host_tab
@@ -1101,7 +1149,7 @@ mod tests {
         assert!(hook_is_stale(&app, HookKind::StatusLine));
         assert!(!hook_is_stale(&app, HookKind::Title));
 
-        let stale_row = format_host_row(&HostTabRow::StatusLineInstall, &app, 60);
+        let stale_row = format_host_row(&HostTabRow::StatusLineInstall, &app, 60, false);
         let stale_text: String = stale_row.spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(stale_text, "  ( Point statusLine Hook to Current Binary )");
         assert_eq!(stale_row.spans[1].style.fg, Some(Color::Yellow));
@@ -1121,7 +1169,7 @@ mod tests {
                 .contains(&new_bin.display().to_string())
         );
 
-        let healthy_row = format_host_row(&HostTabRow::StatusLineInstall, &app, 60);
+        let healthy_row = format_host_row(&HostTabRow::StatusLineInstall, &app, 60, false);
         let healthy_text: String = healthy_row
             .spans
             .iter()
@@ -1144,19 +1192,26 @@ mod tests {
             line.spans.iter().map(|s| s.content.as_ref()).collect()
         };
 
-        let header = format_host_row(&HostTabRow::SectionHeader("statusLine Hook"), &app, 32);
+        let header = format_host_row(&HostTabRow::SectionHeader("statusLine Hook"), &app, 32, false);
         assert_eq!(line_text(&header), "── statusLine Hook ─────────────");
 
-        let padding = format_host_row(&HostTabRow::StatusLinePadding, &app, 40);
-        assert_eq!(line_text(&padding), "  statusLine padding: ‹ 0 ›");
+        let padding = format_host_row(&HostTabRow::StatusLinePadding, &app, 40, false);
+        let padding_text = line_text(&padding);
+        assert!(padding_text.starts_with("  statusLine padding ") && padding_text.ends_with("‹ 0 ›"));
+        assert!(padding_text.contains('·'));
 
-        let stack_off = format_host_row(&HostTabRow::StatusLineStackWithDefault, &app, 40);
-        assert_eq!(line_text(&stack_off), "  stack_with_default: (○─) Off");
+        let stack_off = format_host_row(&HostTabRow::StatusLineStackWithDefault, &app, 40, false);
+        let stack_off_text = line_text(&stack_off);
+        assert!(stack_off_text.starts_with("  stack_with_default ") && stack_off_text.ends_with("(○─) Off"));
+        assert!(stack_off_text.contains('·'));
+
         app.host_tab.stack_with_default_draft = true;
-        let stack_on = format_host_row(&HostTabRow::StatusLineStackWithDefault, &app, 40);
-        assert_eq!(line_text(&stack_on), "  stack_with_default: (─●) On");
+        let stack_on = format_host_row(&HostTabRow::StatusLineStackWithDefault, &app, 40, true);
+        let stack_on_text = line_text(&stack_on);
+        assert!(stack_on_text.starts_with("▸ stack_with_default ") && stack_on_text.ends_with("(─●) On"));
+        assert!(!stack_on_text.contains('·'));
 
-        let refresh = format_host_row(&HostTabRow::RefreshDoctor, &app, 40);
+        let refresh = format_host_row(&HostTabRow::RefreshDoctor, &app, 40, false);
         assert_eq!(line_text(&refresh), "  ( Refresh / Run Doctor (r) )");
 
         let diag_count = app
@@ -1170,6 +1225,7 @@ mod tests {
                 &HostTabRow::DiagnosticItem(idx),
                 &app,
                 80,
+                false,
             ));
             assert!(
                 !text.contains("[● OK]") && !text.contains("[▲ WARN]") && !text.contains("[× ERR]")
@@ -1180,20 +1236,46 @@ mod tests {
             );
         }
 
-        // Verify Nerd Font mode badges & switches also have no square-bracket wrappers.
+        // Verify Nerd Font mode badges, right-capped selected rows, and tight rounded-capped action buttons.
         app.config.globals.nerd_font = crate::config::NerdFontMode::On;
-        let nf_stack = format_host_row(&HostTabRow::StatusLineStackWithDefault, &app, 40);
-        assert_eq!(line_text(&nf_stack), "  stack_with_default: \u{f205} On");
-        let nf_diag = line_text(&format_host_row(&HostTabRow::DiagnosticItem(0), &app, 80));
+        let nf_stack = format_host_row(&HostTabRow::StatusLineStackWithDefault, &app, 40, false);
+        let nf_stack_text = line_text(&nf_stack);
+        assert!(nf_stack_text.starts_with("  stack_with_default ") && nf_stack_text.ends_with("\u{f205} On"));
+        let nf_refresh_sel = format_host_row(&HostTabRow::RefreshDoctor, &app, 40, true);
+        assert_eq!(
+            line_text(&nf_refresh_sel),
+            "\u{f0da} \u{e0b6}Refresh / Run Doctor (r)\u{e0b4}"
+        );
+        let nf_diag = line_text(&format_host_row(&HostTabRow::DiagnosticItem(0), &app, 80, false));
         assert!(
             !nf_diag.contains("[\u{f00c}]")
                 && !nf_diag.contains("[\u{f071}]")
                 && !nf_diag.contains("[\u{f00d}]")
         );
 
-        // Verify render_host_details uses section dividers and unbracketed status badges.
+        // Verify render_host_pane renders right-capped selected row under NF ON.
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
+        let pane_area = Rect::new(0, 0, 64, 24);
+        let mut pane_term =
+            Terminal::new(TestBackend::new(pane_area.width, pane_area.height)).expect("terminal");
+        app.host_tab.selected_row = 2; // StatusLineInstall
+        pane_term
+            .draw(|frame| render_host_pane(frame, &mut app, pane_area))
+            .expect("draw host pane");
+        let pane_buf = pane_term.backend().buffer();
+        let sel_rect = app
+            .host_tab
+            .row_rects
+            .iter()
+            .find(|(idx, _)| *idx == 2)
+            .expect("selected host rect")
+            .1;
+        assert_eq!(pane_buf[(sel_rect.right() - 1, sel_rect.y)].symbol(), "\u{e0b4}");
+        assert_eq!(pane_buf[(sel_rect.right() - 1, sel_rect.y)].fg, Color::DarkGray);
+        assert_eq!(pane_buf[(sel_rect.right() - 1, sel_rect.y)].bg, Color::Reset);
+
+        // Verify render_host_details uses section dividers and unbracketed status badges.
         app.config.globals.nerd_font = crate::config::NerdFontMode::Off;
         let det_area = Rect::new(0, 0, 64, 24);
         let mut det_term =

@@ -14,7 +14,8 @@ use crate::tui::icons::TuiIcons;
 use crate::tui::inspector::format_compact_color_row;
 use crate::tui::interaction::rect_contains;
 use crate::tui::style::{
-    action_pill_span, rounded_block, section_divider_line, semantic_switch_spans, stepper_text,
+    action_button_slot_spans, action_pill_span, rounded_block, section_divider_line,
+    selected_row_line, semantic_switch_spans, split_form_row_line, stepper_text,
 };
 
 const DEFAULT_SEPARATOR_PRESETS: &[Option<&str>] =
@@ -567,16 +568,23 @@ pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, mid
         }
 
         let selected = row_idx == app.settings.selected_row;
-        let mut line = if let SettingsRow::GlobalColorRow { slot } = row {
+        let icons = app.icons();
+        let line = if let SettingsRow::GlobalColorRow { slot } = row {
             let label = match slot {
                 GlobalColorSlot::Fg => "Global Foreground",
                 GlobalColorSlot::Bg => "Global Background",
             };
             let color = get_global_color(&app.config, *slot);
-            let icons = app.icons();
             let prefix = icons.row_prefix(selected);
-            let (line, clear_offset, clear_w) =
-                format_compact_color_row(prefix, label, color, level, icons, selected);
+            let (line, clear_offset, clear_w) = format_compact_color_row(
+                prefix,
+                label,
+                color,
+                level,
+                icons,
+                selected,
+                row_rect.width,
+            );
             let clear_x = row_rect.x.saturating_add(clear_offset);
             if clear_x < row_rect.right() {
                 let clamped_w = clear_w.min(row_rect.right().saturating_sub(clear_x));
@@ -597,14 +605,13 @@ pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, mid
             format_settings_row(row, app, level, selected, usize::from(inner.width))
         };
         if selected {
-            lift_dark_gray_fg(&mut line);
-        }
-        let style = if selected {
-            Style::default().bg(Color::DarkGray)
+            frame.render_widget(
+                Paragraph::new(selected_row_line(line, row_rect.width, icons)),
+                row_rect,
+            );
         } else {
-            Style::default()
-        };
-        frame.render_widget(Paragraph::new(line).style(style), row_rect);
+            frame.render_widget(Paragraph::new(line), row_rect);
+        }
     }
 }
 
@@ -623,6 +630,7 @@ fn format_settings_row(
 ) -> Line<'static> {
     let icons = app.icons();
     let prefix = icons.row_prefix(selected);
+    let row_w = u16::try_from(inner_width).unwrap_or(u16::MAX);
     let key_style = Style::default().fg(Color::Gray);
     let val_style = Style::default()
         .fg(Color::White)
@@ -644,6 +652,8 @@ fn format_settings_row(
             "Off",
             "Don't show welcome window on startup",
             key_style,
+            row_w,
+            selected,
         ),
         SettingsRow::PrefDragAndDrop => format_switch_row(
             prefix,
@@ -653,6 +663,8 @@ fn format_settings_row(
             "Off",
             "Enable experimental mouse drag-and-drop",
             key_style,
+            row_w,
+            selected,
         ),
         SettingsRow::PrefHoverFeedback => format_switch_row(
             prefix,
@@ -662,14 +674,22 @@ fn format_settings_row(
             "Off",
             "Mouse hover feedback",
             key_style,
+            row_w,
+            selected,
         ),
-        SettingsRow::GlobalNerdFont => Line::from(vec![
-            Span::styled(format!("{prefix}Nerd Font: "), key_style),
-            Span::styled(
+        SettingsRow::GlobalNerdFont => split_form_row_line(
+            prefix,
+            "Nerd Font",
+            key_style,
+            vec![Span::styled(
                 stepper_text(format_nerd_font_mode(globals.nerd_font)),
                 val_style,
-            ),
-        ]),
+            )],
+            row_w,
+            selected,
+            icons,
+        )
+        .0,
         SettingsRow::GlobalUseThemeBg => format_switch_row(
             prefix,
             icons,
@@ -678,21 +698,35 @@ fn format_settings_row(
             "Transparent",
             "Theme BG",
             key_style,
+            row_w,
+            selected,
         ),
-        SettingsRow::GlobalPaddingLeft => Line::from(vec![
-            Span::styled(format!("{prefix}Default Padding Left: "), key_style),
-            Span::styled(
+        SettingsRow::GlobalPaddingLeft => split_form_row_line(
+            prefix,
+            "Default Padding Left",
+            key_style,
+            vec![Span::styled(
                 stepper_text(&globals.default_padding.left.to_string()),
                 val_style,
-            ),
-        ]),
-        SettingsRow::GlobalPaddingRight => Line::from(vec![
-            Span::styled(format!("{prefix}Default Padding Right: "), key_style),
-            Span::styled(
+            )],
+            row_w,
+            selected,
+            icons,
+        )
+        .0,
+        SettingsRow::GlobalPaddingRight => split_form_row_line(
+            prefix,
+            "Default Padding Right",
+            key_style,
+            vec![Span::styled(
                 stepper_text(&globals.default_padding.right.to_string()),
                 val_style,
-            ),
-        ]),
+            )],
+            row_w,
+            selected,
+            icons,
+        )
+        .0,
         SettingsRow::GlobalDefaultSeparator => {
             let editing = app.text_capture == TextCapture::SettingsDefaultSeparator;
             let text = if editing {
@@ -703,9 +737,11 @@ fn format_settings_row(
                     Some(sep) => format!("{sep:?}"),
                 }
             };
-            Line::from(vec![
-                Span::styled(format!("{prefix}Default Separator: "), key_style),
-                Span::styled(
+            split_form_row_line(
+                prefix,
+                "Default Separator",
+                key_style,
+                vec![Span::styled(
                     text,
                     if editing {
                         Style::default()
@@ -714,44 +750,69 @@ fn format_settings_row(
                     } else {
                         val_style
                     },
-                ),
-            ])
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
         }
-        SettingsRow::GlobalDefaultSeparatorClear => Line::from(vec![
-            Span::raw(prefix),
-            action_pill_span(
+        SettingsRow::GlobalDefaultSeparatorClear => {
+            let mut spans = vec![Span::raw(prefix)];
+            spans.extend(action_button_slot_spans(
                 "\u{00d7} Clear Default Separator",
-                if selected {
-                    Color::Gray
-                } else {
-                    Color::DarkGray
-                },
+                selected,
+                Color::DarkGray,
                 false,
-            ),
-        ]),
-        SettingsRow::GlobalColorLevel => Line::from(vec![
-            Span::styled(format!("{prefix}Color Level: "), key_style),
-            Span::styled(
+                Color::Black,
+                Color::Yellow,
+                Some(Color::DarkGray),
+                false,
+                icons,
+            ));
+            Line::from(spans)
+        }
+        SettingsRow::GlobalColorLevel => split_form_row_line(
+            prefix,
+            "Color Level",
+            key_style,
+            vec![Span::styled(
                 stepper_text(format_color_level(globals.color_level)),
                 val_style,
-            ),
-        ]),
-        SettingsRow::GlobalNumberFormatMode => Line::from(vec![
-            Span::styled(format!("{prefix}Number Format Mode: "), key_style),
-            Span::styled(
+            )],
+            row_w,
+            selected,
+            icons,
+        )
+        .0,
+        SettingsRow::GlobalNumberFormatMode => split_form_row_line(
+            prefix,
+            "Number Format Mode",
+            key_style,
+            vec![Span::styled(
                 stepper_text(format_number_mode(globals.number_format.mode)),
                 val_style,
-            ),
-        ]),
+            )],
+            row_w,
+            selected,
+            icons,
+        )
+        .0,
         SettingsRow::GlobalNumberFormatDecimals => {
             let dec = globals
                 .number_format
                 .decimals
                 .map_or_else(|| "auto".to_owned(), |d| d.to_string());
-            Line::from(vec![
-                Span::styled(format!("{prefix}Number Format Decimals: "), key_style),
-                Span::styled(stepper_text(&dec), val_style),
-            ])
+            split_form_row_line(
+                prefix,
+                "Number Format Decimals",
+                key_style,
+                vec![Span::styled(stepper_text(&dec), val_style)],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
         }
         SettingsRow::GlobalBold => format_switch_row(
             prefix,
@@ -761,6 +822,8 @@ fn format_settings_row(
             "Off",
             "Global Bold",
             key_style,
+            row_w,
+            selected,
         ),
         SettingsRow::GlobalMinimalist => format_switch_row(
             prefix,
@@ -770,6 +833,8 @@ fn format_settings_row(
             "Off",
             "Minimalist",
             key_style,
+            row_w,
+            selected,
         ),
         SettingsRow::GlobalInheritColors => format_switch_row(
             prefix,
@@ -779,6 +844,8 @@ fn format_settings_row(
             "Off",
             "Inherit Colors",
             key_style,
+            row_w,
+            selected,
         ),
         SettingsRow::GlobalColorRow { slot } => {
             let label = match slot {
@@ -786,19 +853,40 @@ fn format_settings_row(
                 GlobalColorSlot::Bg => "Global Background",
             };
             let color = get_global_color(&app.config, *slot);
-            format_compact_color_row(prefix, label, color, level, icons, selected).0
+            format_compact_color_row(prefix, label, color, level, icons, selected, row_w).0
         }
-        SettingsRow::V2GlobalSlot { label, value } => Line::from(vec![
-            Span::styled(format!("{prefix}{label}: "), key_style),
-            Span::styled((*value).to_owned(), Style::default().fg(Color::DarkGray)),
-        ]),
-        SettingsRow::ActionClose => Line::from(vec![
-            Span::raw(prefix),
-            action_pill_span("\u{00d7} Close", Color::Cyan, true),
-        ]),
+        SettingsRow::V2GlobalSlot { label, value } => split_form_row_line(
+            prefix,
+            label,
+            key_style,
+            vec![Span::styled(
+                (*value).to_owned(),
+                Style::default().fg(Color::DarkGray),
+            )],
+            row_w,
+            selected,
+            icons,
+        )
+        .0,
+        SettingsRow::ActionClose => {
+            let mut spans = vec![Span::raw(prefix)];
+            spans.extend(action_button_slot_spans(
+                "\u{00d7} Close",
+                selected,
+                Color::Cyan,
+                true,
+                Color::Black,
+                Color::Cyan,
+                Some(Color::DarkGray),
+                false,
+                icons,
+            ));
+            Line::from(spans)
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_switch_row(
     prefix: &str,
     icons: TuiIcons,
@@ -807,21 +895,19 @@ fn format_switch_row(
     off_label: &str,
     label: &str,
     key_style: Style,
+    width: u16,
+    selected: bool,
 ) -> Line<'static> {
-    let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
-    spans.extend(semantic_switch_spans(on, on_label, off_label, icons));
-    Line::from(spans)
-}
-
-fn lift_dark_gray_fg(line: &mut Line<'_>) {
-    for span in &mut line.spans {
-        if span.style.fg == Some(Color::DarkGray) {
-            span.style = span
-                .style
-                .fg(Color::Gray)
-                .remove_modifier(Modifier::DIM);
-        }
-    }
+    split_form_row_line(
+        prefix,
+        label,
+        key_style,
+        semantic_switch_spans(on, on_label, off_label, icons),
+        width,
+        selected,
+        icons,
+    )
+    .0
 }
 
 const fn format_nerd_font_mode(mode: NerdFontMode) -> &'static str {
@@ -1199,7 +1285,7 @@ mod tests {
         assert!(text.contains("\u{f205} On"));
         assert!(text.contains("\u{f204} Off"));
 
-        // Verify semantic color coding on an ON toggle glyph (green + bold) and OFF glyph (dark gray).
+        // Verify semantic color coding on an ON toggle glyph (green + bold) and OFF glyph (muted gray).
         let mut saw_green_on = false;
         let mut saw_gray_off = false;
         for y in 0..buf.area.height {
@@ -1211,12 +1297,72 @@ mod tests {
                 {
                     saw_green_on = true;
                 }
-                if cell.symbol() == "\u{f204}" && cell.fg == Color::DarkGray {
+                if cell.symbol() == "\u{f204}" && cell.fg == Color::Gray {
                     saw_gray_off = true;
                 }
             }
         }
         assert!(saw_green_on, "expected green+bold ON Nerd Font switch");
-        assert!(saw_gray_off, "expected dark gray OFF Nerd Font switch");
+        assert!(saw_gray_off, "expected muted gray OFF Nerd Font switch");
+
+        // Verify right-capped selected row and split-edge leaders on unselected rows.
+        let win = app.settings.window_rect;
+        let selected_row_rect = app
+            .settings
+            .row_rects
+            .iter()
+            .find(|(idx, _)| *idx == app.settings.selected_row)
+            .expect("selected row rect")
+            .1;
+        let cap_cell = &buf[(selected_row_rect.right() - 1, selected_row_rect.y)];
+        assert_eq!(cap_cell.symbol(), "\u{e0b4}");
+        assert_eq!(cap_cell.fg, Color::DarkGray);
+        assert_eq!(cap_cell.bg, Color::Reset);
+
+        // Selected row must not contain dimmed dot leaders; unselected form row must contain '·'.
+        let sel_row_text: String = (selected_row_rect.x..selected_row_rect.right())
+            .map(|x| buf[(x, selected_row_rect.y)].symbol())
+            .collect();
+        assert!(!sel_row_text.contains('·'));
+
+        let unsel_row_rect = app
+            .settings
+            .row_rects
+            .iter()
+            .find(|(idx, _)| *idx == row_index(&SettingsRow::GlobalBold))
+            .expect("GlobalBold rect")
+            .1;
+        let unsel_row_text: String = (unsel_row_rect.x..unsel_row_rect.right())
+            .map(|x| buf[(x, unsel_row_rect.y)].symbol())
+            .collect();
+        assert!(unsel_row_text.contains("Global Bold"));
+        assert!(!unsel_row_text.contains("Global Bold:"));
+        assert!(unsel_row_text.contains('·'));
+
+        // Selecting ActionClose renders a tight rounded-capped Cyan pill inside DarkGray row.
+        app.settings.selected_row = row_index(&SettingsRow::ActionClose);
+        let rows = build_settings_rows();
+        app.settings
+            .ensure_visible(app.settings.last_visible_rows, rows.len());
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_settings_window(frame, &mut app, area);
+            })
+            .expect("draw settings with ActionClose selected");
+        let buf2 = terminal.backend().buffer();
+        let close_action_rect = app
+            .settings
+            .row_rects
+            .iter()
+            .find(|(idx, _)| *idx == row_index(&SettingsRow::ActionClose))
+            .expect("ActionClose rect")
+            .1;
+        let close_action_text: String = (close_action_rect.x..close_action_rect.right())
+            .map(|x| buf2[(x, close_action_rect.y)].symbol())
+            .collect();
+        assert!(close_action_text.contains("\u{e0b6}\u{00d7} Close\u{e0b4}"));
+        assert!(!close_action_text.contains("( \u{00d7} Close )"));
+        assert!(win.width > 0);
     }
 }

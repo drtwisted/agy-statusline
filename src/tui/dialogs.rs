@@ -21,8 +21,12 @@ use crate::tui::app::{
     QuitGuardDialog, TextCapture, TransferDialogMode, WorkbenchApp,
 };
 use crate::tui::host_tab::{install_host_hook, uninstall_host_hook};
+use crate::tui::icons::TuiIcons;
 use crate::tui::interaction::rect_contains;
-use crate::tui::style::{action_pill_span, rounded_block, soft_pill_spans};
+use crate::tui::style::{
+    action_button_slot_spans, action_pill_span, rounded_block, selected_action_pill_spans,
+    selected_row_line, soft_pill_spans_on_bg, soft_pill_width, split_form_row_line,
+};
 
 /// Opens the Import/Export modal (`F6`, `I`, or `E`).
 pub fn open_import_export_dialog(app: &mut WorkbenchApp, mode: TransferDialogMode) {
@@ -751,12 +755,12 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
         }
 
         let btn_y = inner.bottom().saturating_sub(1);
-        let confirm_lbl = "( \u{2713} Confirm & Apply )";
-        let cancel_lbl = "( Cancel )";
-        let confirm_w = u16::try_from(display_width_plain(confirm_lbl))
+        let confirm_label = "\u{2713} Confirm & Apply";
+        let cancel_label = "Cancel";
+        let confirm_w = u16::try_from(display_width_plain(confirm_label).saturating_add(4))
             .unwrap_or(21)
             .min(inner.width);
-        let cancel_w = u16::try_from(display_width_plain(cancel_lbl))
+        let cancel_w = u16::try_from(display_width_plain(cancel_label).saturating_add(4))
             .unwrap_or(10)
             .min(inner.width.saturating_sub(confirm_w.saturating_add(1)));
 
@@ -775,37 +779,34 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
         dlg.confirm_button_rect = confirm_rect;
         dlg.cancel_button_rect = cancel_rect;
 
-        let confirm_style = if pending.selected_action == 0 {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Green)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Green)
-        };
-        let cancel_style = if pending.selected_action == 1 {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Gray)
-        };
-        frame.render_widget(
-            Paragraph::new(Span::styled(confirm_lbl, confirm_style)),
-            confirm_rect,
+        let confirm_line = render_modal_button_line(
+            confirm_label,
+            pending.selected_action == 0,
+            Color::Green,
+            Color::Black,
+            Color::Green,
+            confirm_w,
+            icons,
         );
+        frame.render_widget(Paragraph::new(confirm_line), confirm_rect);
         if cancel_w > 0 {
-            frame.render_widget(
-                Paragraph::new(Span::styled(cancel_lbl, cancel_style)),
-                cancel_rect,
+            let cancel_line = render_modal_button_line(
+                cancel_label,
+                pending.selected_action == 1,
+                Color::Gray,
+                Color::Black,
+                Color::Yellow,
+                cancel_w,
+                icons,
             );
+            frame.render_widget(Paragraph::new(cancel_line), cancel_rect);
         }
         return;
     }
 
-    let row_mode_spans = {
-        let mut spans = vec![Span::styled("Mode: ", Style::default().fg(Color::Gray))];
+    let key_style = Style::default().fg(Color::Gray);
+    let sel0 = dlg.selected_row == 0;
+    let row_mode_line = {
         let is_export = dlg.mode == TransferDialogMode::Export;
         let (exp_fg, exp_bg) = if is_export {
             (Color::Black, Color::Cyan)
@@ -817,120 +818,178 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
         } else {
             (Color::Gray, Color::Reset)
         };
-        spans.extend(soft_pill_spans(
-            "Export", exp_fg, exp_bg, is_export, false, icons,
+        let mut control_spans = soft_pill_spans_on_bg(
+            "Export",
+            exp_fg,
+            exp_bg,
+            is_export,
+            is_export,
+            sel0.then_some(Color::DarkGray),
+            icons,
+        );
+        control_spans.push(Span::raw(" "));
+        control_spans.extend(soft_pill_spans_on_bg(
+            "Import",
+            imp_fg,
+            imp_bg,
+            !is_export,
+            !is_export,
+            sel0.then_some(Color::DarkGray),
+            icons,
         ));
-        spans.push(Span::raw(" "));
-        spans.extend(soft_pill_spans(
-            "Import", imp_fg, imp_bg, !is_export, false, icons,
-        ));
-        spans
+        split_form_row_line(
+            icons.row_prefix(sel0),
+            "Mode",
+            key_style,
+            control_spans,
+            inner.width,
+            sel0,
+            icons,
+        )
+        .0
     };
 
-    let row_strategy_spans = match dlg.mode {
-        TransferDialogMode::Export => vec![
-            Span::styled("Import Mode: ", Style::default().fg(Color::Gray)),
-            Span::styled("(n/a for Export)", Style::default().fg(Color::DarkGray)),
-        ],
-        TransferDialogMode::Import => {
-            let mut spans = vec![Span::styled(
-                "Import Mode: ",
-                Style::default().fg(Color::Gray),
-            )];
-            let is_replace = dlg.import_mode == ImportMode::Replace;
-            let (rep_fg, rep_bg) = if is_replace {
-                (Color::Black, Color::Cyan)
-            } else {
-                (Color::Gray, Color::Reset)
-            };
-            let (mrg_fg, mrg_bg) = if !is_replace {
-                (Color::Black, Color::Cyan)
-            } else {
-                (Color::Gray, Color::Reset)
-            };
-            spans.extend(soft_pill_spans(
-                "Replace", rep_fg, rep_bg, is_replace, false, icons,
-            ));
-            spans.push(Span::raw(" "));
-            spans.extend(soft_pill_spans(
-                "Merge (RFC 7396)",
-                mrg_fg,
-                mrg_bg,
-                !is_replace,
-                false,
-                icons,
-            ));
-            spans
-        }
+    let sel1 = dlg.selected_row == 1;
+    let row_strategy_line = {
+        let control_spans = match dlg.mode {
+            TransferDialogMode::Export => vec![Span::styled(
+                "(n/a for Export)",
+                Style::default().fg(Color::DarkGray),
+            )],
+            TransferDialogMode::Import => {
+                let is_replace = dlg.import_mode == ImportMode::Replace;
+                let (rep_fg, rep_bg) = if is_replace {
+                    (Color::Black, Color::Cyan)
+                } else {
+                    (Color::Gray, Color::Reset)
+                };
+                let (mrg_fg, mrg_bg) = if !is_replace {
+                    (Color::Black, Color::Cyan)
+                } else {
+                    (Color::Gray, Color::Reset)
+                };
+                let mut spans = soft_pill_spans_on_bg(
+                    "Replace",
+                    rep_fg,
+                    rep_bg,
+                    is_replace,
+                    is_replace,
+                    sel1.then_some(Color::DarkGray),
+                    icons,
+                );
+                spans.push(Span::raw(" "));
+                spans.extend(soft_pill_spans_on_bg(
+                    "Merge (RFC 7396)",
+                    mrg_fg,
+                    mrg_bg,
+                    !is_replace,
+                    !is_replace,
+                    sel1.then_some(Color::DarkGray),
+                    icons,
+                ));
+                spans
+            }
+        };
+        split_form_row_line(
+            icons.row_prefix(sel1),
+            "Import Mode",
+            key_style,
+            control_spans,
+            inner.width,
+            sel1,
+            icons,
+        )
+        .0
     };
 
-    let row_path_spans = {
-        let mut spans = vec![Span::styled("File Path: ", Style::default().fg(Color::Gray))];
-        if is_typing_path {
-            spans.push(Span::styled(
+    let sel2 = dlg.selected_row == 2;
+    let row_path_line = {
+        let control_span = if is_typing_path {
+            Span::styled(
                 format!("{typed_buf}_"),
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
-            ));
+            )
         } else if dlg.path_input.is_empty() {
-            spans.push(Span::styled(
+            Span::styled(
                 "(press Enter to type path)",
                 Style::default().fg(Color::DarkGray),
-            ));
+            )
         } else {
-            spans.push(Span::styled(
+            Span::styled(
                 dlg.path_input.clone(),
                 Style::default()
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
-            ));
-        }
-        spans
+            )
+        };
+        split_form_row_line(
+            icons.row_prefix(sel2),
+            "File Path",
+            key_style,
+            vec![control_span],
+            inner.width,
+            sel2,
+            icons,
+        )
+        .0
     };
 
     let action_name = match dlg.mode {
         TransferDialogMode::Export => "Export",
         TransferDialogMode::Import => "Import",
     };
-    let action_span = if dlg.selected_row == 3 {
-        Span::styled(
-            format!("( {action_name} )"),
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+    let sel3 = dlg.selected_row == 3;
+    let (action_line, action_w) = if sel3 {
+        let w = soft_pill_width(action_name, true, icons).min(inner.width);
+        (
+            Line::from(selected_action_pill_spans(
+                action_name,
+                Color::Black,
+                Color::Cyan,
+                None,
+                icons,
+            )),
+            w,
         )
     } else {
-        action_pill_span(action_name, Color::Green, true)
+        let span = action_pill_span(action_name, Color::Green, true);
+        let w = u16::try_from(display_width_plain(span.content.as_ref()))
+            .unwrap_or(10)
+            .min(inner.width);
+        (Line::from(span), w)
     };
-    let cancel_span = if dlg.selected_row == 4 {
-        Span::styled(
-            "( Cancel )",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+    let sel4 = dlg.selected_row == 4;
+    let (cancel_line, cancel_w) = if sel4 {
+        let w = soft_pill_width("Cancel", true, icons).min(inner.width);
+        (
+            Line::from(selected_action_pill_spans(
+                "Cancel",
+                Color::Black,
+                Color::Cyan,
+                None,
+                icons,
+            )),
+            w,
         )
     } else {
-        action_pill_span("Cancel", Color::White, false)
+        let span = action_pill_span("Cancel", Color::White, false);
+        let w = u16::try_from(display_width_plain(span.content.as_ref()))
+            .unwrap_or(10)
+            .min(inner.width);
+        (Line::from(span), w)
     };
-    let action_w = u16::try_from(display_width_plain(action_span.content.as_ref()))
-        .unwrap_or(10)
-        .min(inner.width);
-    let cancel_w = u16::try_from(display_width_plain(cancel_span.content.as_ref()))
-        .unwrap_or(10)
-        .min(inner.width);
 
     let rows: [(Line<'static>, u16); 5] = [
-        (Line::from(row_mode_spans), inner.width),
-        (Line::from(row_strategy_spans), inner.width),
-        (Line::from(row_path_spans), inner.width),
-        (Line::from(action_span), action_w),
-        (Line::from(cancel_span), cancel_w),
+        (row_mode_line, inner.width),
+        (row_strategy_line, inner.width),
+        (row_path_line, inner.width),
+        (action_line, action_w),
+        (cancel_line, cancel_w),
     ];
 
-    for (idx, (mut line, hit_w)) in rows.into_iter().enumerate() {
+    for (idx, (line, hit_w)) in rows.into_iter().enumerate() {
         let row_y = inner.y.saturating_add(u16::try_from(idx).unwrap_or(0));
         if row_y >= inner.bottom() {
             break;
@@ -949,17 +1008,14 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
         };
         dlg.row_rects.push((idx, rect));
         let selected = idx == dlg.selected_row;
-        let bg_style = if selected && idx < 3 {
-            for span in &mut line.spans {
-                if span.style.fg == Some(Color::DarkGray) {
-                    span.style = span.style.fg(Color::Gray);
-                }
-            }
-            Style::default().bg(Color::DarkGray)
+        if selected && idx < 3 {
+            frame.render_widget(
+                Paragraph::new(selected_row_line(line, render_rect.width, icons)),
+                render_rect,
+            );
         } else {
-            Style::default()
-        };
-        frame.render_widget(Paragraph::new(line).style(bg_style), render_rect);
+            frame.render_widget(Paragraph::new(line), render_rect);
+        }
     }
 
     if let Some(ref err) = dlg.error {
@@ -982,6 +1038,7 @@ fn render_import_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bo
 }
 
 fn render_corrupt_overwrite_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rect) {
+    let icons = app.icons();
     let ActiveDialog::CorruptOverwrite(ref mut dlg) = app.dialogs.active else {
         return;
     };
@@ -1041,11 +1098,13 @@ fn render_corrupt_overwrite_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp
         },
         &labels,
         dlg.selected_action,
+        icons,
         &mut dlg.action_rects,
     );
 }
 
 fn render_quit_guard_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rect) {
+    let icons = app.icons();
     let ActiveDialog::QuitGuard(ref mut dlg) = app.dialogs.active else {
         return;
     };
@@ -1090,11 +1149,13 @@ fn render_quit_guard_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bound
         },
         &labels,
         dlg.selected_action,
+        icons,
         &mut dlg.action_rects,
     );
 }
 
 fn render_host_force_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rect) {
+    let icons = app.icons();
     let ActiveDialog::HostForceOverwrite(ref mut dlg) = app.dialogs.active else {
         return;
     };
@@ -1156,11 +1217,13 @@ fn render_host_force_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bound
         },
         &labels,
         dlg.selected_action,
+        icons,
         &mut dlg.action_rects,
     );
 }
 
 fn render_help_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rect) {
+    let icons = app.icons();
     let ActiveDialog::Help(ref mut dlg) = app.dialogs.active else {
         return;
     };
@@ -1223,10 +1286,8 @@ fn render_help_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rec
         );
     }
 
-    let close_lbl = "( \u{00d7} Close )";
-    let close_w = u16::try_from(display_width_plain(close_lbl))
-        .unwrap_or(11)
-        .min(inner.width);
+    let close_label = "\u{00d7} Close";
+    let close_w = soft_pill_width(close_label, true, icons).min(inner.width);
     let close_rect = Rect {
         x: inner.x,
         y: inner.bottom().saturating_sub(1),
@@ -1234,16 +1295,68 @@ fn render_help_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rec
         height: 1,
     };
     dlg.close_action_rect = close_rect;
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            close_lbl,
+    let close_line = if close_w >= soft_pill_width(close_label, true, icons) {
+        Line::from(selected_action_pill_spans(
+            close_label,
+            Color::Black,
+            Color::Cyan,
+            None,
+            icons,
+        ))
+    } else {
+        Line::from(Span::styled(
+            close_label,
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
-        )),
-        close_rect,
-    );
+        ))
+    };
+    frame.render_widget(Paragraph::new(close_line), close_rect);
+}
+
+fn render_modal_button_line(
+    label: &str,
+    selected: bool,
+    unselected_fg: Color,
+    selected_fg: Color,
+    selected_bg: Color,
+    slot_w: u16,
+    icons: TuiIcons,
+) -> Line<'static> {
+    if !selected {
+        return Line::from(action_pill_span(label, unselected_fg, false));
+    }
+    let pill_w = soft_pill_width(label, true, icons);
+    if slot_w >= pill_w.saturating_add(2) {
+        Line::from(action_button_slot_spans(
+            label,
+            true,
+            unselected_fg,
+            false,
+            selected_fg,
+            selected_bg,
+            None,
+            true,
+            icons,
+        ))
+    } else if slot_w >= pill_w {
+        Line::from(selected_action_pill_spans(
+            label,
+            selected_fg,
+            selected_bg,
+            None,
+            icons,
+        ))
+    } else {
+        Line::from(Span::styled(
+            label.to_owned(),
+            Style::default()
+                .fg(selected_fg)
+                .bg(selected_bg)
+                .add_modifier(Modifier::BOLD),
+        ))
+    }
 }
 
 fn render_action_buttons_row<const N: usize>(
@@ -1251,15 +1364,14 @@ fn render_action_buttons_row<const N: usize>(
     row: Rect,
     labels: &[&str; N],
     selected: usize,
+    icons: TuiIcons,
     out_rects: &mut [Rect; N],
 ) {
     let mut cursor = row.x;
     let right = row.right();
     for (idx, label) in labels.iter().enumerate() {
-        let pill = format!("( {label} )");
-        let w = u16::try_from(display_width_plain(&pill))
-            .unwrap_or(0)
-            .min(right.saturating_sub(cursor));
+        let slot_w = u16::try_from(display_width_plain(label).saturating_add(4)).unwrap_or(0);
+        let w = slot_w.min(right.saturating_sub(cursor));
         let rect = Rect {
             x: cursor,
             y: row.y,
@@ -1268,18 +1380,16 @@ fn render_action_buttons_row<const N: usize>(
         };
         out_rects[idx] = rect;
         if w > 0 {
-            let span = if idx == selected {
-                Span::styled(
-                    pill,
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                )
-            } else {
-                action_pill_span(label, Color::White, false)
-            };
-            frame.render_widget(Paragraph::new(span), rect);
+            let line = render_modal_button_line(
+                label,
+                idx == selected,
+                Color::White,
+                Color::Black,
+                Color::Cyan,
+                w,
+                icons,
+            );
+            frame.render_widget(Paragraph::new(line), rect);
         }
         cursor = cursor.saturating_add(w).saturating_add(1).min(right);
     }
@@ -1555,7 +1665,7 @@ mod tests {
         assert_eq!(slice_rect(&buf, action_rect), "( Import )");
         assert_eq!(slice_rect(&buf, cancel_rect), "( Cancel )");
 
-        // 2. Corrupt Overwrite (F8)
+        // 2. Corrupt Overwrite (F8) — selected button drops parens inside fixed slot
         app.dialogs.active = ActiveDialog::CorruptOverwrite(CorruptOverwriteDialog {
             diagnostic: ConfigDiagnostic {
                 path: PathBuf::from("/tmp/bad.json"),
@@ -1576,20 +1686,36 @@ mod tests {
             ActiveDialog::CorruptOverwrite(d) => d.action_rects,
             _ => unreachable!(),
         };
-        assert_eq!(slice_rect(&buf, rects[0]), "( Backup to .corrupt.*.bak & Save )");
+        assert_eq!(slice_rect(&buf, rects[0]), "  Backup to .corrupt.*.bak & Save  ");
         assert_eq!(slice_rect(&buf, rects[1]), "( Export Copy Instead )");
         assert_eq!(slice_rect(&buf, rects[2]), "( Cancel )");
 
-        // 3. Unsaved Changes Quit Guard
+        // 3. Unsaved Changes Quit Guard — verify fixed slot x-stability & NF ON rounded caps
         open_quit_guard_dialog(&mut app);
         let (buf, _, _) = render_and_assert_frame(&mut app);
-        let rects = match &app.dialogs.active {
+        let rects_sel0 = match &app.dialogs.active {
             ActiveDialog::QuitGuard(d) => d.action_rects,
             _ => unreachable!(),
         };
-        assert_eq!(slice_rect(&buf, rects[0]), "( Save & Quit )");
-        assert_eq!(slice_rect(&buf, rects[1]), "( Discard & Quit )");
-        assert_eq!(slice_rect(&buf, rects[2]), "( Cancel )");
+        assert_eq!(slice_rect(&buf, rects_sel0[0]), "  Save & Quit  ");
+        assert_eq!(slice_rect(&buf, rects_sel0[1]), "( Discard & Quit )");
+        assert_eq!(slice_rect(&buf, rects_sel0[2]), "( Cancel )");
+
+        // Move focus to Discard & Quit under NF ON -> sibling x-coords identical & tight caps rendered
+        app.config.globals.nerd_font = crate::config::NerdFontMode::On;
+        if let ActiveDialog::QuitGuard(ref mut d) = app.dialogs.active {
+            d.selected_action = 1;
+        }
+        let (nf_buf, _, _) = render_and_assert_frame(&mut app);
+        let rects_sel1 = match &app.dialogs.active {
+            ActiveDialog::QuitGuard(d) => d.action_rects,
+            _ => unreachable!(),
+        };
+        assert_eq!(rects_sel0, rects_sel1, "fixed slots must not shift horizontally");
+        assert_eq!(slice_rect(&nf_buf, rects_sel1[0]), "( Save & Quit )");
+        assert_eq!(slice_rect(&nf_buf, rects_sel1[1]), " \u{e0b6}Discard & Quit\u{e0b4} ");
+        assert_eq!(slice_rect(&nf_buf, rects_sel1[2]), "( Cancel )");
+        app.config.globals.nerd_font = crate::config::NerdFontMode::Off;
 
         // 4. Host Force Overwrite
         app.dialogs.active = ActiveDialog::HostForceOverwrite(HostForceOverwriteDialog {
@@ -1611,15 +1737,53 @@ mod tests {
             slice_rect(&buf, rects[0]),
             "( Force Overwrite & Backup Previous )"
         );
-        assert_eq!(slice_rect(&buf, rects[1]), "( Cancel )");
+        assert_eq!(slice_rect(&buf, rects[1]), "  Cancel  ");
 
-        // 5. Help (?)
+        // 5. Help (?) — always-selected tight pill under OFF and NF ON
         open_help_dialog(&mut app);
         let (buf, _, _) = render_and_assert_frame(&mut app);
         let close_action = match &app.dialogs.active {
             ActiveDialog::Help(d) => d.close_action_rect,
             _ => unreachable!(),
         };
-        assert_eq!(slice_rect(&buf, close_action), "( × Close )");
+        assert_eq!(slice_rect(&buf, close_action), " × Close ");
+
+        app.config.globals.nerd_font = crate::config::NerdFontMode::On;
+        let (nf_help_buf, _, _) = render_and_assert_frame(&mut app);
+        let nf_close_action = match &app.dialogs.active {
+            ActiveDialog::Help(d) => d.close_action_rect,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            slice_rect(&nf_help_buf, nf_close_action),
+            "\u{e0b6}\u{00d7} Close\u{e0b4}"
+        );
+
+        // 6. Import/Export under NF ON: right-capped selected row, tight-capped Mode pill, and tight-capped selected action row
+        open_import_export_dialog(&mut app, TransferDialogMode::Import);
+        if let ActiveDialog::ImportExport(ref mut d) = app.dialogs.active {
+            d.selected_row = 0;
+        }
+        let (ie_buf, _, _) = render_and_assert_frame(&mut app);
+        let mode_row_rect = match &app.dialogs.active {
+            ActiveDialog::ImportExport(d) => d.row_rects[0].1,
+            _ => unreachable!(),
+        };
+        assert_eq!(ie_buf[(mode_row_rect.right() - 1, mode_row_rect.y)].symbol(), "\u{e0b4}");
+        assert_eq!(ie_buf[(mode_row_rect.right() - 1, mode_row_rect.y)].fg, Color::DarkGray);
+        assert_eq!(ie_buf[(mode_row_rect.right() - 1, mode_row_rect.y)].bg, Color::Reset);
+        let mode_row_text = slice_rect(&ie_buf, mode_row_rect);
+        assert!(mode_row_text.contains("\u{e0b6}Import\u{e0b4}"));
+        assert!(!mode_row_text.contains("Mode:"));
+
+        if let ActiveDialog::ImportExport(ref mut d) = app.dialogs.active {
+            d.selected_row = 3;
+        }
+        let (ie_act_buf, _, _) = render_and_assert_frame(&mut app);
+        let ie_act_rect = match &app.dialogs.active {
+            ActiveDialog::ImportExport(d) => d.row_rects[3].1,
+            _ => unreachable!(),
+        };
+        assert_eq!(slice_rect(&ie_act_buf, ie_act_rect), "\u{e0b6}Import\u{e0b4}");
     }
 }

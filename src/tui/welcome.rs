@@ -24,7 +24,8 @@ use crate::tui::icons::TuiIcons;
 use crate::tui::interaction::rect_contains;
 use crate::tui::render_bridge::color_spec_to_ratatui;
 use crate::tui::style::{
-    action_pill_span, rounded_block, semantic_switch_spans, soft_pill_spans, stepper_text,
+    action_button_slot_spans, action_pill_span, rounded_block, selected_row_line,
+    semantic_switch_spans, soft_pill_spans_on_bg, split_form_row_line, stepper_text,
 };
 
 const NERD_FONT_MODES: &[NerdFontMode] = &[NerdFontMode::Auto, NerdFontMode::On, NerdFontMode::Off];
@@ -615,16 +616,15 @@ pub fn render_welcome_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, midd
         }
 
         let selected = row_idx == app.welcome.selected_row;
-        let mut line = format_welcome_row(row, app, &layouts, &colors, selected);
+        let line = format_welcome_row(row, app, &layouts, &colors, selected, row_rect.width);
         if selected {
-            lift_dark_gray_fg(&mut line);
-        }
-        let style = if selected {
-            Style::default().bg(Color::DarkGray)
+            frame.render_widget(
+                Paragraph::new(selected_row_line(line, row_rect.width, app.icons())),
+                row_rect,
+            );
         } else {
-            Style::default()
-        };
-        frame.render_widget(Paragraph::new(line).style(style), row_rect);
+            frame.render_widget(Paragraph::new(line), row_rect);
+        }
     }
 
     let used_rows = end.saturating_sub(start);
@@ -655,6 +655,7 @@ fn format_welcome_row(
     layouts: &[Preset],
     colors: &[Preset],
     selected: bool,
+    row_width: u16,
 ) -> Line<'static> {
     let icons = app.icons();
     let prefix = icons.row_prefix(selected);
@@ -687,16 +688,25 @@ fn format_welcome_row(
             } else {
                 (Color::White, Color::DarkGray)
             };
-            let mut spans = vec![Span::styled(format!("{prefix}Starter Preset: "), key_style)];
-            spans.extend(soft_pill_spans(
+            let control_spans = soft_pill_spans_on_bg(
                 &stepper_text(&preset_label),
                 pill_fg,
                 pill_bg,
                 selected,
-                false,
+                true,
+                selected.then_some(Color::DarkGray),
                 icons,
-            ));
-            Line::from(spans)
+            );
+            split_form_row_line(
+                prefix,
+                "Starter Preset",
+                key_style,
+                control_spans,
+                row_width,
+                selected,
+                icons,
+            )
+            .0
         }
         WelcomeRow::StarterColor => {
             let chosen = app
@@ -710,15 +720,15 @@ fn format_welcome_row(
             } else {
                 (Color::White, Color::DarkGray)
             };
-            let mut spans = vec![Span::styled(format!("{prefix}Starter Color: "), key_style)];
-            spans.extend(soft_pill_spans(
+            let mut control_spans = soft_pill_spans_on_bg(
                 &stepper_text(&color_label),
                 pill_fg,
                 pill_bg,
                 selected,
-                false,
+                true,
+                selected.then_some(Color::DarkGray),
                 icons,
-            ));
+            );
             if let Some(palette) = chosen.and_then(|p| p.visual_globals.palette.as_ref()) {
                 let level = app.resolved_color_level();
                 let dots = [
@@ -744,15 +754,24 @@ fn format_welcome_row(
                         .copied()
                         .or(palette.critical),
                 ];
-                spans.push(Span::raw(" "));
+                control_spans.push(Span::raw(" "));
                 for color_opt in dots {
                     let style = color_opt
                         .and_then(|c| color_spec_to_ratatui(c, level))
                         .map_or_else(Style::default, |fg| Style::default().fg(fg));
-                    spans.push(Span::styled(icons.swatch_dot.to_owned(), style));
+                    control_spans.push(Span::styled(icons.swatch_dot.to_owned(), style));
                 }
             }
-            Line::from(spans)
+            split_form_row_line(
+                prefix,
+                "Starter Color",
+                key_style,
+                control_spans,
+                row_width,
+                selected,
+                icons,
+            )
+            .0
         }
         WelcomeRow::NerdFont => {
             let mode = match app.effective_preview_config().globals.nerd_font {
@@ -760,10 +779,16 @@ fn format_welcome_row(
                 NerdFontMode::On => "On",
                 NerdFontMode::Off => "Off",
             };
-            Line::from(vec![
-                Span::styled(format!("{prefix}Nerd Font: "), key_style),
-                Span::styled(stepper_text(mode), val_style),
-            ])
+            split_form_row_line(
+                prefix,
+                "Nerd Font",
+                key_style,
+                vec![Span::styled(stepper_text(mode), val_style)],
+                row_width,
+                selected,
+                icons,
+            )
+            .0
         }
         WelcomeRow::DragAndDrop => format_switch_row(
             prefix,
@@ -771,6 +796,8 @@ fn format_welcome_row(
             app.welcome.drag_and_drop,
             "Enable experimental mouse drag-and-drop",
             key_style,
+            row_width,
+            selected,
         ),
         WelcomeRow::DragCaveat(note) => Line::from(Span::styled(
             format!("  {note}"),
@@ -782,6 +809,8 @@ fn format_welcome_row(
             app.welcome.status_line_hook_installed,
             "Install agy statusLine hook",
             key_style,
+            row_width,
+            selected,
         ),
         WelcomeRow::HookTitle => format_hook_switch_row(
             prefix,
@@ -789,6 +818,8 @@ fn format_welcome_row(
             app.welcome.title_hook_installed,
             "Install agy title hook",
             key_style,
+            row_width,
+            selected,
         ),
         WelcomeRow::DontShowAgain => format_switch_row(
             prefix,
@@ -796,11 +827,24 @@ fn format_welcome_row(
             app.welcome.dont_show_again,
             "Don't show again",
             key_style,
+            row_width,
+            selected,
         ),
-        WelcomeRow::StartEditing => Line::from(vec![
-            Span::styled(prefix.to_owned(), key_style),
-            action_pill_span("\u{2713} Start Editing", Color::Green, true),
-        ]),
+        WelcomeRow::StartEditing => {
+            let mut spans = vec![Span::styled(prefix.to_owned(), key_style)];
+            spans.extend(action_button_slot_spans(
+                "\u{2713} Start Editing",
+                selected,
+                Color::Green,
+                true,
+                Color::Black,
+                Color::Green,
+                Some(Color::DarkGray),
+                false,
+                icons,
+            ));
+            Line::from(spans)
+        }
     }
 }
 
@@ -810,10 +854,19 @@ fn format_switch_row(
     on: bool,
     label: &str,
     key_style: Style,
+    row_width: u16,
+    selected: bool,
 ) -> Line<'static> {
-    let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
-    spans.extend(semantic_switch_spans(on, "On", "Off", icons));
-    Line::from(spans)
+    split_form_row_line(
+        prefix,
+        label,
+        key_style,
+        semantic_switch_spans(on, "On", "Off", icons),
+        row_width,
+        selected,
+        icons,
+    )
+    .0
 }
 
 fn format_hook_switch_row(
@@ -822,30 +875,30 @@ fn format_hook_switch_row(
     state: Option<bool>,
     label: &str,
     key_style: Style,
+    row_width: u16,
+    selected: bool,
 ) -> Line<'static> {
-    let mut spans = vec![Span::styled(format!("{prefix}{label}: "), key_style)];
+    let mut control_spans = Vec::new();
     match state {
-        Some(on) => spans.extend(semantic_switch_spans(on, "On", "Off", icons)),
+        Some(on) => control_spans.extend(semantic_switch_spans(on, "On", "Off", icons)),
         None => {
-            spans.extend(semantic_switch_spans(false, "On", "Off", icons));
-            spans.push(Span::styled(
+            control_spans.extend(semantic_switch_spans(false, "On", "Off", icons));
+            control_spans.push(Span::styled(
                 " (host path unavailable)",
                 Style::default().fg(Color::DarkGray),
             ));
         }
     }
-    Line::from(spans)
-}
-
-fn lift_dark_gray_fg(line: &mut Line<'_>) {
-    for span in &mut line.spans {
-        if span.style.fg == Some(Color::DarkGray) {
-            span.style = span
-                .style
-                .fg(Color::Gray)
-                .remove_modifier(Modifier::DIM);
-        }
-    }
+    split_form_row_line(
+        prefix,
+        label,
+        key_style,
+        control_spans,
+        row_width,
+        selected,
+        icons,
+    )
+    .0
 }
 
 #[cfg(test)]
@@ -1058,14 +1111,16 @@ mod tests {
             .join("\n");
         assert!(text.contains("Welcome to agy-statusline"));
         assert!(text.contains("‹ Keep Current ›"));
-        assert!(text.contains("Nerd Font: ‹ Auto ›"));
-        assert!(text.contains("Enable experimental mouse drag-and-drop: (─●) On"));
-        assert!(text.contains("Install agy statusLine hook: (─●) On"));
-        assert!(text.contains("Install agy title hook: (○─) Off"));
-        assert!(text.contains("Don't show again: (○─) Off"));
+        assert!(text.contains("Nerd Font") && text.contains("‹ Auto ›"));
+        assert!(!text.contains("Nerd Font:"));
+        assert!(text.contains("Enable experimental mouse drag-and-drop") && text.contains("(─●) On"));
+        assert!(text.contains("Install agy statusLine hook") && text.contains("(─●) On"));
+        assert!(text.contains("Install agy title hook") && text.contains("(○─) Off"));
+        assert!(text.contains("Don't show again") && text.contains("(○─) Off"));
         assert!(text.contains("( ✓ Start Editing )"));
 
-        // Nerd Font ON uses BMP PUA toggle glyphs.
+        // Nerd Font ON uses BMP PUA toggle glyphs, tight rounded-capped selector pills with cap_bg = DarkGray,
+        // right-capped selected rows, and tight rounded-capped Start Editing pill when selected.
         app.config.globals.nerd_font = NerdFontMode::On;
         terminal
             .draw(|frame| {
@@ -1084,5 +1139,49 @@ mod tests {
             .join("\n");
         assert!(nf_text.contains("\u{f205} On"));
         assert!(nf_text.contains("\u{f204} Off"));
+        assert!(nf_text.contains("\u{e0b6}‹ Keep Current ›\u{e0b4}"));
+
+        // Selected StarterPreset row has right-cap U+E0B4 and nested Cyan pill with cap_bg = DarkGray.
+        let sel_rect = app
+            .welcome
+            .row_rects
+            .iter()
+            .find(|(idx, _)| *idx == app.welcome.selected_row)
+            .expect("selected welcome rect")
+            .1;
+        assert_eq!(nf_buf[(sel_rect.right() - 1, sel_rect.y)].symbol(), "\u{e0b4}");
+        assert_eq!(nf_buf[(sel_rect.right() - 1, sel_rect.y)].fg, Color::DarkGray);
+        assert_eq!(nf_buf[(sel_rect.right() - 1, sel_rect.y)].bg, Color::Reset);
+        let saw_nested_cap = (sel_rect.x..sel_rect.right()).any(|x| {
+            let c = &nf_buf[(x, sel_rect.y)];
+            c.symbol() == "\u{e0b6}" && c.fg == Color::Cyan && c.bg == Color::DarkGray
+        });
+        assert!(saw_nested_cap, "expected nested Cyan pill left cap with cap_bg = DarkGray");
+
+        // Selecting StartEditing renders tight green rounded-capped pill without parentheses.
+        let start_idx = build_welcome_rows()
+            .iter()
+            .position(|r| matches!(r, WelcomeRow::StartEditing))
+            .unwrap();
+        app.welcome.selected_row = start_idx;
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_welcome_window(frame, &mut app, area);
+            })
+            .expect("draw welcome start editing selected");
+        let start_buf = terminal.backend().buffer();
+        let start_rect = app
+            .welcome
+            .row_rects
+            .iter()
+            .find(|(idx, _)| *idx == start_idx)
+            .expect("start editing rect")
+            .1;
+        let start_row_text: String = (start_rect.x..start_rect.right())
+            .map(|x| start_buf[(x, start_rect.y)].symbol())
+            .collect();
+        assert!(start_row_text.contains("\u{e0b6}\u{2713} Start Editing\u{e0b4}"));
+        assert!(!start_row_text.contains("( \u{2713} Start Editing )"));
     }
 }
