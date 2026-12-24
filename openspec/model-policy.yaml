@@ -1,0 +1,59 @@
+# openspec-flow model routing policy (schema v1)
+# Precedence: built-in defaults < global (~/.config/openspec-flow/model-policy.yaml) < project (openspec/model-policy.yaml)
+# Overrides merge per field inside each band; omitted fields inherit from lower layers.
+
+version: 1
+
+# Regex patterns matching model names to exclude from automatic dispatch
+# (unless --allow-orchestrator is passed explicitly).
+exclude_patterns:
+  - "^Orchestrator\\b"
+
+# Automatic retry escalation thresholds (failed attempts before stepping up one band).
+retry_escalation:
+  logic_gap_step_up_after: 1
+  mechanical_miss_step_up_after: 2
+
+# Capability bands in ascending order.
+# Allowed fallback tiers: flash_lite, flash, pro, inherit.
+# Note: verifier band cannot use flash/flash_lite fallback or Helium/Hydrogen/Flash models.
+bands:
+  mechanical:
+    prefer:
+      - "Gemini Helium (Medium)"
+      - "Gemini Hydrogen (Medium)"
+    fallback: flash_lite
+    requires_confirmation: false
+
+  routine:
+    prefer:
+      - "Gemini Helium (High)"
+      - "Gemini Hydrogen (High)"
+    fallback: flash
+    requires_confirmation: false
+
+  complex:
+    prefer:
+      - "Gemini Neon (Medium)"
+    fallback: pro
+    requires_confirmation: false
+
+  complex_high:
+    prefer:
+      - "Gemini Neon (High)"
+    fallback: pro
+    requires_confirmation: false
+
+  verifier:
+    prefer:
+      - "Gemini Neon (High)"
+    fallback: inherit
+    requires_confirmation: false
+
+  ceiling:
+    prefer:
+      - "Gemini Neon (XHigh)"
+      - "Gemini Carbon (High)"
+      - "Gemini Carbon (Medium)"
+    fallback: pro
+    requires_confirmation: true
