@@ -17,6 +17,7 @@ pub mod layout;
 pub mod render_bridge;
 pub mod settings;
 pub mod style;
+pub mod symbol_picker;
 pub mod themes;
 pub mod welcome;
 
@@ -62,6 +63,10 @@ pub use render_bridge::{
     rendered_status_line_to_ratatui_lines, styled_run_to_span,
 };
 pub use settings::SettingsRow;
+pub use symbol_picker::{
+    CapSide, SymbolEntry, SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerLayoutRects,
+    SymbolPickerState, SymbolPickerTab, SymbolPickerTarget, render_symbol_picker_modal,
+};
 
 type PanicHook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send + 'static>;
 

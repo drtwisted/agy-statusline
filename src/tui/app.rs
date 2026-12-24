@@ -22,6 +22,7 @@ use crate::render::{
     RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, ResolvedColorLevel,
 };
 use crate::tui::color_picker::{ColorPickerState, ColorPickerTarget};
+use crate::tui::symbol_picker::{CapSide, SymbolPickerState, SymbolPickerTarget};
 use crate::tui::gallery::GalleryState;
 use crate::tui::icons::TuiIcons;
 use crate::tui::inspector::{ColorSlot, InspectorState, InspectorTarget};
@@ -1107,6 +1108,8 @@ pub struct WorkbenchApp {
     pub settings: SettingsState,
     /// Shared 3-tab Visual Color Picker modal state and hit rects.
     pub color_picker: ColorPickerState,
+    /// Shared Option A rounded Symbol Picker modal state and hit rects.
+    pub symbol_picker: SymbolPickerState,
     /// First-run Welcome startup window state and hit rects.
     pub welcome: WelcomeState,
     /// `[Themes]` tab state (`F4`) with non-destructive live preview.
@@ -1195,6 +1198,7 @@ impl WorkbenchApp {
             inspector: InspectorState::default(),
             settings: SettingsState::default(),
             color_picker: ColorPickerState::default(),
+            symbol_picker: SymbolPickerState::default(),
             welcome: WelcomeState::from_prefs(&prefs, welcome_open),
             themes: ThemesState {
                 catalog,
@@ -1444,6 +1448,132 @@ impl WorkbenchApp {
         self.refresh_previews(width);
     }
 
+    /// Opens the shared Option A rounded Symbol Picker modal for `target` starting from `current`,
+    /// choosing the smart default tab for `target` and Nerd Font availability, and staging a live
+    /// preview immediately.
+    pub fn open_symbol_picker(&mut self, target: SymbolPickerTarget, current: Option<String>) {
+        if self.text_capture != TextCapture::None {
+            self.cancel_text_capture();
+        }
+        let nerd_font = self.resolved_nerd_font();
+        self.symbol_picker.open(target, current, nerd_font);
+        self.refresh_symbol_picker_preview();
+    }
+
+    /// Rebuilds the ephemeral staged preview [`Config`] for the open Symbol Picker and re-renders
+    /// `[4] Live Preview` without mutating `self.config`, dirty state, or undo history.
+    pub fn refresh_symbol_picker_preview(&mut self) {
+        if !self.symbol_picker.open {
+            self.symbol_picker.staged_preview = None;
+            return;
+        }
+        let mut preview_cfg = self.config.clone();
+        let staged = self.symbol_picker.staged_value.clone();
+        if let Some(target) = self.symbol_picker.target.clone() {
+            apply_symbol_picker_target_to_config(
+                &mut preview_cfg,
+                &self.inspector.target,
+                &target,
+                staged,
+            );
+        }
+        self.symbol_picker.staged_preview = Some(preview_cfg);
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+        self.refresh_previews(width);
+    }
+
+    /// Commits the staged symbol from the Symbol Picker modal in a single undoable mutation
+    /// (or closes cleanly with zero undo entries if the value is unchanged).
+    pub fn apply_symbol_picker(&mut self) -> bool {
+        if !self.symbol_picker.open {
+            return false;
+        }
+        let target = self.symbol_picker.target.clone();
+        let staged = self.symbol_picker.staged_value.clone();
+        let original = self.symbol_picker.original_value.clone();
+        self.symbol_picker.close();
+
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+
+        if staged == original {
+            self.refresh_previews(width);
+            return false;
+        }
+
+        let changed = match target {
+            Some(SymbolPickerTarget::GlobalCap { side, .. }) => self.mutate_config(|cfg| match side
+            {
+                CapSide::Start => cfg.globals.start_cap = staged.clone(),
+                CapSide::End => cfg.globals.end_cap = staged.clone(),
+            }),
+            Some(SymbolPickerTarget::GlobalDefaultSeparator { .. }) => self.mutate_config(|cfg| {
+                cfg.globals.default_separator = staged.clone();
+            }),
+            Some(ref insp_target @ (SymbolPickerTarget::InspectorOptionGlyph { .. }
+            | SymbolPickerTarget::InspectorWidgetCap { .. }
+            | SymbolPickerTarget::InspectorWidgetSeparator { .. })) => {
+                match self.inspector.target.clone() {
+                    Some(InspectorTarget::GalleryWidget { widget_type }) => {
+                        if self.inspector.draft_widget.widget_type != widget_type {
+                            self.inspector.draft_widget = WidgetInstance::new(widget_type);
+                        }
+                        let before = self.inspector.draft_widget.clone();
+                        apply_symbol_target_to_widget(
+                            &mut self.inspector.draft_widget,
+                            insp_target,
+                            staged,
+                        );
+                        self.inspector.draft_widget != before
+                    }
+                    Some(InspectorTarget::StatusLineWidget {
+                        line_index,
+                        widget_index,
+                    }) => self.mutate_config(|cfg| {
+                        if let Some(inst) = cfg
+                            .lines
+                            .get_mut(line_index)
+                            .and_then(|l| l.widgets.get_mut(widget_index))
+                        {
+                            apply_symbol_target_to_widget(inst, insp_target, staged.clone());
+                        }
+                    }),
+                    Some(InspectorTarget::TitleWidget { widget_index }) => {
+                        self.mutate_config(|cfg| {
+                            if let Some(inst) = cfg.title.widgets.get_mut(widget_index) {
+                                apply_symbol_target_to_widget(inst, insp_target, staged.clone());
+                            }
+                        })
+                    }
+                    Some(InspectorTarget::TitleSettings) | None => false,
+                }
+            }
+            None => false,
+        };
+
+        self.refresh_previews(width);
+        changed
+    }
+
+    /// Cancels the Symbol Picker modal and immediately restores `[4] Live Preview` without
+    /// modifying `self.config`, dirty state, or undo history.
+    pub fn cancel_symbol_picker(&mut self) {
+        if !self.symbol_picker.open {
+            return;
+        }
+        self.symbol_picker.close();
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+        self.refresh_previews(width);
+    }
+
     /// Returns `(explicit_opposite, global_opposite, theme_opposite)` for WCAG 2.1 contrast
     /// evaluation of the currently open Visual Color Picker target.
     #[must_use]
@@ -1496,6 +1626,7 @@ impl WorkbenchApp {
             &self.config,
             self.active_tab,
             &self.color_picker,
+            &self.symbol_picker,
             &self.welcome,
             &self.themes,
         )
@@ -1604,6 +1735,7 @@ impl WorkbenchApp {
     #[must_use]
     pub fn is_text_input_active(&self) -> bool {
         self.text_capture != TextCapture::None
+            || (self.symbol_picker.open && self.symbol_picker.is_text_mode())
     }
 
     /// Cancels any active text-input capture without committing non-search fields.
@@ -1974,6 +2106,7 @@ impl WorkbenchApp {
             &self.config,
             self.active_tab,
             &self.color_picker,
+            &self.symbol_picker,
             &self.welcome,
             &self.themes,
         );
@@ -2049,9 +2182,15 @@ fn effective_preview_config_ref<'a>(
     config: &'a Config,
     active_tab: WorkbenchTab,
     color_picker: &'a ColorPickerState,
+    symbol_picker: &'a SymbolPickerState,
     welcome: &'a WelcomeState,
     themes: &'a ThemesState,
 ) -> &'a Config {
+    if symbol_picker.open
+        && let Some(ref staged) = symbol_picker.staged_preview
+    {
+        return staged;
+    }
     if color_picker.open
         && let Some(ref staged) = color_picker.staged_preview
     {
@@ -2068,6 +2207,73 @@ fn effective_preview_config_ref<'a>(
         return staged;
     }
     config
+}
+
+fn apply_symbol_picker_target_to_config(
+    cfg: &mut Config,
+    inspector_target: &Option<InspectorTarget>,
+    picker_target: &SymbolPickerTarget,
+    value: Option<String>,
+) {
+    match picker_target {
+        SymbolPickerTarget::GlobalCap { side, .. } => match side {
+            CapSide::Start => cfg.globals.start_cap = value,
+            CapSide::End => cfg.globals.end_cap = value,
+        },
+        SymbolPickerTarget::GlobalDefaultSeparator { .. } => {
+            cfg.globals.default_separator = value;
+        }
+        SymbolPickerTarget::InspectorOptionGlyph { .. }
+        | SymbolPickerTarget::InspectorWidgetCap { .. }
+        | SymbolPickerTarget::InspectorWidgetSeparator { .. } => match inspector_target {
+            Some(InspectorTarget::StatusLineWidget {
+                line_index,
+                widget_index,
+            }) => {
+                if let Some(inst) = cfg
+                    .lines
+                    .get_mut(*line_index)
+                    .and_then(|l| l.widgets.get_mut(*widget_index))
+                {
+                    apply_symbol_target_to_widget(inst, picker_target, value);
+                }
+            }
+            Some(InspectorTarget::TitleWidget { widget_index }) => {
+                if let Some(inst) = cfg.title.widgets.get_mut(*widget_index) {
+                    apply_symbol_target_to_widget(inst, picker_target, value);
+                }
+            }
+            Some(InspectorTarget::GalleryWidget { .. } | InspectorTarget::TitleSettings) | None => {
+            }
+        },
+    }
+}
+
+fn apply_symbol_target_to_widget(
+    inst: &mut WidgetInstance,
+    picker_target: &SymbolPickerTarget,
+    value: Option<String>,
+) {
+    match picker_target {
+        SymbolPickerTarget::InspectorOptionGlyph { key, .. } => match value {
+            Some(text) => {
+                inst.options
+                    .insert(key.clone(), serde_json::Value::String(text));
+            }
+            None => {
+                inst.options.remove(key);
+            }
+        },
+        SymbolPickerTarget::InspectorWidgetCap { side, .. } => match side {
+            CapSide::Start => inst.start_cap = value,
+            CapSide::End => inst.end_cap = value,
+        },
+        SymbolPickerTarget::InspectorWidgetSeparator { .. } => {
+            inst.separator = value;
+        }
+        SymbolPickerTarget::GlobalCap { .. } | SymbolPickerTarget::GlobalDefaultSeparator { .. } => {
+        }
+    }
 }
 
 fn apply_color_picker_target_to_config(

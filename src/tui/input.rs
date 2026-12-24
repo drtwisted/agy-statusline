@@ -10,6 +10,9 @@ use crate::tui::app::{
 use crate::tui::color_picker::{
     ColorPickerTab, TruecolorFocus, map_hue_slider_click, map_sl_canvas_click,
 };
+use crate::tui::symbol_picker::{
+    SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerTab, SymbolPickerTarget,
+};
 use crate::tui::dialogs::{
     commit_dialog_text_capture, handle_dialog_click, handle_dialog_key, handle_dialog_scroll,
     open_help_dialog, open_import_export_dialog, open_quit_guard_dialog,
@@ -59,7 +62,7 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
     }
 
     // Active text capture suppresses all navigation, 1-4 section focus, and 'q' quit hotkeys.
-    if app.is_text_input_active() {
+    if app.text_capture != TextCapture::None {
         handle_text_capture_key(app, key, ctrl, alt);
         return;
     }
@@ -71,6 +74,11 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
 
     if app.color_picker.open {
         handle_color_picker_key(app, key, ctrl, alt, shift);
+        return;
+    }
+
+    if app.symbol_picker.open {
+        handle_symbol_picker_key(app, key, ctrl, alt);
         return;
     }
 
@@ -425,6 +433,11 @@ pub fn handle_mouse_event(app: &mut WorkbenchApp, mouse: MouseEvent) {
 
     if app.color_picker.open {
         handle_color_picker_mouse(app, mouse);
+        return;
+    }
+
+    if app.symbol_picker.open {
+        handle_symbol_picker_mouse(app, mouse);
         return;
     }
 
@@ -936,6 +949,226 @@ fn handle_color_picker_mouse(app: &mut WorkbenchApp, mouse: MouseEvent) {
                         app.color_picker.set_truecolor_hue(h);
                         app.refresh_color_picker_preview();
                     }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_symbol_picker_key(app: &mut WorkbenchApp, key: KeyEvent, ctrl: bool, alt: bool) {
+    let nerd_font = app.resolved_nerd_font();
+    app.symbol_picker.normalize_tab(nerd_font);
+
+    match app.symbol_picker.input_mode {
+        SymbolPickerInputMode::Search => match key.code {
+            KeyCode::Esc => app.symbol_picker.clear_and_exit_search(),
+            KeyCode::Enter | KeyCode::Down => app.symbol_picker.finish_search(),
+            KeyCode::Backspace => {
+                app.symbol_picker.pop_search_char(nerd_font);
+                app.refresh_symbol_picker_preview();
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                app.symbol_picker.push_search_char(ch, nerd_font);
+                app.refresh_symbol_picker_preview();
+            }
+            _ => {}
+        },
+        SymbolPickerInputMode::Custom => match key.code {
+            KeyCode::Esc => {
+                app.symbol_picker.cancel_custom();
+                app.refresh_symbol_picker_preview();
+            }
+            KeyCode::Enter => {
+                app.symbol_picker.commit_custom();
+                app.refresh_symbol_picker_preview();
+            }
+            KeyCode::Backspace => {
+                if app.symbol_picker.pop_custom_char() {
+                    app.refresh_symbol_picker_preview();
+                }
+            }
+            KeyCode::Char(ch) if !ctrl && !alt && app.symbol_picker.push_custom_char(ch) => {
+                app.refresh_symbol_picker_preview();
+            }
+            _ => {}
+        },
+        SymbolPickerInputMode::Browse => match key.code {
+            KeyCode::Esc => app.cancel_symbol_picker(),
+            KeyCode::Enter => match app.symbol_picker.footer_focus {
+                SymbolPickerFooterFocus::Grid | SymbolPickerFooterFocus::Apply => {
+                    app.apply_symbol_picker();
+                }
+                SymbolPickerFooterFocus::Default => {
+                    if app.symbol_picker.select_default() {
+                        app.refresh_symbol_picker_preview();
+                    }
+                }
+                SymbolPickerFooterFocus::Clear => {
+                    if app.symbol_picker.select_none() {
+                        app.refresh_symbol_picker_preview();
+                    }
+                }
+                SymbolPickerFooterFocus::Cancel => app.cancel_symbol_picker(),
+            },
+            KeyCode::Char('/') => app.symbol_picker.begin_search(),
+            KeyCode::Char('c') if !ctrl && !alt => app.symbol_picker.begin_custom(),
+            KeyCode::Char('d') if !ctrl && !alt => {
+                if app.symbol_picker.select_default() {
+                    app.refresh_symbol_picker_preview();
+                }
+            }
+            KeyCode::Char('x') if !ctrl && !alt => {
+                if app.symbol_picker.select_none() {
+                    app.refresh_symbol_picker_preview();
+                }
+            }
+            KeyCode::Delete | KeyCode::Backspace => {
+                if app.symbol_picker.select_none() {
+                    app.refresh_symbol_picker_preview();
+                }
+            }
+            KeyCode::Tab => {
+                let next = app.symbol_picker.active_tab.next(nerd_font);
+                app.symbol_picker.set_tab(next, nerd_font);
+            }
+            KeyCode::BackTab => {
+                let prev = app.symbol_picker.active_tab.prev(nerd_font);
+                app.symbol_picker.set_tab(prev, nerd_font);
+            }
+            KeyCode::Char(d @ '1'..='4') if !ctrl && !alt => {
+                let idx = usize::from((d as u8) - b'1');
+                if let Some(&tab) = SymbolPickerTab::visible_tabs(nerd_font).get(idx) {
+                    app.symbol_picker.set_tab(tab, nerd_font);
+                }
+            }
+            KeyCode::Left | KeyCode::Char('h') if !ctrl && !alt => {
+                if app.symbol_picker.footer_focus == SymbolPickerFooterFocus::Grid {
+                    if app.symbol_picker.move_grid(-1, 0, nerd_font) {
+                        app.refresh_symbol_picker_preview();
+                    }
+                } else {
+                    let allows_default = app
+                        .symbol_picker
+                        .target
+                        .as_ref()
+                        .is_none_or(SymbolPickerTarget::allows_default);
+                    app.symbol_picker.footer_focus =
+                        app.symbol_picker.footer_focus.step(-1, allows_default);
+                }
+            }
+            KeyCode::Right | KeyCode::Char('l') if !ctrl && !alt => {
+                if app.symbol_picker.footer_focus == SymbolPickerFooterFocus::Grid {
+                    if app.symbol_picker.move_grid(1, 0, nerd_font) {
+                        app.refresh_symbol_picker_preview();
+                    }
+                } else {
+                    let allows_default = app
+                        .symbol_picker
+                        .target
+                        .as_ref()
+                        .is_none_or(SymbolPickerTarget::allows_default);
+                    app.symbol_picker.footer_focus =
+                        app.symbol_picker.footer_focus.step(1, allows_default);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') if !ctrl && !alt => {
+                if app.symbol_picker.footer_focus != SymbolPickerFooterFocus::Grid {
+                    app.symbol_picker.footer_focus = SymbolPickerFooterFocus::Grid;
+                } else if app.symbol_picker.move_grid(0, -1, nerd_font) {
+                    app.refresh_symbol_picker_preview();
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j')
+                if !ctrl
+                    && !alt
+                    && app.symbol_picker.footer_focus == SymbolPickerFooterFocus::Grid
+                    && app.symbol_picker.move_grid(0, 1, nerd_font) =>
+            {
+                app.refresh_symbol_picker_preview();
+            }
+            _ => {}
+        },
+    }
+}
+
+fn handle_symbol_picker_mouse(app: &mut WorkbenchApp, mouse: MouseEvent) {
+    let col = mouse.column;
+    let row = mouse.row;
+    app.interaction.pointer_pos = Some((col, row));
+    let nerd_font = app.resolved_nerd_font();
+
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            if app.symbol_picker.move_grid(0, -1, nerd_font) {
+                app.refresh_symbol_picker_preview();
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if app.symbol_picker.move_grid(0, 1, nerd_font) {
+                app.refresh_symbol_picker_preview();
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            let rects = app.symbol_picker.layout_rects.clone();
+
+            if !rect_contains(rects.window_rect, col, row)
+                || rect_contains(rects.close_button_rect, col, row)
+                || rect_contains(rects.cancel_rect, col, row)
+            {
+                app.cancel_symbol_picker();
+                return;
+            }
+            if rect_contains(rects.apply_rect, col, row) {
+                if app.symbol_picker.input_mode == SymbolPickerInputMode::Custom {
+                    app.symbol_picker.commit_custom();
+                }
+                app.apply_symbol_picker();
+                return;
+            }
+            if rect_contains(rects.default_rect, col, row) {
+                if app.symbol_picker.select_default() {
+                    app.refresh_symbol_picker_preview();
+                }
+                return;
+            }
+            if rect_contains(rects.none_rect, col, row) {
+                if app.symbol_picker.select_none() {
+                    app.refresh_symbol_picker_preview();
+                }
+                return;
+            }
+            if rect_contains(rects.search_bar_rect, col, row) {
+                app.symbol_picker.begin_search();
+                return;
+            }
+            if rect_contains(rects.custom_input_rect, col, row) {
+                app.symbol_picker.begin_custom();
+                return;
+            }
+
+            for (tab, tab_rect) in rects.tab_rects {
+                if rect_contains(tab_rect, col, row) {
+                    app.symbol_picker.input_mode = SymbolPickerInputMode::Browse;
+                    app.symbol_picker.set_tab(tab, nerd_font);
+                    return;
+                }
+            }
+
+            if let Some(&(idx, _)) = rects
+                .grid_cell_rects
+                .iter()
+                .find(|(_, r)| rect_contains(*r, col, row))
+            {
+                let double_click = app.symbol_picker.last_clicked_cell == Some(idx);
+                app.symbol_picker.input_mode = SymbolPickerInputMode::Browse;
+                if app.symbol_picker.select_grid_index(idx, nerd_font) {
+                    app.refresh_symbol_picker_preview();
+                }
+                if double_click {
+                    app.apply_symbol_picker();
+                } else {
+                    app.symbol_picker.last_clicked_cell = Some(idx);
                 }
             }
         }
