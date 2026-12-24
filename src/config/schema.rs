@@ -632,6 +632,73 @@ pub enum NerdFontMode {
     Off,
 }
 
+/// Controls how `start_cap` and `end_cap` behave for capsules on the right half of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CenterMode {
+    /// Keep declared `start_cap` / `end_cap` orientation across the entire line.
+    #[default]
+    Off,
+    /// Swap `start_cap` and `end_cap` verbatim on right-half capsules.
+    Literal,
+    /// Swap `start_cap` and `end_cap` and reflect directional glyphs on right-half capsules.
+    Mirror,
+}
+
+impl CenterMode {
+    /// Returns `true` when `self` is [`CenterMode::Off`].
+    #[must_use]
+    pub const fn is_off(&self) -> bool {
+        matches!(self, Self::Off)
+    }
+
+    /// Returns the canonical lowercase `snake_case` name of this mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Literal => "literal",
+            Self::Mirror => "mirror",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CenterMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct CenterModeVisitor;
+
+        impl Visitor<'_> for CenterModeVisitor {
+            type Value = CenterMode;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("\"off\", \"literal\", \"mirror\", or a boolean (false/true)")
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(if value {
+                    CenterMode::Literal
+                } else {
+                    CenterMode::Off
+                })
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "off" => Ok(CenterMode::Off),
+                    "literal" => Ok(CenterMode::Literal),
+                    "mirror" => Ok(CenterMode::Mirror),
+                    other => Err(E::invalid_value(
+                        de::Unexpected::Str(other),
+                        &"\"off\", \"literal\", or \"mirror\"",
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(CenterModeVisitor)
+    }
+}
+
 /// Semantic color palette applied across base text, severities, widget categories, and widgets.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -717,6 +784,21 @@ pub struct GlobalConfig {
     /// Optional semantic theme palette supplying base, severity, category, and widget colors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<ThemePalette>,
+    /// Optional global leading cap symbol placed at the start of capsules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_cap: Option<String>,
+    /// Optional global trailing cap symbol placed at the end of capsules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_cap: Option<String>,
+    /// Optional global foreground color override for leading caps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_cap_fg: Option<ColorSpec>,
+    /// Optional global foreground color override for trailing caps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_cap_fg: Option<ColorSpec>,
+    /// Cap orientation mode for capsules on the right half of a status line.
+    #[serde(skip_serializing_if = "CenterMode::is_off")]
+    pub center_mode: CenterMode,
     /// Forward-compatible container for unrecognized v2+ global fields.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
@@ -737,6 +819,11 @@ impl Default for GlobalConfig {
             nerd_font: NerdFontMode::Auto,
             use_theme_bg: false,
             palette: None,
+            start_cap: None,
+            end_cap: None,
+            start_cap_fg: None,
+            end_cap_fg: None,
+            center_mode: CenterMode::Off,
             extra: BTreeMap::new(),
         }
     }
@@ -772,6 +859,21 @@ pub struct WidgetInstance {
     /// Optional custom display label override (`Some("")` hides the widget's default label).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Optional per-widget leading cap override (`Some("")` suppresses the global cap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_cap: Option<String>,
+    /// Optional per-widget trailing cap override (`Some("")` suppresses the global cap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_cap: Option<String>,
+    /// Optional per-widget trailing separator override (`Some("")` suppresses the global separator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separator: Option<String>,
+    /// Optional per-widget foreground color override for the leading cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_cap_fg: Option<ColorSpec>,
+    /// Optional per-widget foreground color override for the trailing cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_cap_fg: Option<ColorSpec>,
     /// Visual merge behavior with the adjacent widget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<MergeMode>,
@@ -806,6 +908,11 @@ impl WidgetInstance {
             dim_parens: None,
             raw: None,
             label: None,
+            start_cap: None,
+            end_cap: None,
+            separator: None,
+            start_cap_fg: None,
+            end_cap_fg: None,
             merge: None,
             number_format: None,
             hide_when: Vec::new(),
@@ -826,6 +933,41 @@ impl WidgetInstance {
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Attaches a per-widget leading cap override (`""` suppresses the global cap).
+    #[must_use]
+    pub fn with_start_cap(mut self, start_cap: impl Into<String>) -> Self {
+        self.start_cap = Some(start_cap.into());
+        self
+    }
+
+    /// Attaches a per-widget trailing cap override (`""` suppresses the global cap).
+    #[must_use]
+    pub fn with_end_cap(mut self, end_cap: impl Into<String>) -> Self {
+        self.end_cap = Some(end_cap.into());
+        self
+    }
+
+    /// Attaches a per-widget trailing separator override (`""` suppresses the global separator).
+    #[must_use]
+    pub fn with_separator(mut self, separator: impl Into<String>) -> Self {
+        self.separator = Some(separator.into());
+        self
+    }
+
+    /// Attaches a per-widget leading cap foreground color override.
+    #[must_use]
+    pub const fn with_start_cap_fg(mut self, color: ColorSpec) -> Self {
+        self.start_cap_fg = Some(color);
+        self
+    }
+
+    /// Attaches a per-widget trailing cap foreground color override.
+    #[must_use]
+    pub const fn with_end_cap_fg(mut self, color: ColorSpec) -> Self {
+        self.end_cap_fg = Some(color);
         self
     }
 }
@@ -1061,6 +1203,11 @@ mod tests {
                             dim_parens: Some(true),
                             raw: Some(false),
                             label: None,
+                            start_cap: Some("\u{e0b6}".to_owned()),
+                            end_cap: Some("\u{e0b4}".to_owned()),
+                            separator: Some("".to_owned()),
+                            start_cap_fg: Some(ColorSpec::Basic(BasicColor::Cyan)),
+                            end_cap_fg: Some(ColorSpec::Ansi256(208)),
                             merge: Some(MergeMode::Merge),
                             number_format: Some(NumberFormatConfig {
                                 mode: NumberFormatMode::Precise,
@@ -1141,6 +1288,15 @@ mod tests {
                         ColorSpec::Basic(BasicColor::Magenta),
                     )]),
                 }),
+                start_cap: Some("[".to_owned()),
+                end_cap: Some("]".to_owned()),
+                start_cap_fg: Some(ColorSpec::Basic(BasicColor::BrightCyan)),
+                end_cap_fg: Some(ColorSpec::Rgb {
+                    r: 0xaa,
+                    g: 0xbb,
+                    b: 0xcc,
+                }),
+                center_mode: CenterMode::Mirror,
                 extra: BTreeMap::new(),
             },
             extra: BTreeMap::new(),
@@ -1442,5 +1598,177 @@ mod tests {
         assert_eq!(legacy_cfg.globals.palette, None);
         assert!(!legacy_cfg.globals.use_theme_bg);
         assert_eq!(legacy_cfg.globals.nerd_font, NerdFontMode::Auto);
+    }
+
+    #[test]
+    fn center_mode_serde_string_bool_compat_and_validation() {
+        assert_eq!(CenterMode::default(), CenterMode::Off);
+        assert!(CenterMode::Off.is_off());
+        assert!(!CenterMode::Literal.is_off());
+        assert!(!CenterMode::Mirror.is_off());
+
+        for (mode, expected) in [
+            (CenterMode::Off, "\"off\""),
+            (CenterMode::Literal, "\"literal\""),
+            (CenterMode::Mirror, "\"mirror\""),
+        ] {
+            assert_eq!(serde_json::to_string(&mode).unwrap(), expected);
+            assert_eq!(serde_json::from_str::<CenterMode>(expected).unwrap(), mode);
+            assert_eq!(format!("\"{}\"", mode.as_str()), expected);
+        }
+
+        // Boolean backward/ergonomic compatibility.
+        assert_eq!(
+            serde_json::from_str::<CenterMode>("false").unwrap(),
+            CenterMode::Off
+        );
+        assert_eq!(
+            serde_json::from_str::<CenterMode>("true").unwrap(),
+            CenterMode::Literal
+        );
+
+        // Invalid strings and non-string/non-bool JSON types must be rejected cleanly.
+        for raw in [
+            "\"invalid\"",
+            "\"OFF\"",
+            "\"on\"",
+            "\"swap\"",
+            "0",
+            "1",
+            "null",
+            "[]",
+            "{}",
+        ] {
+            assert!(
+                serde_json::from_str::<CenterMode>(raw).is_err(),
+                "expected error for CenterMode {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn caps_separators_and_center_mode_legacy_defaults_suppression_and_builders() {
+        // Default Config omits all cap fields and center_mode when unset / Off.
+        let default_val = serde_json::to_value(Config::default()).unwrap();
+        let default_globals = default_val["globals"].as_object().unwrap();
+        for key in [
+            "start_cap",
+            "end_cap",
+            "start_cap_fg",
+            "end_cap_fg",
+            "center_mode",
+        ] {
+            assert!(
+                !default_globals.contains_key(key),
+                "default globals must omit {key}"
+            );
+        }
+
+        // Legacy schemaVersion: 1 JSON deserializes with defaults and preserves extra.
+        let legacy_json = json!({
+            "schemaVersion": 1,
+            "extra_root": "keep",
+            "globals": {
+                "minimalist": true
+            },
+            "lines": [
+                {
+                    "widgets": [
+                        { "type": "model" }
+                    ]
+                }
+            ]
+        });
+        let legacy_cfg: Config = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy_cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(legacy_cfg.globals.center_mode, CenterMode::Off);
+        assert_eq!(legacy_cfg.globals.start_cap, None);
+        assert_eq!(legacy_cfg.globals.end_cap, None);
+        assert_eq!(legacy_cfg.globals.start_cap_fg, None);
+        assert_eq!(legacy_cfg.globals.end_cap_fg, None);
+        assert_eq!(legacy_cfg.extra.get("extra_root"), Some(&json!("keep")));
+        let legacy_widget = &legacy_cfg.lines[0].widgets[0];
+        assert_eq!(legacy_widget.start_cap, None);
+        assert_eq!(legacy_widget.end_cap, None);
+        assert_eq!(legacy_widget.separator, None);
+        assert_eq!(legacy_widget.start_cap_fg, None);
+        assert_eq!(legacy_widget.end_cap_fg, None);
+
+        // JSON boolean center_mode: true deserializes as Literal and serializes as "literal".
+        let bool_cfg: Config = serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "globals": { "center_mode": true }
+        }))
+        .unwrap();
+        assert_eq!(bool_cfg.globals.center_mode, CenterMode::Literal);
+        assert_eq!(
+            serde_json::to_value(&bool_cfg).unwrap()["globals"]["center_mode"],
+            json!("literal")
+        );
+
+        // Re-serialization of None widget omits all optional cap/separator keys.
+        let bare = WidgetInstance::new(widget_ids::CWD);
+        let bare_val = serde_json::to_value(&bare).unwrap();
+        let bare_obj = bare_val.as_object().unwrap();
+        for key in [
+            "start_cap",
+            "end_cap",
+            "separator",
+            "start_cap_fg",
+            "end_cap_fg",
+        ] {
+            assert!(
+                !bare_obj.contains_key(key),
+                "bare WidgetInstance must omit {key}"
+            );
+        }
+
+        // Some("") suppression round-trips verbatim.
+        let suppressed = WidgetInstance::new(widget_ids::CWD)
+            .with_start_cap("")
+            .with_end_cap("")
+            .with_separator("");
+        let suppressed_val = serde_json::to_value(&suppressed).unwrap();
+        assert_eq!(suppressed_val["start_cap"], json!(""));
+        assert_eq!(suppressed_val["end_cap"], json!(""));
+        assert_eq!(suppressed_val["separator"], json!(""));
+        assert_eq!(
+            serde_json::from_value::<WidgetInstance>(suppressed_val).unwrap(),
+            suppressed
+        );
+
+        // Custom symbols and cap fg builders round-trip cleanly.
+        let custom = WidgetInstance::new(widget_ids::MODEL)
+            .with_start_cap("\u{e0b6}")
+            .with_end_cap("\u{e0b4}")
+            .with_separator(" · ")
+            .with_start_cap_fg(ColorSpec::Rgb {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+            })
+            .with_end_cap_fg(ColorSpec::Basic(BasicColor::BrightMagenta));
+        let custom_val = serde_json::to_value(&custom).unwrap();
+        assert_eq!(custom_val["start_cap"], json!("\u{e0b6}"));
+        assert_eq!(custom_val["end_cap"], json!("\u{e0b4}"));
+        assert_eq!(custom_val["separator"], json!(" · "));
+        assert_eq!(custom_val["start_cap_fg"], json!("#112233"));
+        assert_eq!(custom_val["end_cap_fg"], json!("bright_magenta"));
+        assert_eq!(
+            serde_json::from_value::<WidgetInstance>(custom_val).unwrap(),
+            custom
+        );
+
+        // Invalid cap color fails deserialization cleanly.
+        assert!(
+            serde_json::from_value::<GlobalConfig>(json!({ "start_cap_fg": "nope" })).is_err()
+        );
+        assert!(
+            serde_json::from_value::<WidgetInstance>(json!({
+                "type": "model",
+                "end_cap_fg": 999
+            }))
+            .is_err()
+        );
     }
 }

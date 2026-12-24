@@ -516,4 +516,59 @@ mod tests {
         });
         assert!(inspect_import_safety(&clean_null).is_empty());
     }
+
+    #[test]
+    fn export_and_import_preserve_caps_suppressions_and_center_mode_with_null_resets() {
+        use crate::config::CenterMode;
+
+        let mut cfg = Config::default();
+        cfg.globals.start_cap = Some("\u{e0b6}".to_owned());
+        cfg.globals.end_cap = Some("\u{e0b4}".to_owned());
+        cfg.globals.start_cap_fg = Some(ColorSpec::Basic(BasicColor::BrightCyan));
+        cfg.globals.end_cap_fg = Some(ColorSpec::Rgb {
+            r: 0x1e,
+            g: 0x1e,
+            b: 0x2e,
+        });
+        cfg.globals.center_mode = CenterMode::Mirror;
+        cfg.lines = vec![LineConfig {
+            widgets: vec![
+                WidgetInstance::new(widget_ids::AGENT_STATE)
+                    .with_start_cap("")
+                    .with_separator(""),
+                WidgetInstance::new(widget_ids::MODEL)
+                    .with_end_cap("]")
+                    .with_separator(" · ")
+                    .with_start_cap_fg(ColorSpec::Ansi256(75))
+                    .with_end_cap_fg(ColorSpec::Basic(BasicColor::Yellow)),
+            ],
+            ..Default::default()
+        }];
+
+        let exported = export_portable(&cfg).expect("export should succeed");
+        let replaced =
+            import_config(&Config::default(), &exported, ImportMode::Replace).expect("replace ok");
+        assert_eq!(replaced.config, cfg);
+
+        // Merge with explicit JSON boolean center_mode: true -> Literal and null resets on caps.
+        let merge_patch_json = r#"{
+            "globals": {
+                "start_cap": null,
+                "start_cap_fg": null,
+                "center_mode": true
+            }
+        }"#;
+        let merged = import_config(&cfg, merge_patch_json, ImportMode::Merge).expect("merge ok");
+        assert_eq!(merged.config.globals.start_cap, None);
+        assert_eq!(merged.config.globals.start_cap_fg, None);
+        assert_eq!(merged.config.globals.end_cap.as_deref(), Some("\u{e0b4}"));
+        assert_eq!(merged.config.globals.end_cap_fg, cfg.globals.end_cap_fg);
+        assert_eq!(merged.config.globals.center_mode, CenterMode::Literal);
+
+        // Merge resetting center_mode to null restores Off.
+        let reset_center = r#"{ "globals": { "center_mode": null } }"#;
+        let merged_off =
+            import_config(&merged.config, reset_center, ImportMode::Merge).expect("reset ok");
+        assert_eq!(merged_off.config.globals.center_mode, CenterMode::Off);
+    }
 }

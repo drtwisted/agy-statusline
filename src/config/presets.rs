@@ -13,8 +13,8 @@ use super::palettes::{
     builtin_color_presets, palette_catppuccin_mocha, palette_kanagawa_wave, palette_tokyo_night,
 };
 use super::schema::{
-    BasicColor, CURRENT_SCHEMA_VERSION, ColorSpec, Config, GlobalConfig, HideCondition, LineConfig,
-    PaddingSpec, ThemePalette, TitleConfig, WidgetInstance, widget_ids,
+    BasicColor, CURRENT_SCHEMA_VERSION, CenterMode, ColorSpec, Config, GlobalConfig, HideCondition,
+    LineConfig, PaddingSpec, ThemePalette, TitleConfig, WidgetInstance, widget_ids,
 };
 
 /// Classification of a [`Preset`] controlling which configuration dimensions it updates.
@@ -70,6 +70,21 @@ pub struct VisualGlobals {
     /// Optional semantic theme palette override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<ThemePalette>,
+    /// Optional global leading cap symbol placed at the start of capsules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_cap: Option<String>,
+    /// Optional global trailing cap symbol placed at the end of capsules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_cap: Option<String>,
+    /// Cap orientation mode for capsules on the right half of a status line.
+    #[serde(skip_serializing_if = "CenterMode::is_off")]
+    pub center_mode: CenterMode,
+    /// Optional global foreground color override for leading caps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_cap_fg: Option<ColorSpec>,
+    /// Optional global foreground color override for trailing caps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_cap_fg: Option<ColorSpec>,
 }
 
 impl Default for VisualGlobals {
@@ -89,29 +104,41 @@ impl From<&GlobalConfig> for VisualGlobals {
             fg: globals.fg,
             bg: globals.bg,
             palette: globals.palette.clone(),
+            start_cap: globals.start_cap.clone(),
+            end_cap: globals.end_cap.clone(),
+            center_mode: globals.center_mode,
+            start_cap_fg: globals.start_cap_fg,
+            end_cap_fg: globals.end_cap_fg,
         }
     }
 }
 
 impl VisualGlobals {
-    /// Applies structural layout defaults (`default_padding`, `default_separator`, `minimalist`)
-    /// onto `globals` while preserving color, palette, and non-visual preferences.
+    /// Applies structural layout defaults (`default_padding`, `default_separator`, `minimalist`,
+    /// `start_cap`, `end_cap`, `center_mode`) onto `globals` while preserving color, palette, and
+    /// non-visual preferences.
     pub fn apply_layout_to(&self, globals: &mut GlobalConfig) {
         globals.default_padding = self.default_padding;
         globals
             .default_separator
             .clone_from(&self.default_separator);
         globals.minimalist = self.minimalist;
+        globals.start_cap.clone_from(&self.start_cap);
+        globals.end_cap.clone_from(&self.end_cap);
+        globals.center_mode = self.center_mode;
     }
 
-    /// Applies color and palette defaults (`palette`, `fg`, `bg`, `inherit_colors`, `global_bold`)
-    /// onto `globals` while preserving structural layout and non-visual preferences.
+    /// Applies color and palette defaults (`palette`, `fg`, `bg`, `inherit_colors`, `global_bold`,
+    /// `start_cap_fg`, `end_cap_fg`) onto `globals` while preserving structural layout and
+    /// non-visual preferences.
     pub fn apply_color_to(&self, globals: &mut GlobalConfig) {
         globals.palette.clone_from(&self.palette);
         globals.fg = self.fg;
         globals.bg = self.bg;
         globals.inherit_colors = self.inherit_colors;
         globals.global_bold = self.global_bold;
+        globals.start_cap_fg = self.start_cap_fg;
+        globals.end_cap_fg = self.end_cap_fg;
     }
 
     /// Applies both layout and color visual defaults onto `globals` while leaving
@@ -1667,6 +1694,201 @@ mod tests {
             .collect();
         assert_eq!(color_ids.len(), 18);
         assert_eq!(&color_ids[16..], ["color-nested", "color-top"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn visual_globals_propagates_caps_center_mode_and_cap_colors_orthogonally() {
+        let mut base = Config::default();
+        base.globals.use_theme_bg = true;
+        base.globals.nerd_font = NerdFontMode::On;
+        base.globals.color_level = ColorLevel::Truecolor;
+        base.globals.number_format = NumberFormatConfig {
+            mode: NumberFormatMode::Whole,
+            decimals: Some(0),
+        };
+
+        let layout_preset = Preset {
+            id: "caps-layout".to_owned(),
+            name: "Caps Layout".to_owned(),
+            description: "Layout with caps and center_mode".to_owned(),
+            tags: vec!["test".to_owned()],
+            kind: ThemeKind::Layout,
+            source: PresetSource::BuiltIn,
+            lines: vec![LineConfig {
+                widgets: vec![WidgetInstance::new(widget_ids::MODEL)],
+                extra: BTreeMap::new(),
+            }],
+            title: None,
+            visual_globals: VisualGlobals {
+                start_cap: Some("\u{e0b6}".to_owned()),
+                end_cap: Some("\u{e0b4}".to_owned()),
+                center_mode: CenterMode::Mirror,
+                start_cap_fg: Some(ColorSpec::Basic(BasicColor::Red)),
+                end_cap_fg: Some(ColorSpec::Basic(BasicColor::Red)),
+                ..VisualGlobals::default()
+            },
+        };
+
+        let color_preset = Preset {
+            id: "caps-color".to_owned(),
+            name: "Caps Color".to_owned(),
+            description: "Color preset with cap fg overrides".to_owned(),
+            tags: vec!["test".to_owned()],
+            kind: ThemeKind::Color,
+            source: PresetSource::BuiltIn,
+            lines: Vec::new(),
+            title: None,
+            visual_globals: VisualGlobals {
+                palette: Some(palette_tokyo_night()),
+                start_cap: Some("WRONG".to_owned()),
+                end_cap: Some("WRONG".to_owned()),
+                center_mode: CenterMode::Literal,
+                start_cap_fg: Some(ColorSpec::Rgb {
+                    r: 0x7a,
+                    g: 0xa2,
+                    b: 0xf7,
+                }),
+                end_cap_fg: Some(ColorSpec::Basic(BasicColor::BrightCyan)),
+                ..VisualGlobals::default()
+            },
+        };
+
+        // Apply Layout first, then Color.
+        let after_layout = apply_preset(&base, &layout_preset, PresetApplyOptions::default());
+        assert_eq!(after_layout.config.globals.start_cap.as_deref(), Some("\u{e0b6}"));
+        assert_eq!(after_layout.config.globals.end_cap.as_deref(), Some("\u{e0b4}"));
+        assert_eq!(after_layout.config.globals.center_mode, CenterMode::Mirror);
+        assert_eq!(after_layout.config.globals.start_cap_fg, None);
+        assert_eq!(after_layout.config.globals.end_cap_fg, None);
+
+        let layout_then_color = apply_preset(
+            &after_layout.config,
+            &color_preset,
+            PresetApplyOptions::default(),
+        );
+        assert_eq!(
+            layout_then_color.config.globals.start_cap.as_deref(),
+            Some("\u{e0b6}")
+        );
+        assert_eq!(
+            layout_then_color.config.globals.end_cap.as_deref(),
+            Some("\u{e0b4}")
+        );
+        assert_eq!(
+            layout_then_color.config.globals.center_mode,
+            CenterMode::Mirror
+        );
+        assert_eq!(
+            layout_then_color.config.globals.start_cap_fg,
+            color_preset.visual_globals.start_cap_fg
+        );
+        assert_eq!(
+            layout_then_color.config.globals.end_cap_fg,
+            color_preset.visual_globals.end_cap_fg
+        );
+        assert_eq!(
+            layout_then_color.config.globals.palette,
+            Some(palette_tokyo_night())
+        );
+
+        // Apply Color first, then Layout: must produce identical caps, center_mode, and colors.
+        let after_color = apply_preset(&base, &color_preset, PresetApplyOptions::default());
+        assert_eq!(after_color.config.globals.start_cap, None);
+        assert_eq!(after_color.config.globals.end_cap, None);
+        assert_eq!(after_color.config.globals.center_mode, CenterMode::Off);
+        assert_eq!(
+            after_color.config.globals.start_cap_fg,
+            color_preset.visual_globals.start_cap_fg
+        );
+        assert_eq!(
+            after_color.config.globals.end_cap_fg,
+            color_preset.visual_globals.end_cap_fg
+        );
+
+        let color_then_layout = apply_preset(
+            &after_color.config,
+            &layout_preset,
+            PresetApplyOptions::default(),
+        );
+        assert_eq!(color_then_layout.config, layout_then_color.config);
+        assert!(color_then_layout.config.globals.use_theme_bg);
+        assert_eq!(color_then_layout.config.globals.nerd_font, NerdFontMode::On);
+        assert_eq!(
+            color_then_layout.config.globals.color_level,
+            ColorLevel::Truecolor
+        );
+        assert_eq!(
+            color_then_layout.config.globals.number_format,
+            base.globals.number_format
+        );
+
+        // Compound preset applies both geometry and cap color overrides together.
+        let compound = Preset {
+            id: "caps-compound".to_owned(),
+            name: "Caps Compound".to_owned(),
+            description: "Compound cap preset".to_owned(),
+            tags: vec!["test".to_owned()],
+            kind: ThemeKind::Compound,
+            source: PresetSource::BuiltIn,
+            lines: layout_preset.lines.clone(),
+            title: None,
+            visual_globals: VisualGlobals {
+                start_cap: Some("(".to_owned()),
+                end_cap: Some(")".to_owned()),
+                center_mode: CenterMode::Literal,
+                start_cap_fg: Some(ColorSpec::Basic(BasicColor::Yellow)),
+                end_cap_fg: Some(ColorSpec::Basic(BasicColor::Green)),
+                palette: Some(palette_kanagawa_wave()),
+                ..VisualGlobals::default()
+            },
+        };
+        let applied_compound = apply_preset(&base, &compound, PresetApplyOptions::default());
+        assert_eq!(
+            VisualGlobals::from(&applied_compound.config.globals),
+            compound.visual_globals
+        );
+
+        // UserPresetFile deserializes cap fields and JSON boolean center_mode automatically.
+        let dir = make_temp_dir("caps_user_preset");
+        fs::write(
+            dir.join("pilled.json"),
+            r##"{
+                "id": "pilled",
+                "name": "Pilled",
+                "kind": "compound",
+                "lines": [{ "widgets": [{ "type": "model", "start_cap": "", "separator": "·" }] }],
+                "visual_globals": {
+                    "start_cap": "\ue0b6",
+                    "end_cap": "\ue0b4",
+                    "center_mode": true,
+                    "start_cap_fg": "#ff8800",
+                    "end_cap_fg": "bright_blue"
+                }
+            }"##,
+        )
+        .unwrap();
+        let catalog = list_presets(Some(&dir));
+        assert!(catalog.diagnostics.is_empty());
+        let pilled = catalog.get("pilled").unwrap();
+        assert_eq!(pilled.visual_globals.start_cap.as_deref(), Some("\u{e0b6}"));
+        assert_eq!(pilled.visual_globals.end_cap.as_deref(), Some("\u{e0b4}"));
+        assert_eq!(pilled.visual_globals.center_mode, CenterMode::Literal);
+        assert_eq!(
+            pilled.visual_globals.start_cap_fg,
+            Some(ColorSpec::Rgb {
+                r: 0xff,
+                g: 0x88,
+                b: 0x00,
+            })
+        );
+        assert_eq!(
+            pilled.visual_globals.end_cap_fg,
+            Some(ColorSpec::Basic(BasicColor::BrightBlue))
+        );
+        assert_eq!(pilled.lines[0].widgets[0].start_cap.as_deref(), Some(""));
+        assert_eq!(pilled.lines[0].widgets[0].separator.as_deref(), Some("·"));
 
         let _ = fs::remove_dir_all(&dir);
     }
