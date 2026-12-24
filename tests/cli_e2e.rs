@@ -797,8 +797,28 @@ fn preview_supports_all_26_builtin_presets_with_styled_and_plain_modes() {
 
         if matches!(id, "powerline" | "nerd-font" | "kanagawa-powerline") {
             assert!(
-                plain_str.contains('\u{e0b1}'),
-                "expected powerline separator for '{id}': {plain_str:?}"
+                plain_str.contains('│') && !plain_str.contains('\u{e0b1}'),
+                "expected Nerd Font Off degraded '│' separator for '{id}': {plain_str:?}"
+            );
+            let nf_on = sandbox
+                .base_cmd(&[
+                    "preview",
+                    "--scenario",
+                    "working",
+                    "--preset",
+                    id,
+                    "--width",
+                    "100",
+                    "--plain",
+                ])
+                .env("AGY_STATUSLINE_NERD_FONT", "1")
+                .output()
+                .expect("execute preview with nerd font on");
+            assert_eq!(nf_on.status.code(), Some(0));
+            let nf_on_str = String::from_utf8(nf_on.stdout).unwrap();
+            assert!(
+                nf_on_str.contains('\u{e0b1}'),
+                "expected powerline separator with AGY_STATUSLINE_NERD_FONT=1 for '{id}': {nf_on_str:?}"
             );
         }
         if id == "tokyo-night-detailed" {
@@ -808,4 +828,85 @@ fn preview_supports_all_26_builtin_presets_with_styled_and_plain_modes() {
 
     assert!(!sandbox.path(".config").exists());
     assert!(!sandbox.path(".cache").exists());
+}
+
+#[test]
+fn preview_renders_caps_center_mode_and_nerd_font_off_zero_pua() {
+    let sandbox = E2eSandbox::new("preview_caps_center_mode");
+    let cfg_path = sandbox.path("caps_center.json");
+    let cfg_json = r#"{
+        "schemaVersion": 1,
+        "globals": {
+            "default_padding": 0,
+            "default_separator": " \uE0B1 ",
+            "start_cap": "\uE0B6",
+            "end_cap": "\uE0B0",
+            "center_mode": "mirror",
+            "bg": "blue"
+        },
+        "lines": [
+            {
+                "widgets": [
+                    { "type": "custom_text", "options": { "text": "LEFT" } },
+                    { "type": "custom_text", "options": { "text": "MID" }, "separator": "" },
+                    { "type": "flex_spacer" },
+                    { "type": "custom_text", "options": { "text": "RIGHT" } }
+                ]
+            }
+        ]
+    }"#;
+    fs::write(&cfg_path, cfg_json).unwrap();
+    let cfg_str = cfg_path.to_str().unwrap();
+
+    // Nerd Font ON: emits left caps (\uE0B6..\uE0B0), PUA separator (\uE0B1), and mirrored right caps (\uE0B2..\uE0B4)
+    let on = sandbox
+        .base_cmd(&[
+            "--config",
+            cfg_str,
+            "preview",
+            "--scenario",
+            "working",
+            "--width",
+            "60",
+            "--plain",
+        ])
+        .env("AGY_STATUSLINE_NERD_FONT", "1")
+        .output()
+        .expect("execute caps preview with nerd font on");
+    assert_eq!(on.status.code(), Some(0));
+    let on_str = String::from_utf8(on.stdout).unwrap();
+    harness::assert_lines_fit_width(&on_str, 60).unwrap();
+    assert!(
+        on_str.contains("\u{e0b6}LEFT\u{e0b0} \u{e0b1} \u{e0b6}MID\u{e0b0}"),
+        "expected left capsules and PUA separator: {on_str:?}"
+    );
+    assert!(
+        on_str.contains("\u{e0b2}RIGHT\u{e0b4}"),
+        "expected mirrored right capsule: {on_str:?}"
+    );
+
+    // Nerd Font OFF: zero BMP PUA codepoints, degraded '│' separator, and width preserved
+    let off = sandbox.run_null_stdin(&[
+        "--config",
+        cfg_str,
+        "preview",
+        "--scenario",
+        "working",
+        "--width",
+        "60",
+        "--plain",
+    ]);
+    assert_eq!(off.status.code(), Some(0));
+    let off_str = String::from_utf8(off.stdout).unwrap();
+    harness::assert_lines_fit_width(&off_str, 60).unwrap();
+    assert!(
+        !off_str
+            .chars()
+            .any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')),
+        "expected zero BMP PUA under Nerd Font Off: {off_str:?}"
+    );
+    assert!(
+        off_str.contains(" │ "),
+        "expected degraded ' │ ' separator under Nerd Font Off: {off_str:?}"
+    );
 }
