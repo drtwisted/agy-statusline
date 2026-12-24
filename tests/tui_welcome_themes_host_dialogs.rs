@@ -92,8 +92,9 @@ fn welcome_startup_live_preview_hooks_and_suppression_across_relaunch() {
     let initial_buf = run_headless_events(&mut app, 120, 35, &[]);
     let initial_text = harness::buffer_text(&initial_buf);
     assert!(initial_text.contains("Welcome to agy-statusline Live Workbench"));
-    assert!(initial_text.contains("Starter Preset:"));
-    assert!(initial_text.contains("Don't show again: (\u{25cb}\u{2500}) Off"));
+    assert!(initial_text.contains("Starter Preset"));
+    assert!(!initial_text.contains("Starter Preset:"));
+    assert!(initial_text.contains("Don't show again") && initial_text.contains("(\u{25cb}\u{2500}) Off"));
     assert!(initial_text.contains('╭') && initial_text.contains('╯'));
     assert!(initial_text.contains("flaky"));
     assert!(initial_text.contains("tmux"));
@@ -555,7 +556,8 @@ fn host_tab_surfaces_stale_hook_warning_and_repoints_to_current_exe_on_activate(
     let stale_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(7))]);
     let stale_text = harness::buffer_text(&stale_buf);
     assert!(stale_text.contains("hook.command_stale"));
-    assert!(stale_text.contains("( Point statusLine Hook to Current Binary )"));
+    assert!(stale_text.contains("Point statusLine Hook to Current Binary"));
+    assert!(!stale_text.contains("( Point statusLine Hook to Current Binary )"));
     let details_rect = app
         .last_layout
         .as_ref()
@@ -575,7 +577,7 @@ fn host_tab_surfaces_stale_hook_warning_and_repoints_to_current_exe_on_activate(
     let refreshed_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
     let refreshed_text = harness::buffer_text(&refreshed_buf);
     assert!(!refreshed_text.contains("hook.command_stale"));
-    assert!(refreshed_text.contains("( \u{2713} Install / Update statusLine Hook )"));
+    assert!(refreshed_text.contains("\u{2713} Install / Update statusLine Hook"));
 
     let disk: Value =
         serde_json::from_str(&fs::read_to_string(&host_settings_path).unwrap()).unwrap();
@@ -693,8 +695,9 @@ fn import_export_v2_safety_confirmation_f8_recovery_quit_guard_and_help() {
     // 4. Dirty Quit Guard: Cancel stays open, Save & Quit saves and exits.
     let quit_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('q'))]);
     assert!(!app.should_quit);
-    assert!(harness::buffer_text(&quit_buf).contains("( Save & Quit )"));
-    assert!(harness::buffer_text(&quit_buf).contains("( Discard & Quit )"));
+    let quit_text = harness::buffer_text(&quit_buf);
+    assert!(quit_text.contains("Save & Quit") && !quit_text.contains("( Save & Quit )"));
+    assert!(quit_text.contains("( Discard & Quit )"));
     let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Esc)]);
     assert!(!app.should_quit);
     assert!(!app.dialogs.is_open());
@@ -935,7 +938,8 @@ fn welcome_nerd_font_selector_updates_chrome_staged_preview_and_host_badges() {
     // Default RenderOptions + Auto renders UTF-8 rounded controls (no Nerd Font glyphs) in Welcome & top bar.
     let ascii_buf = run_headless_events(&mut app, 120, 35, &[]);
     let ascii_text = harness::buffer_text(&ascii_buf);
-    assert!(ascii_text.contains("Nerd Font: \u{2039} Auto \u{203a}"));
+    assert!(ascii_text.contains("Nerd Font") && ascii_text.contains("\u{2039} Auto \u{203a}"));
+    assert!(!ascii_text.contains("Nerd Font:"));
     assert!(!ascii_text.contains(nf_icons.tab_status_line));
 
     // Pick a StarterPreset first ("Default"), then click right half of WelcomeRow::NerdFont -> On.
@@ -981,7 +985,7 @@ fn welcome_nerd_font_selector_updates_chrome_staged_preview_and_host_badges() {
     );
     assert!(app.resolved_nerd_font());
     let nf_text = harness::buffer_text(&nf_buf);
-    assert!(nf_text.contains("Nerd Font: \u{2039} On \u{203a}"));
+    assert!(nf_text.contains("Nerd Font") && nf_text.contains("\u{2039} On \u{203a}"));
     assert!(nf_text.contains(nf_icons.toggle_off));
     assert!(nf_text.contains(nf_icons.tab_status_line));
 
@@ -1240,8 +1244,8 @@ fn welcome_composes_starter_layout_and_color_live_and_commits_atomically() {
     app.welcome.selected_row = color_idx;
     let composed_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Right)]);
     let composed_text = harness::buffer_text(&composed_buf);
-    assert!(composed_text.contains("Starter Preset:  \u{2039} Compact \u{203a} "));
-    assert!(composed_text.contains("Starter Color:  \u{2039} Kanagawa Wave \u{203a} "));
+    assert!(composed_text.contains("Starter Preset") && composed_text.contains("\u{2039} Compact \u{203a}"));
+    assert!(composed_text.contains("Starter Color") && composed_text.contains("\u{2039} Kanagawa Wave \u{203a}"));
     assert!(composed_text.contains(" PREVIEW: Compact + Kanagawa Wave "));
     assert_eq!(app.config, original);
     assert_eq!(

@@ -156,8 +156,9 @@ fn e2e_journey_first_launch_welcome_to_settings_save_and_relaunch() {
     let welcome_buf = run_headless_events(&mut app, 120, 35, &[]);
     let welcome_text = harness::buffer_text(&welcome_buf);
     assert!(welcome_text.contains("Welcome to agy-statusline Live Workbench"));
-    assert!(welcome_text.contains("Don't show again: (\u{25cb}\u{2500}) Off"));
-    assert!(welcome_text.contains("Starter Preset:"));
+    assert!(welcome_text.contains("Don't show again") && welcome_text.contains("(\u{25cb}\u{2500}) Off"));
+    assert!(welcome_text.contains("Starter Preset"));
+    assert!(!welcome_text.contains("Starter Preset:"));
     assert!(welcome_text.contains('╭') && welcome_text.contains('╯'));
 
     // 2. Pick starter preset ("Compact") -> verify live preview without mutating config.
@@ -224,7 +225,10 @@ fn e2e_journey_first_launch_welcome_to_settings_save_and_relaunch() {
     let settings_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
     assert!(app.settings.open);
     let settings_text = harness::buffer_text(&settings_buf);
-    assert!(settings_text.contains("Don't show welcome window on startup: (\u{2500}\u{25cf}) On"));
+    assert!(
+        settings_text.contains("Don't show welcome window on startup")
+            && settings_text.contains("(\u{2500}\u{25cf}) On")
+    );
     assert!(settings_text.contains("Enable experimental mouse drag-and-drop"));
 
     // Toggle hover_feedback -> false, edit E9 separator, padding left/right, color level, global bold, minimalist, and global fg.
@@ -1829,7 +1833,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
     app.inspector.inspect_bar_widget(0, 0);
     let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let init_text = harness::buffer_text(&init_buf);
-    assert!(init_text.contains("label: ctx (default)"));
+    assert!(init_text.contains("ctx (default)"));
     assert!(init_text.contains("ctx "));
 
     let cw_rows = build_inspector_rows(&app);
@@ -1855,7 +1859,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
     );
     assert_eq!(app.config.lines[0].widgets[0].label.as_deref(), Some("CTX"));
     let cw_text = harness::buffer_text(&cw_buf);
-    assert!(cw_text.contains("label: CTX"));
+    assert!(cw_text.contains("label ") && cw_text.contains("CTX"));
     assert!(cw_text.contains("CTX "));
     assert!(app.last_rendered_status.lines[0].plain.contains("CTX "));
     assert!(!app.last_rendered_status.lines[0].plain.contains("ctx "));
@@ -1868,7 +1872,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
         .position(|r| matches!(r, InspectorRow::CommonLabel))
         .expect("CommonLabel row");
     let mem_init_buf = run_headless_events(&mut app, 160, 45, &[]);
-    assert!(harness::buffer_text(&mem_init_buf).contains("label: RAM (default)"));
+    assert!(harness::buffer_text(&mem_init_buf).contains("RAM (default)"));
     assert!(app.last_rendered_status.lines[0].plain.contains("RAM "));
 
     app.inspector.selected_row = mem_label_row;
@@ -1886,7 +1890,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
     );
     assert_eq!(app.config.lines[0].widgets[1].label.as_deref(), Some(""));
     let mem_hidden_text = harness::buffer_text(&mem_hidden_buf);
-    assert!(mem_hidden_text.contains("label: (hidden)"));
+    assert!(mem_hidden_text.contains("(hidden)"));
     assert!(!app.last_rendered_status.lines[0].plain.contains("RAM"));
 
     // 3. Inspect `cli_version` (#2): clear `prefix` ("v") to `""`, live preview switches v2.4.0 -> 2.4.0.
@@ -1914,7 +1918,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
         Some(&json!(""))
     );
     let cv_cleared_text = harness::buffer_text(&cv_cleared_buf);
-    assert!(cv_cleared_text.contains("Prefix: (v)"));
+    assert!(cv_cleared_text.contains("Prefix") && cv_cleared_text.contains("(v)"));
     assert!(app.last_rendered_status.lines[0].plain.contains("2.4.0"));
     assert!(!app.last_rendered_status.lines[0].plain.contains("v2.4.0"));
 
@@ -1971,7 +1975,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
         &[key(KeyCode::Char('3')), key(KeyCode::Enter)],
     );
     assert_eq!(relaunched.config.lines[0].widgets[0].label, None);
-    assert!(harness::buffer_text(&reset_cw_buf).contains("label: ctx (default)"));
+    assert!(harness::buffer_text(&reset_cw_buf).contains("ctx (default)"));
     assert!(
         relaunched.last_rendered_status.lines[0]
             .plain
@@ -1987,7 +1991,7 @@ fn e2e_journey_inspector_label_empty_override_reset_and_save_reload() {
     relaunched.inspector.selected_row = r_mem_reset;
     let reset_mem_buf = run_headless_events(&mut relaunched, 160, 45, &[key(KeyCode::Enter)]);
     assert_eq!(relaunched.config.lines[0].widgets[1].label, None);
-    assert!(harness::buffer_text(&reset_mem_buf).contains("label: RAM (default)"));
+    assert!(harness::buffer_text(&reset_mem_buf).contains("RAM (default)"));
     assert!(
         relaunched.last_rendered_status.lines[0]
             .plain
@@ -2064,7 +2068,7 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
     assert!(init_norm.contains(
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
-    assert!(init_text.contains("label: 5h (default)"));
+    assert!(init_text.contains("5h (default)"));
     assert!(
         app.last_rendered_status.lines[0]
             .plain
@@ -2085,7 +2089,7 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
     assert!(weekly_norm.contains(
         "\"5h\"/\"weekly\" filter matching windows and hide if absent on windowed payloads; \"any\" picks lowest remaining in active family."
     ));
-    assert!(weekly_text.contains("label: 7d (default)"));
+    assert!(weekly_text.contains("7d (default)"));
     assert!(
         app.last_rendered_status.lines[0]
             .plain
@@ -2111,7 +2115,7 @@ fn e2e_journey_quota_window_notice_footer_dynamic_label_save_and_reload() {
         ],
     );
     assert_eq!(app.config.lines[0].widgets[1].label.as_deref(), Some(""));
-    assert!(harness::buffer_text(&hidden_buf).contains("label: (hidden)"));
+    assert!(harness::buffer_text(&hidden_buf).contains("(hidden)"));
     assert!(app.last_rendered_status.lines[0].plain.contains("79% (4d)"));
     assert!(!app.last_rendered_status.lines[0].plain.contains("7d "));
 
@@ -2174,7 +2178,8 @@ fn e2e_journey_inspector_duplicate_quota_pairs_5h_and_weekly_save_and_reload() {
     let placed_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let placed_text = harness::buffer_text(&placed_buf);
     assert!(placed_text.contains("Placed: Quota (Line 1 #2)"));
-    assert!(placed_text.contains("( + Duplicate )"));
+    assert!(placed_text.contains("+ Duplicate"));
+    assert!(!placed_text.contains("( + Duplicate )"));
 
     let dup_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
     assert!(harness::buffer_text(&dup_buf).contains("Placed: Quota (Line 1 #3)"));
@@ -2233,8 +2238,8 @@ fn e2e_journey_nerd_font_chrome_and_welcome_layout_color_composition() {
     // Welcome begins in UTF-8 rounded mode with StarterPreset and StarterColor at Keep Current.
     let ascii_welcome = run_headless_events(&mut app, 160, 45, &[]);
     let ascii_welcome_text = harness::buffer_text(&ascii_welcome);
-    assert!(ascii_welcome_text.contains("Starter Preset:  \u{2039} Keep Current \u{203a} "));
-    assert!(ascii_welcome_text.contains("Starter Color:  \u{2039} Keep Current \u{203a} "));
+    assert!(ascii_welcome_text.contains("Starter Preset") && ascii_welcome_text.contains("\u{2039} Keep Current \u{203a}"));
+    assert!(ascii_welcome_text.contains("Starter Color") && ascii_welcome_text.contains("\u{2039} Keep Current \u{203a}"));
     assert!(!ascii_welcome_text.contains(nf_icons.tab_status_line));
 
     let rows = build_welcome_rows();
@@ -2392,7 +2397,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
 
     let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let init_insp = inspector_pane_text(&app, &init_buf);
-    assert!(init_insp.contains("Icon: \u{2039} Default (\u{f135}) \u{203a}"));
+    assert!(init_insp.contains("Icon") && init_insp.contains("\u{2039} Default (\u{f135}) \u{203a}"));
     assert!(init_insp.contains("\u{f135} WORKING"));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f2db}'));
@@ -2404,7 +2409,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
         Some(&json!(""))
     );
     let none_insp = inspector_pane_text(&app, &none_buf);
-    assert!(none_insp.contains("Icon: \u{2039} None \u{203a}"));
+    assert!(none_insp.contains("Icon") && none_insp.contains("\u{2039} None \u{203a}"));
     assert!(!none_insp.contains('\u{f135}'));
     assert!(none_insp.contains("WORKING"));
     assert!(!app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
@@ -2442,7 +2447,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
     let reloaded_as_buf =
         run_headless_events(&mut relaunched, 160, 45, &[key(KeyCode::Char('3'))]);
     let reloaded_as_insp = inspector_pane_text(&relaunched, &reloaded_as_buf);
-    assert!(reloaded_as_insp.contains("Icon: \u{2039} None \u{203a}"));
+    assert!(reloaded_as_insp.contains("\u{2039} None \u{203a}"));
     assert!(!reloaded_as_insp.contains('\u{f135}'));
     assert!(
         !relaunched.last_rendered_status.lines[0]
@@ -2465,7 +2470,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
     let reloaded_model_buf = run_headless_events(&mut relaunched, 160, 45, &[]);
     assert!(
         inspector_pane_text(&relaunched, &reloaded_model_buf)
-            .contains("Icon: \u{2039} Default (\u{f2db}) \u{203a}")
+            .contains("\u{2039} Default (\u{f2db}) \u{203a}")
     );
 
     // 4. Step `agent_state` back from `None` -> `Default` ('h') -> restores \u{f135} cleanly.
@@ -2478,7 +2483,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
             .contains_key("icon")
     );
     let restored_insp = inspector_pane_text(&relaunched, &restored_buf);
-    assert!(restored_insp.contains("Icon: \u{2039} Default (\u{f135}) \u{203a}"));
+    assert!(restored_insp.contains("Icon") && restored_insp.contains("\u{2039} Default (\u{f135}) \u{203a}"));
     assert!(restored_insp.contains("\u{f135} WORKING"));
     assert!(
         relaunched.last_rendered_status.lines[0]
@@ -2979,6 +2984,190 @@ fn e2e_visual_color_picker_downsampling_and_multi_viewport_matrix() {
                     && text.contains('╯'),
                 "expected rounded picker borders at {w}x{h} tab {tab_key}"
             );
+        }
+    }
+}
+
+#[test]
+fn e2e_phase3_split_edge_forms_right_capped_rows_and_action_buttons_across_viewports() {
+    use agy_statusline::config::{BasicColor, ColorSpec, HideCondition, WidgetInstance};
+    use agy_statusline::tui::{ActiveDialog, ColorSlot, InspectorRow, SettingsRow};
+    use ratatui::style::Color;
+
+    let tmp = TempDirGuard::new("phase3-e2e-matrix");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+
+    let contains_bmp_pua = |s: &str| s.chars().any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c));
+
+    // 1. Inspector split-edge alignment, zero horizontal jitter across selection, right-capped rows,
+    //    and exact right-aligned `( × )` color-clear hit rect.
+    for nf_mode in [NerdFontMode::On, NerdFontMode::Off] {
+        let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+        app.welcome.open = false;
+        app.config.globals.nerd_font = nf_mode;
+        let mut gs = WidgetInstance::new(widget_ids::GIT_STATUS);
+        gs.fg = Some(ColorSpec::Basic(BasicColor::Cyan));
+        app.config.lines[0].widgets = vec![gs];
+        app.inspector.inspect_bar_widget(0, 0);
+
+        let rows = build_inspector_rows(&app);
+        let fg_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::ColorRow { slot: ColorSlot::Fg, .. }))
+            .expect("Fg row");
+        let hide_idx = rows
+            .iter()
+            .position(|r| matches!(r, InspectorRow::HideConditionRow { condition: HideCondition::NoVcs }))
+            .expect("NoVcs row");
+
+        // Render with Fg unselected, then Fg selected -> clear rect x must stay identical (zero jitter).
+        app.inspector.selected_row = 0;
+        let buf_unsel = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
+        let clear_unsel = app
+            .inspector
+            .color_clear_rects
+            .iter()
+            .find(|(idx, _)| *idx == fg_idx)
+            .expect("unselected fg clear rect")
+            .1;
+        let fg_rect_unsel = app
+            .inspector
+            .row_rects
+            .iter()
+            .find(|(idx, _)| *idx == fg_idx)
+            .expect("fg row rect")
+            .1;
+        let fg_unsel_text: String = (fg_rect_unsel.x..fg_rect_unsel.right())
+            .map(|x| buf_unsel[(x, fg_rect_unsel.y)].symbol())
+            .collect();
+        assert!(fg_unsel_text.contains('·'), "unselected form row needs dot leader: {fg_unsel_text:?}");
+
+        app.inspector.selected_row = fg_idx;
+        let buf_sel = run_headless_events(&mut app, 160, 45, &[]);
+        let clear_sel = app
+            .inspector
+            .color_clear_rects
+            .iter()
+            .find(|(idx, _)| *idx == fg_idx)
+            .expect("selected fg clear rect")
+            .1;
+        assert_eq!(clear_unsel.x, clear_sel.x, "right-aligned control must not shift on selection ({nf_mode:?})");
+        let fg_sel_text: String = (fg_rect_unsel.x..fg_rect_unsel.right())
+            .map(|x| buf_sel[(x, fg_rect_unsel.y)].symbol())
+            .collect();
+        assert!(!fg_sel_text.contains('·'), "selected form row must omit dot leaders: {fg_sel_text:?}");
+        if nf_mode == NerdFontMode::On {
+            let cap = &buf_sel[(fg_rect_unsel.right() - 1, fg_rect_unsel.y)];
+            assert_eq!(cap.symbol(), "\u{e0b4}");
+            assert_eq!(cap.fg, Color::DarkGray);
+            assert_eq!(cap.bg, Color::Reset);
+        } else {
+            assert!(!contains_bmp_pua(&harness::buffer_text(&buf_sel)));
+        }
+
+        // Clicking the right-aligned `( × )` hit rect clears fg color cleanly.
+        let _ = run_headless_events(&mut app, 160, 45, &[click_rect_center(clear_sel)]);
+        assert_eq!(app.config.lines[0].widgets[0].fg, None);
+
+        // Verify flush-right checklist check-circle on HideConditionRow.
+        if let Some((_, hide_rect)) = app.inspector.row_rects.iter().find(|(i, _)| *i == hide_idx).copied() {
+            let hide_text: String = (hide_rect.x..hide_rect.right())
+                .map(|x| buf_sel[(x, hide_rect.y)].symbol())
+                .collect();
+            assert!(hide_text.contains("hide_when: no_vcs") && hide_text.contains('·'));
+        }
+    }
+
+    // 2. Settings color-clear hit rect accuracy under right alignment.
+    {
+        let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+        app.welcome.open = false;
+        app.config.globals.nerd_font = NerdFontMode::On;
+        app.config.globals.fg = Some(ColorSpec::Basic(BasicColor::Yellow));
+        app.open_settings();
+        app.settings.selected_row = settings_row_index(&SettingsRow::GlobalColorRow {
+            slot: GlobalColorSlot::Fg,
+        });
+        let _ = run_headless_events(&mut app, 120, 35, &[]);
+        let fg_clear = app
+            .settings
+            .color_clear_rects
+            .iter()
+            .find(|(slot, _)| *slot == GlobalColorSlot::Fg)
+            .expect("settings fg clear rect")
+            .1;
+        let _ = run_headless_events(&mut app, 120, 35, &[click_rect_center(fg_clear)]);
+        assert_eq!(app.config.globals.fg, None);
+    }
+
+    // 3. All 5 viewports x both NerdFont modes across Welcome, Settings, Host, QuitGuard, ImportExport, Help.
+    let viewports = [(160, 45), (120, 35), (80, 24), (60, 20), (40, 12)];
+    for (w, h) in viewports {
+        for nf_mode in [NerdFontMode::On, NerdFontMode::Off] {
+            let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+            app.config.globals.nerd_font = nf_mode;
+
+            // Welcome modal
+            let welcome_buf = run_headless_events(&mut app, w, h, &[]);
+            if nf_mode == NerdFontMode::Off {
+                assert!(!contains_bmp_pua(&harness::buffer_text(&welcome_buf)), "PUA leak in Welcome at {w}x{h}");
+            }
+            app.welcome.open = false;
+
+            // Settings modal
+            let settings_buf = run_headless_events(&mut app, w, h, &[key(KeyCode::Char(','))]);
+            assert!(app.settings.open);
+            if nf_mode == NerdFontMode::Off {
+                assert!(!contains_bmp_pua(&harness::buffer_text(&settings_buf)), "PUA leak in Settings at {w}x{h}");
+            }
+            let _ = run_headless_events(&mut app, w, h, &[key(KeyCode::Esc)]);
+
+            // Host tab
+            let host_buf = run_headless_events(&mut app, w, h, &[key(KeyCode::F(7))]);
+            if nf_mode == NerdFontMode::Off {
+                assert!(!contains_bmp_pua(&harness::buffer_text(&host_buf)), "PUA leak in Host at {w}x{h}");
+            }
+
+            // Import/Export modal
+            let ie_buf = run_headless_events(&mut app, w, h, &[key(KeyCode::Char('I'))]);
+            assert!(matches!(app.dialogs.active, ActiveDialog::ImportExport(_)));
+            if nf_mode == NerdFontMode::Off {
+                assert!(!contains_bmp_pua(&harness::buffer_text(&ie_buf)), "PUA leak in ImportExport at {w}x{h}");
+            }
+            let _ = run_headless_events(&mut app, w, h, &[key(KeyCode::Esc)]);
+
+            // Help modal & tight Close button click
+            let help_buf = run_headless_events(&mut app, w, h, &[key(KeyCode::Char('?'))]);
+            if nf_mode == NerdFontMode::Off {
+                assert!(!contains_bmp_pua(&harness::buffer_text(&help_buf)), "PUA leak in Help at {w}x{h}");
+            }
+            if let ActiveDialog::Help(ref d) = app.dialogs.active
+                && d.close_action_rect.width > 0
+            {
+                let close_rect = d.close_action_rect;
+                let _ = run_headless_events(&mut app, w, h, &[click_rect_center(close_rect)]);
+                assert!(!app.dialogs.is_open(), "Help close button click failed at {w}x{h}");
+            } else {
+                let _ = run_headless_events(&mut app, w, h, &[key(KeyCode::Esc)]);
+            }
+
+            // QuitGuard modal: fixed slot x-stability when moving selection
+            app.add_line();
+            let qg_buf0 = run_headless_events(&mut app, w, h, &[key(KeyCode::Char('q'))]);
+            if nf_mode == NerdFontMode::Off {
+                assert!(!contains_bmp_pua(&harness::buffer_text(&qg_buf0)), "PUA leak in QuitGuard at {w}x{h}");
+            }
+            let rects0 = match &app.dialogs.active {
+                ActiveDialog::QuitGuard(d) => d.action_rects,
+                _ => panic!("expected QuitGuard at {w}x{h}"),
+            };
+            let _ = run_headless_events(&mut app, w, h, &[key(KeyCode::Right)]);
+            let rects1 = match &app.dialogs.active {
+                ActiveDialog::QuitGuard(d) => d.action_rects,
+                _ => panic!("expected QuitGuard after Right at {w}x{h}"),
+            };
+            assert_eq!(rects0, rects1, "QuitGuard button slots shifted at {w}x{h} ({nf_mode:?})");
         }
     }
 }

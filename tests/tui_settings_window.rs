@@ -648,7 +648,8 @@ fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo()
     assert!(app.is_dirty());
 
     let nf_text = harness::buffer_text(&nf_buf);
-    assert!(nf_text.contains("Nerd Font: \u{2039} On \u{203a}"));
+    assert!(nf_text.contains("Nerd Font") && nf_text.contains("\u{2039} On \u{203a}"));
+    assert!(!nf_text.contains("Nerd Font:"));
     assert!(nf_text.contains(nf_icons.tab_status_line));
     assert!(nf_text.contains(nf_icons.tab_settings));
     assert!(nf_text.contains(nf_icons.search));
@@ -663,14 +664,16 @@ fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo()
         &[key(KeyCode::Char('j')), key(KeyCode::Char(' '))],
     );
     assert!(app.config.globals.use_theme_bg);
-    assert!(harness::buffer_text(&bg_buf).contains(&format!("Theme BG: {} Solid", nf_icons.toggle_on)));
+    let bg_text = harness::buffer_text(&bg_buf);
+    assert!(bg_text.contains("Theme BG") && bg_text.contains(&format!("{} Solid", nf_icons.toggle_on)));
 
     // Undo Theme BG -> Transparent, then Undo Nerd Font -> Auto (reverts chrome back to UTF-8).
     let undo_bg_buf = run_headless_events(&mut app, 120, 35, &[ctrl_key('z')]);
     assert!(!app.config.globals.use_theme_bg);
+    let undo_bg_text = harness::buffer_text(&undo_bg_buf);
     assert!(
-        harness::buffer_text(&undo_bg_buf)
-            .contains(&format!("Theme BG: {} Transparent", nf_icons.toggle_off))
+        undo_bg_text.contains("Theme BG")
+            && undo_bg_text.contains(&format!("{} Transparent", nf_icons.toggle_off))
     );
     assert!(app.resolved_nerd_font());
 
@@ -678,7 +681,7 @@ fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo()
     assert_eq!(app.config.globals.nerd_font, NerdFontMode::Auto);
     assert!(!app.resolved_nerd_font());
     let reverted_text = harness::buffer_text(&undo_nf_buf);
-    assert!(reverted_text.contains("Nerd Font: \u{2039} Auto \u{203a}"));
+    assert!(reverted_text.contains("Nerd Font") && reverted_text.contains("\u{2039} Auto \u{203a}"));
     assert!(!reverted_text.contains(nf_icons.tab_status_line));
 
     // Redo Nerd Font -> On restores Nerd Font TUI chrome immediately.
