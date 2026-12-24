@@ -2273,7 +2273,10 @@ fn e2e_journey_nerd_font_chrome_and_welcome_layout_color_composition() {
     app.welcome.selected_row = nf_idx;
     let nf_welcome = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Right)]);
     let nf_welcome_text = harness::buffer_text(&nf_welcome);
-    assert!(nf_welcome_text.contains(" PREVIEW: Detailed + Kanagawa Wave "));
+    assert!(nf_welcome_text.contains(&format!(
+        "{}PREVIEW: Detailed + Kanagawa Wave{}",
+        nf_icons.pill_left, nf_icons.pill_right
+    )));
     assert!(nf_welcome_text.contains(nf_icons.tab_status_line));
     assert!(nf_welcome_text.contains(nf_icons.swatch_dot));
     assert!(nf_welcome_text.contains(nf_icons.toggle_off));

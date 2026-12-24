@@ -1117,8 +1117,8 @@ mod tests {
                 let nf_label = format!("{}{}", nf_icons.tab_prefix(*tab), tab.label());
                 assert_eq!(ar.width, soft_pill_width(&utf8_label, false, utf8_icons));
                 assert_eq!(nr.width, soft_pill_width(&nf_label, true, nf_icons));
-                // 2 cols for "<icon> " + 2 cols for left/right rounded pill caps = +4 cols.
-                assert_eq!(nr.width, ar.width + 4);
+                // 2 cols for "<icon> "; tight rounded pill caps match `" <label> "` width (+0).
+                assert_eq!(nr.width, ar.width + 2);
             }
 
             let mut row1: Vec<Rect> = nf.tab_rects.iter().map(|(_, r)| *r).collect();

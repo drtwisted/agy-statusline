@@ -522,7 +522,7 @@ fn nerd_font_top_bar_tab_and_settings_hit_rects_align_with_rendered_icons() {
     let buf = run_headless_events(&mut app, 120, 35, &[]);
     let text = harness::buffer_text(&buf);
     assert!(text.contains(&format!(
-        "{} {}Status Line {}",
+        "{}{}Status Line{}",
         icons.pill_left,
         icons.tab_prefix(WorkbenchTab::StatusLine),
         icons.pill_right
