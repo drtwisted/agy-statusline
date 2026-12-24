@@ -1,32 +1,23 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+context: |
+  `agy-statusline` is a Rust CLI (`edition = 2024`, `unsafe_code = "deny"`) with an interactive Ratatui workbench TUI under `src/tui/`.
+  For any workbench TUI visual chrome, `AGENTS.md`, `docs/tui-ux-guidelines.md`, and `openspec/specs/tui-rounded-design-system/spec.md` are authoritative.
+  `tui-rounded-design-system` (Option A full rounded + soft pills) explicitly overrides legacy `[Brackets]` phrasing retained as historical record in earlier TUI specs.
+  Standard verification uses `cargo test`, `cargo clippy --all-targets -- -D warnings`, and `openspec validate --specs --strict --report findings`.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
-
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+rules:
+  proposal:
+    - "When touching src/tui/, align visual chrome with the Option A rounded design system (`tui-rounded-design-system`) and avoid reintroducing square-bracket chrome."
+    - "When touching src/tui/, state whether Nerd Font ON/OFF parity, mouse hit rects, and narrow terminal widths are affected."
+  specs:
+    - "When touching src/tui/, specify Option A rounded `╭─╮╰─╯` borders, tight `label + 2` pill caps with `cap_bg` blending, and zero square-bracket chrome rather than legacy `[Label]` syntax."
+    - "When touching src/tui/, require Nerd Font Off PUA-free parity (zero `U+E000..=U+F8FF` codepoints) and exact width/hit-rect alignment across `160x45`..`40x12`."
+    - "When touching src/tui/, specify right-capped selected rows with `lift_selected_row_contrast` and split-edge form rows with dimmed `·` leaders for lists and forms."
+  design:
+    - "When touching src/tui/, reuse shared primitives in `src/tui/style.rs` and `src/tui/icons.rs` (`rounded_block`, `soft_pill_spans_on_bg`, `action_button_slot_spans`, `selected_row_line`, `split_form_row_line`, `TuiIcons`)."
+    - "When touching src/tui/, account for `cap_bg` blending on nested pills, `lift_selected_row_contrast` on `DarkGray` selection bars, and zero-jitter right edges for flush-right controls and modal buttons."
+    - "When touching src/tui/, define deterministic PUA-free UTF-8 rounded fallbacks for every glyph introduced under Nerd Font Off."
+  tasks:
+    - "When touching src/tui/, include headless Ratatui `TestBackend` assertions covering `160x45` through `40x12`, mouse hit-rect alignment, and Nerd Font On vs Off PUA-free parity."
+    - "When touching src/tui/, verify `cargo test`, `cargo clippy --all-targets -- -D warnings`, and relevant `tui::` module tests before ticking checkboxes."
