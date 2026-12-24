@@ -1,0 +1,14 @@
+# Tasks
+
+## 1. Author Agent & TUI UX Documentation
+
+- [x] 1.1 Create concise repo-root `AGENTS.md` (~80–120 lines) containing project overview and verification commands (`cargo test`, `cargo clippy --all-targets -- -D warnings`, `openspec validate --specs --strict --report findings`), the mandatory Option A TUI UX checklist, the historical-spec `[Brackets]` precedence note, the complete helper lookup table for all 16 public `src/tui/style.rs` primitives and all 7 `TuiIcons` entrypoints (`TuiIcons::for_nerd_font`, `tab_icon`, `tab_prefix`, `settings_prefix`, `checkbox`, `toggle_switch`, `row_prefix`), and pointers to `docs/tui-ux-guidelines.md` and `openspec/specs/tui-rounded-design-system/spec.md`; verify `wc -l AGENTS.md` stays within ~80–120 lines and every helper name matches `src/tui/{style,icons}.rs`.
+- [x] 1.2 Create comprehensive `docs/tui-ux-guidelines.md` documenting authoritative spec precedence over legacy `[Brackets]` specs, all 16 `src/tui/style.rs` primitives and 7 `TuiIcons` entrypoints, ASCII before/after layouts (rounded containers, tight `label + 2` pill caps & nested `cap_bg` blending, fixed `label + 4` modal button slots vs compact `label + 2` list action pills, right-capped selected rows, split-edge forms & flush-right checklists with dimmed `·` leaders unselected and clean spaces selected), contrast-lifting & color matrix (`lift_selected_row_contrast`, OFF-state legibility, semantic colors), Nerd Font ON vs OFF PUA-free fallback parity, responsive `160x45`..`40x12` & mouse hit-rect `TestBackend` checklists, and non-destructive live preview / single-undo invariants; verify every documented primitive, glyph, and invariant matches shipped `src/tui/{style,icons}.rs`.
+
+## 2. Doc-to-Code Helper Sync Test & Full Verification
+
+- [x] 2.1 Add `docs_stay_synced_with_public_tui_design_system_helpers` in `#[cfg(test)] mod tests` of `src/tui/style.rs` using `include_str!("../../AGENTS.md")` and `include_str!("../../docs/tui-ux-guidelines.md")` to assert all 16 public `src/tui/style.rs` primitives and all 7 `TuiIcons` entrypoints (`TuiIcons::for_nerd_font`, `tab_icon`, `tab_prefix`, `settings_prefix`, `checkbox`, `toggle_switch`, `row_prefix`) appear in both docs (zero production code changes), and verify `cargo test --lib tui::style`, `cargo test`, and `cargo clippy --all-targets -- -D warnings` pass.
+
+## Workflow follow-up
+
+- After independent Step 2 verification passes, sync `tui-rounded-design-system` delta spec cleanly into `openspec/specs/tui-rounded-design-system/spec.md`, archive `epic-4-rounded-pills-ux-wave-2-phase-2-agents-docs-and-sync-test`, run `decisions.py sync --change epic-4-rounded-pills-ux-wave-2-phase-2-agents-docs-and-sync-test`, tick `2.2` in `openspec/changes/epic-4-rounded-pills-ux-wave-2-tui-ux-guidelines/tasks.md`, and then validate, sync, archive, and sync decisions for parent wave `epic-4-rounded-pills-ux-wave-2-tui-ux-guidelines`.
