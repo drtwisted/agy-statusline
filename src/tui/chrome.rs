@@ -292,12 +292,6 @@ pub fn render_top_strip(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &Work
                     layout.show_tab_icons,
                     icons,
                 ))
-            } else if layout.show_tab_icons {
-                Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(format!(" {tab_label} "), Style::default().fg(Color::Gray)),
-                    Span::raw(" "),
-                ])
             } else {
                 Line::from(Span::styled(
                     format!(" {tab_label} "),
