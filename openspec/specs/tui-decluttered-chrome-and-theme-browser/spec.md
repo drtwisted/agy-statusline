@@ -7,22 +7,22 @@ Defines the Phase 1 decluttered TUI layout and chrome contract: single-row `[1]`
 ## Requirements
 
 ### Requirement: Single-row top navigation bar and breakpoint-free pane borders
-`WorkbenchLayout` and `render_chrome` SHALL allocate Row 0 exclusively to a 1-row `[1]` navigation strip (`[1]`, `Status Line`, `Window Title`, `Themes`, `Host: agy`, dirty indicator `*`, and right-aligned `[Settings]`), shift any optional `F8` degraded banner to Row 1, preserve `[1]`–`[4]` section prefixes, and strip debug breakpoint suffixes (`(Wide Split (3-col))`, etc.) from `[2]` and `[3]` pane borders.
+`WorkbenchLayout` and `render_chrome` SHALL allocate Row 0 to a 1-row `1` navigation strip (`1` focus pill, tabs `Status Line`, `Window Title`, `Themes`, `Host: agy`, dirty `•`, optional overflow badge, and right-aligned `Settings`), using tight `label + 2` rounded caps on solid-fill pills under Nerd Font ON while keeping all hit rects aligned across `160x45` down to `40x12`.
 
 #### Scenario: Verifying 1-row top header, reclaimed workspace rows, and clean pane titles
-- **WHEN** `WorkbenchLayout::compute` and `render_workbench_frame` run at `160x45`, `120x35`, `80x24`, `60x20`, and `40x12`
-- **THEN** `layout.top_strip` occupies `y == 0, height == 1`, `middle_area` starts at `y == 1` (or `y == 2` with degraded banner), `[1]`–`[4]` prefixes appear on all four sections, and `[2]`/`[3]` titles omit breakpoint debug labels
+- **WHEN** `WorkbenchLayout::compute_for_frame` and `render_chrome` run at `160x45`, `120x35`, `80x24`, `60x20`, and `40x12` under `NerdFontMode::On` and `NerdFontMode::Off`
+- **THEN** `layout.top_strip` occupies `y == 0, height == 1`, `middle_area` starts at `y == 1` (or `y == 2` with degraded banner), `1`–`4` focus prefixes appear on all four sections, `2`/`3` titles omit breakpoint debug labels, and solid-fill pills (`1`, active tab, open `Settings`, and badges) render tight `U+E0B6`/`U+E0B4` caps with zero inner spaces when Nerd Font is ON and aligned hit rects in both modes
 
 ### Requirement: Live Preview dock Mock cycle selector and adaptive Title row
-The `[4] Live Preview` dock SHALL host clickable `Mock ‹ Scenario ›` controls, a session-only read-only Reference toggle (`v` or click), and tab-isolated previews: non-`Window Title` tabs SHALL show only Status Line rows and line actions by default, `Window Title` SHALL show only the clickable Title preview, and active Reference (or `[Themes]` auto-reveal on title-affecting scopes) SHALL render a dimmed read-only opposite preview while keeping `middle_area.height >= 3` at `40x12`.
+The `4 Live Preview` dock SHALL host a fixed 22-col full Mock selector (`"Mock: "` + `"‹"` + tight-capped 14-col centered scenario badge + `"›"`), a tight-capped clickable Reference toggle (`Title Ref` / `Bar Ref`, omitting caps only when width `< label + 2`), tight-capped line action buttons (`+Line`, `-Line`, `Clone`, `Clear` and compact forms), and tab-isolated previews while keeping `middle_area.height >= 3` at `40x12`.
 
 #### Scenario: Clicking Mock cycle controls and adapting Title preview across viewport heights
-- **WHEN** the user clicks `mock_next_rect` or `mock_prev_rect` inside `[4]` (or presses `m`/`M`), switches between `Status Line` and `Window Title` tabs, toggles read-only Reference via `v` or click, and renders at `160x45`, `80x24`, `40x16`, and `40x12`
-- **THEN** `app.mock_scenario` advances or rewinds cleanly, `Status Line` shows only Status Line rows when Reference is off and adds a dimmed non-interactive `Ref Title` row when Reference is on, `Window Title` shows only the clickable Title preview when Reference is off and adds a dimmed non-interactive `Ref Bar` row when Reference is on, no `bottom_header` hit rects overlap, and `middle_area.height >= 3` holds across all sizes
+- **WHEN** the user clicks `mock_next_rect` or `mock_prev_rect` inside `4` (or presses `m`/`M`), switches between `Status Line` and `Window Title` tabs, toggles read-only Reference via `v` or click, and renders at `160x45`, `80x24`, `40x16`, and `40x12` under `NerdFontMode::On` and `NerdFontMode::Off`
+- **THEN** `app.mock_scenario` advances or rewinds cleanly with `"High Context"` and `"Tool Confirm"` fitting inside the fixed 14-col tight-capped Mock badge without shifting adjacent arrows or Reference toggle, Reference and line action pills render tight rounded caps when width >= `label + 2` (omitting caps cleanly on 2-col `●R`/`○R`), Window Title strip chips and `PLACE @ N` badges use tight rounded caps, tab previews remain isolated, no `bottom_header` hit rects overlap, and `middle_area.height >= 3` holds across all sizes
 
 #### Scenario: Auto-revealing read-only Title Ref on Themes for title-affecting scopes
-- **WHEN** the user opens `[Themes]`, selects a preset with a paired window title under `Lines + Title` or `Full` scope, and later switches scope to `Lines Only` or switches tabs away from `[Themes]`
-- **THEN** `[4] Live Preview` auto-reveals the dimmed read-only `Ref Title` row with an `(auto)` indicator during staging and automatically collapses it back to the user's manual Reference toggle state upon changing scope or leaving `[Themes]`
+- **WHEN** the user opens `Themes`, selects a preset with a paired window title under `Lines + Title` or `Full` scope, and later switches scope to `Lines Only` or switches tabs away from `Themes`
+- **THEN** `4 Live Preview` auto-reveals the dimmed read-only `Ref Title` row with a tight-capped `● Title Ref (auto)` indicator during staging and automatically collapses it back to the user's manual Reference toggle state upon changing scope or leaving `Themes`
 
 ### Requirement: Centralized 1-cell BMP PUA TuiIcons table and Nerd Font TUI chrome
 The `tui::icons` module SHALL expose `TuiIcons::for_nerd_font(bool)` providing strictly 1-cell BMP Private Use Area (`U+E000`–`U+F8FF`) glyphs for tabs, search, switches (`U+F205`/`U+F204`), check-circles (`U+F058`/`U+F10C`), pill caps (`U+E0B6`/`U+E0B4`), swatch dots, selection pointers, and host status badges when resolved Nerd Font mode is active, and standard UTF-8 rounded glyphs (`(─●)`/`(○─)`, `◉`/`○`, `◐`, `●`, `▸`, `⌕`) when inactive, keeping all mouse hit rects aligned in both modes.
@@ -32,11 +32,18 @@ The `tui::icons` module SHALL expose `TuiIcons::for_nerd_font(bool)` providing s
 - **THEN** every Nerd Font icon in `TuiIcons::for_nerd_font(true)` has `display_width_plain == 1` and lies in the BMP PUA range (or standard geometric symbol range), `NerdFontMode::Off` renders deterministic UTF-8 rounded glyphs without Nerd Font PUA codepoints, `NerdFontMode::On` renders Nerd Font glyphs without border drift, and top-strip and bottom-header mouse hit rects match rendered widths in both modes
 
 ### Requirement: Kind-filtered Themes browser with 5-dot swatches, live Theme BG toggle, and Welcome starter color picker
-The `[Themes]` tab SHALL provide clickable `[All]`, `[Layout]`, `[Color]`, and `[Compound]` filter tabs cycled via `f`/`F` (keeping `h`/`l`/`Left`/`Right`/`s` for apply scope), inline 5-dot palette swatches beside `Color` and `Compound` rows plus expanded palette swatches in `[3] Theme Details`, a live `[BG: Transparent | Solid]` toggle (`b` or click) mutating `use_theme_bg` with undo, and an independent `Starter Color` selector alongside `Starter Preset` in `[Welcome]`.
+The `Themes` tab SHALL render tight-capped active kind filter pills (`All`, `Layout`, `Color`, `Compound`), tight-capped active apply scope pills (`Both`, `Status Line`, `Window Title`), right-capped contrast-lifted selected preset rows with inline 5-dot swatches, and a live `Theme BG` toggle (`b` or click), while preserving the `Starter Color` selector alongside `Starter Preset` in `Welcome`.
 
 #### Scenario: Filtering by kind, inspecting 5-dot swatches, toggling Theme BG, and composing Welcome starters
-- **WHEN** the user cycles `[Themes]` kind filters via `f`/`F` or clicks filter pills, toggles `Theme BG` via `b` or click, highlights a `Color` or `Compound` preset, and chooses both a starter Layout and a starter Color in `[Welcome]`
-- **THEN** the `[Themes]` list filters cleanly to matching `ThemeKind` entries with live counts, inline 5-dot swatches render palette colors using `TuiIcons::swatch_dot`, `b` toggles `config.globals.use_theme_bg` live with undo support, `[3] Theme Details` shows theme kind and palette tokens, and `[Welcome]` composes the chosen starter Layout and Color live behind the modal
+- **WHEN** the user cycles `Themes` kind filters via `f`/`F` or clicks filter pills, toggles `Theme BG` via `b` or click, highlights a `Color` or `Compound` preset, and chooses both a starter Layout and a starter Color in `Welcome` under `NerdFontMode::On` and `NerdFontMode::Off`
+- **THEN** active Themes kind tabs and active scope pills render tight `U+E0B6`/`U+E0B4` caps under Nerd Font ON, selected Themes preset rows render via `selected_row_line` (applying `lift_selected_row_contrast`, preserving 5-dot swatch backgrounds, and placing `U+E0B4` at `width - 1` under Nerd Font ON), `b` toggles `config.globals.use_theme_bg` live with undo support, and all filter/scope/preset hit rects match rendered bounds
+
+### Requirement: Tight rounded caps on Widget Gallery active filter tab and ACTIVE tile badge
+The `Widget Gallery` SHALL render its active category filter chip and any `ACTIVE` tile border badge with tight `U+E0B6`/`U+E0B4` rounded caps under Nerd Font ON and identical `label + 2` width under Nerd Font OFF, keeping `category_rects` aligned with rendered chips.
+
+#### Scenario: Filtering gallery categories and activating a widget tile across Nerd Font modes
+- **WHEN** `render_gallery` renders category filter chips and an active tile in `NerdFontMode::On` versus `NerdFontMode::Off`
+- **THEN** the active category chip and `ACTIVE` border badge emit tight `U+E0B6`/`U+E0B4` caps with zero inner spaces when Nerd Font is ON and `" <label> "` with zero BMP PUA glyphs when OFF, and every `category_rects` hit rect matches its rendered chip width
 
 ### Requirement: Decluttered single-row top navigation bar and clean pane titles
 The workbench TUI SHALL collapse top chrome to a single `[1]` navigation row (containing `[1]`, tab pills for `Status Line`, `Window Title`, `Themes`, and `Host: agy`, dirty indicator `*`, and right-aligned `[Settings]`), preserve `[1]`–`[4]` numeric focus prefixes across all four sections, and remove debug breakpoint suffixes like `(Wide Split (3-col))` from `[2]` and `[3]` borders.
