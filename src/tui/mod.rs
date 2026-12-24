@@ -47,9 +47,10 @@ pub use app::{
     WorkbenchApp, WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
 };
 pub use color_picker::{
-    ASSUMED_DARK_BG_RGB, ASSUMED_LIGHT_FG_RGB, ColorPickerState, ColorPickerTab, ColorPickerTarget,
-    ContrastGrade, ContrastReadout, ContrastSource, Grid256Row, SwatchGroup, SwatchItem,
-    TruecolorFocus,
+    ASSUMED_DARK_BG_RGB, ASSUMED_LIGHT_FG_RGB, ColorPickerLayoutRects, ColorPickerState,
+    ColorPickerTab, ColorPickerTarget, ContrastGrade, ContrastReadout, ContrastSource, Grid256Row,
+    SwatchGroup, SwatchItem, TruecolorFocus, compute_picker_modal_rect, map_hue_slider_click,
+    map_sl_canvas_click, render_color_picker_modal,
 };
 pub use gallery::GalleryState;
 pub use icons::TuiIcons;

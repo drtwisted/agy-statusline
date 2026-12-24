@@ -7,6 +7,9 @@ use crossterm::event::{
 use crate::tui::app::{
     TextCapture, TransferDialogMode, WorkbenchApp, WorkbenchSection, WorkbenchTab,
 };
+use crate::tui::color_picker::{
+    ColorPickerTab, TruecolorFocus, map_hue_slider_click, map_sl_canvas_click,
+};
 use crate::tui::dialogs::{
     commit_dialog_text_capture, handle_dialog_click, handle_dialog_key, handle_dialog_scroll,
     open_help_dialog, open_import_export_dialog, open_quit_guard_dialog,
@@ -62,6 +65,11 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
 
     if app.dialogs.is_open() {
         handle_dialog_key(app, key.code);
+        return;
+    }
+
+    if app.color_picker.open {
+        handle_color_picker_key(app, key, ctrl, alt, shift);
         return;
     }
 
@@ -414,6 +422,11 @@ pub fn handle_mouse_event(app: &mut WorkbenchApp, mouse: MouseEvent) {
         return;
     }
 
+    if app.color_picker.open {
+        handle_color_picker_mouse(app, mouse);
+        return;
+    }
+
     if app.welcome.open {
         app.interaction.pointer_pos = Some((mouse.column, mouse.row));
         match mouse.kind {
@@ -679,6 +692,253 @@ fn handle_scroll_wheel(app: &mut WorkbenchApp, col: u16, row: u16, delta: isize)
             app.selected_line.saturating_sub(delta.unsigned_abs())
         };
         app.select_line(next);
+    }
+}
+
+fn handle_color_picker_key(
+    app: &mut WorkbenchApp,
+    key: KeyEvent,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+) {
+    if app.color_picker.hex_input_active {
+        match key.code {
+            KeyCode::Esc => app.color_picker.cancel_hex_input(),
+            KeyCode::Enter => {
+                if app.color_picker.commit_hex_input() {
+                    app.refresh_color_picker_preview();
+                }
+            }
+            KeyCode::Backspace => app.color_picker.pop_hex_char(),
+            KeyCode::Char(ch) if !ctrl && !alt => app.color_picker.push_hex_char(ch),
+            _ => {}
+        }
+        return;
+    }
+
+    match key.code {
+        KeyCode::Esc => app.cancel_color_picker(),
+        KeyCode::Enter => {
+            app.apply_color_picker();
+        }
+        KeyCode::Char('#') => app.color_picker.begin_hex_input(),
+        KeyCode::Tab => {
+            let next = app.color_picker.active_tab.next();
+            app.color_picker.set_tab(next);
+        }
+        KeyCode::BackTab => {
+            let prev = app.color_picker.active_tab.prev();
+            app.color_picker.set_tab(prev);
+        }
+        KeyCode::Char('1') => app.color_picker.set_tab(ColorPickerTab::Swatches),
+        KeyCode::Char('2') => app.color_picker.set_tab(ColorPickerTab::Grid256),
+        KeyCode::Char('3') => app.color_picker.set_tab(ColorPickerTab::Truecolor),
+        _ => match app.color_picker.active_tab {
+            ColorPickerTab::Swatches => match key.code {
+                KeyCode::Left | KeyCode::Char('h') => {
+                    app.color_picker.move_swatch(-1, 0);
+                    app.refresh_color_picker_preview();
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    app.color_picker.move_swatch(1, 0);
+                    app.refresh_color_picker_preview();
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.color_picker.move_swatch(0, -1);
+                    app.refresh_color_picker_preview();
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.color_picker.move_swatch(0, 1);
+                    app.refresh_color_picker_preview();
+                }
+                _ => {}
+            },
+            ColorPickerTab::Grid256 => match key.code {
+                KeyCode::Left | KeyCode::Char('h') => {
+                    app.color_picker.move_grid256(-1, 0);
+                    app.refresh_color_picker_preview();
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    app.color_picker.move_grid256(1, 0);
+                    app.refresh_color_picker_preview();
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.color_picker.move_grid256(0, -1);
+                    app.refresh_color_picker_preview();
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.color_picker.move_grid256(0, 1);
+                    app.refresh_color_picker_preview();
+                }
+                _ => {}
+            },
+            ColorPickerTab::Truecolor => {
+                if key.code == KeyCode::Char(' ') {
+                    app.color_picker.truecolor_focus = app.color_picker.truecolor_focus.toggle();
+                    return;
+                }
+                let fine = shift || matches!(key.code, KeyCode::Char('H' | 'J' | 'K' | 'L'));
+                match app.color_picker.truecolor_focus {
+                    TruecolorFocus::CanvasSL => match key.code {
+                        KeyCode::Left | KeyCode::Char('h' | 'H') => {
+                            app.color_picker.step_truecolor_sl(-1, 0, fine);
+                            app.refresh_color_picker_preview();
+                        }
+                        KeyCode::Right | KeyCode::Char('l' | 'L') => {
+                            app.color_picker.step_truecolor_sl(1, 0, fine);
+                            app.refresh_color_picker_preview();
+                        }
+                        KeyCode::Up | KeyCode::Char('k' | 'K') => {
+                            app.color_picker.step_truecolor_sl(0, 1, fine);
+                            app.refresh_color_picker_preview();
+                        }
+                        KeyCode::Down | KeyCode::Char('j' | 'J') => {
+                            app.color_picker.step_truecolor_sl(0, -1, fine);
+                            app.refresh_color_picker_preview();
+                        }
+                        _ => {}
+                    },
+                    TruecolorFocus::HueSlider => match key.code {
+                        KeyCode::Left | KeyCode::Down | KeyCode::Char('h' | 'H' | 'j' | 'J') => {
+                            app.color_picker.step_truecolor_hue(-1, fine);
+                            app.refresh_color_picker_preview();
+                        }
+                        KeyCode::Right | KeyCode::Up | KeyCode::Char('l' | 'L' | 'k' | 'K') => {
+                            app.color_picker.step_truecolor_hue(1, fine);
+                            app.refresh_color_picker_preview();
+                        }
+                        _ => {}
+                    },
+                }
+            }
+        },
+    }
+}
+
+fn handle_color_picker_mouse(app: &mut WorkbenchApp, mouse: MouseEvent) {
+    let col = mouse.column;
+    let row = mouse.row;
+    app.interaction.pointer_pos = Some((col, row));
+
+    match mouse.kind {
+        MouseEventKind::ScrollUp => match app.color_picker.active_tab {
+            ColorPickerTab::Swatches => {
+                app.color_picker.move_swatch(0, -1);
+                app.refresh_color_picker_preview();
+            }
+            ColorPickerTab::Grid256 => {
+                app.color_picker.move_grid256(0, -1);
+                app.refresh_color_picker_preview();
+            }
+            ColorPickerTab::Truecolor => {
+                app.color_picker.step_truecolor_hue(-1, false);
+                app.refresh_color_picker_preview();
+            }
+        },
+        MouseEventKind::ScrollDown => match app.color_picker.active_tab {
+            ColorPickerTab::Swatches => {
+                app.color_picker.move_swatch(0, 1);
+                app.refresh_color_picker_preview();
+            }
+            ColorPickerTab::Grid256 => {
+                app.color_picker.move_grid256(0, 1);
+                app.refresh_color_picker_preview();
+            }
+            ColorPickerTab::Truecolor => {
+                app.color_picker.step_truecolor_hue(1, false);
+                app.refresh_color_picker_preview();
+            }
+        },
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if app.color_picker.active_tab == ColorPickerTab::Truecolor {
+                let sl_rect = app.color_picker.layout_rects.sl_canvas_rect;
+                if let Some((s, l)) = map_sl_canvas_click(sl_rect, col, row) {
+                    app.color_picker.truecolor_focus = TruecolorFocus::CanvasSL;
+                    app.color_picker.set_truecolor_sl(s, l);
+                    app.refresh_color_picker_preview();
+                    return;
+                }
+                let hue_rect = app.color_picker.layout_rects.hue_slider_rect;
+                if let Some(h) = map_hue_slider_click(hue_rect, col, row) {
+                    app.color_picker.truecolor_focus = TruecolorFocus::HueSlider;
+                    app.color_picker.set_truecolor_hue(h);
+                    app.refresh_color_picker_preview();
+                }
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            let rects = app.color_picker.layout_rects.clone();
+
+            if rect_contains(rects.close_button_rect, col, row)
+                || rect_contains(rects.cancel_rect, col, row)
+            {
+                app.cancel_color_picker();
+                return;
+            }
+            if rect_contains(rects.apply_rect, col, row) {
+                if app.color_picker.hex_input_active && !app.color_picker.commit_hex_input() {
+                    return;
+                }
+                app.apply_color_picker();
+                return;
+            }
+            if rect_contains(rects.inherit_rect, col, row) {
+                app.inherit_color_picker();
+                return;
+            }
+            if rect_contains(rects.hex_trigger_rect, col, row) {
+                app.color_picker.begin_hex_input();
+                return;
+            }
+
+            for (tab, tab_rect) in rects.tab_rects {
+                if rect_contains(tab_rect, col, row) {
+                    app.color_picker.cancel_hex_input();
+                    app.color_picker.set_tab(tab);
+                    return;
+                }
+            }
+
+            if app.color_picker.hex_input_active {
+                app.color_picker.cancel_hex_input();
+            }
+
+            match app.color_picker.active_tab {
+                ColorPickerTab::Swatches => {
+                    if let Some(&(g_idx, i_idx, _)) = rects
+                        .swatch_rects
+                        .iter()
+                        .find(|(_, _, r)| rect_contains(*r, col, row))
+                    {
+                        app.color_picker.select_swatch(g_idx, i_idx);
+                        app.refresh_color_picker_preview();
+                    }
+                }
+                ColorPickerTab::Grid256 => {
+                    if let Some(&(idx, _)) = rects
+                        .grid_cell_rects
+                        .iter()
+                        .find(|(_, r)| rect_contains(*r, col, row))
+                    {
+                        app.color_picker.select_grid256(idx);
+                        app.refresh_color_picker_preview();
+                    }
+                }
+                ColorPickerTab::Truecolor => {
+                    if let Some((s, l)) = map_sl_canvas_click(rects.sl_canvas_rect, col, row) {
+                        app.color_picker.truecolor_focus = TruecolorFocus::CanvasSL;
+                        app.color_picker.set_truecolor_sl(s, l);
+                        app.refresh_color_picker_preview();
+                    } else if let Some(h) = map_hue_slider_click(rects.hue_slider_rect, col, row) {
+                        app.color_picker.truecolor_focus = TruecolorFocus::HueSlider;
+                        app.color_picker.set_truecolor_hue(h);
+                        app.refresh_color_picker_preview();
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1029,5 +1289,239 @@ mod tests {
         );
         assert_eq!(app.gallery.search_query, "v");
         assert!(!app.show_preview_reference);
+    }
+
+    #[test]
+    fn color_picker_modal_traps_input_live_previews_quick_hex_cancels_and_commits_single_undo() {
+        use crate::config::{BasicColor, ColorSpec};
+        use crate::tui::app::GlobalColorSlot;
+        use crate::tui::color_picker::{ColorPickerTab, ColorPickerTarget};
+
+        let mut app = test_app();
+        let mut terminal = Terminal::new(TestBackend::new(120, 35)).expect("terminal");
+        terminal
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw");
+
+        assert_eq!(app.config.globals.fg, None);
+        assert!(!app.is_dirty());
+        assert_eq!(app.history.undo_len(), 0);
+
+        // Open picker for Global Foreground.
+        app.open_color_picker(
+            ColorPickerTarget::Settings {
+                slot: GlobalColorSlot::Fg,
+                title: "Global Foreground".to_owned(),
+            },
+            None,
+        );
+        terminal
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw open picker");
+
+        // Navigate Swatches -> stages color in effective_preview_config without dirtying app.config.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        );
+        assert_eq!(
+            app.effective_preview_config().globals.fg,
+            Some(ColorSpec::Basic(BasicColor::Red))
+        );
+        assert_eq!(app.config.globals.fg, None);
+        assert!(!app.is_dirty());
+        assert_eq!(app.history.undo_len(), 0);
+
+        // Global hotkeys ('q', ',') are trapped while picker is open.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+        );
+        assert!(!app.should_quit);
+        assert!(app.color_picker.open);
+
+        // Press '#' to enter quick-hex capture; global hotkeys stay suppressed; invalid '#zzz' keeps staged color.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('#'), KeyModifiers::NONE),
+        );
+        assert!(app.color_picker.hex_input_active);
+        for ch in ['z', 'z', 'z'] {
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            );
+        }
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(app.color_picker.hex_input_active);
+        assert!(app.color_picker.hex_error.is_some());
+        assert_eq!(
+            app.color_picker.staged_color(),
+            Some(ColorSpec::Basic(BasicColor::Red))
+        );
+
+        // Cancel hex capture with Esc (stays in modal!), then re-open '#' and commit valid '#a6e3a1'.
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!app.color_picker.hex_input_active);
+        assert!(app.color_picker.open);
+
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('#'), KeyModifiers::NONE),
+        );
+        for ch in ['a', '6', 'e', '3', 'a', '1'] {
+            handle_key_event(
+                &mut app,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            );
+        }
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(!app.color_picker.hex_input_active);
+        assert_eq!(
+            app.effective_preview_config().globals.fg,
+            Some(ColorSpec::Rgb {
+                r: 0xa6,
+                g: 0xe3,
+                b: 0xa1,
+            })
+        );
+        assert_eq!(app.config.globals.fg, None);
+
+        // Esc cancels modal and reverts live preview cleanly with zero undo entries and !is_dirty().
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!app.color_picker.open);
+        assert_eq!(app.effective_preview_config().globals.fg, None);
+        assert_eq!(app.config.globals.fg, None);
+        assert!(!app.is_dirty());
+        assert_eq!(app.history.undo_len(), 0);
+
+        // Re-open, switch tabs via '2' / '3' and mouse clicks, then Enter commits in ONE undoable step.
+        app.open_color_picker(
+            ColorPickerTarget::Settings {
+                slot: GlobalColorSlot::Fg,
+                title: "Global Foreground".to_owned(),
+            },
+            None,
+        );
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+        );
+        assert_eq!(app.color_picker.active_tab, ColorPickerTab::Grid256);
+        terminal
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw grid256");
+
+        // Click xterm-256 cell 196 directly.
+        let (_, cell_196) = app
+            .color_picker
+            .layout_rects
+            .grid_cell_rects
+            .iter()
+            .copied()
+            .find(|(idx, _)| *idx == 196)
+            .expect("cell 196 rect");
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: cell_196.x,
+                row: cell_196.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(app.color_picker.staged_color(), Some(ColorSpec::Ansi256(196)));
+
+        // Switch to Truecolor via tab pill click, click S×L canvas and Hue slider, then Enter to apply.
+        let truecolor_tab_rect = app.color_picker.layout_rects.tab_rects[2].1;
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: truecolor_tab_rect.x + 1,
+                row: truecolor_tab_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(app.color_picker.active_tab, ColorPickerTab::Truecolor);
+        terminal
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw truecolor");
+
+        let sl_rect = app.color_picker.layout_rects.sl_canvas_rect;
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: sl_rect.x + sl_rect.width / 2,
+                row: sl_rect.y + sl_rect.height / 2,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        let hue_rect = app.color_picker.layout_rects.hue_slider_rect;
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: hue_rect.x + hue_rect.width / 3,
+                row: hue_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        let chosen = app.color_picker.staged_color().expect("staged rgb");
+        assert!(matches!(chosen, ColorSpec::Rgb { .. }));
+
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(!app.color_picker.open);
+        assert_eq!(app.config.globals.fg, Some(chosen));
+        assert!(app.is_dirty());
+        assert_eq!(app.history.undo_len(), 1);
+
+        // Ctrl+Z restores the original None in one undo step.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL),
+        );
+        assert_eq!(app.config.globals.fg, None);
+
+        // Redo then open picker and click `( ○ Inherit )` to clear back to None in one undo step.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        );
+        assert_eq!(app.config.globals.fg, Some(chosen));
+        let undo_before_inherit = app.history.undo_len();
+        app.open_color_picker(
+            ColorPickerTarget::Settings {
+                slot: GlobalColorSlot::Fg,
+                title: "Global Foreground".to_owned(),
+            },
+            Some(chosen),
+        );
+        terminal
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw for inherit click");
+        let inherit_rect = app.color_picker.layout_rects.inherit_rect;
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: inherit_rect.x + 1,
+                row: inherit_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(!app.color_picker.open);
+        assert_eq!(app.config.globals.fg, None);
+        assert_eq!(app.history.undo_len(), undo_before_inherit + 1);
     }
 }

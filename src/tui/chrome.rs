@@ -14,6 +14,7 @@ use crate::render::{
 use crate::tui::app::{
     LineAction, PreviewDockMode, WorkbenchApp, WorkbenchSection, WorkbenchTab,
 };
+use crate::tui::color_picker::render_color_picker_modal;
 use crate::tui::dialogs::render_active_dialog;
 use crate::tui::gallery::render_gallery;
 use crate::tui::host_tab::{render_host_details, render_host_pane};
@@ -50,6 +51,9 @@ pub fn render_chrome(frame: &mut Frame<'_>, app: &mut WorkbenchApp, layout: &Wor
     }
     if app.welcome.open {
         render_welcome_window(frame, app, layout.middle_area);
+    }
+    if app.color_picker.open {
+        render_color_picker_modal(frame, app, layout.area, layout.middle_area);
     }
     if app.dialogs.is_open() {
         render_active_dialog(frame, app, layout.area);
@@ -1397,5 +1401,56 @@ mod tests {
         let text = render_to_string(&mut app, 36, 10);
         assert!(text.contains("Terminal too small (36x10)"));
         assert!(text.contains("40x12"));
+    }
+
+    #[test]
+    fn color_picker_modal_keeps_live_preview_uncovered_when_tall_and_expands_at_40x12() {
+        use crate::config::ColorSpec;
+        use crate::tui::app::GlobalColorSlot;
+        use crate::tui::color_picker::{ColorPickerTab, ColorPickerTarget};
+
+        let mut app = WorkbenchApp::new(
+            Config::default(),
+            None,
+            ConfigStatus::DefaultNewFile,
+            RenderOptions::default(),
+        );
+        app.welcome.open = false;
+        app.open_color_picker(
+            ColorPickerTarget::Settings {
+                slot: GlobalColorSlot::Fg,
+                title: "Global Foreground".to_owned(),
+            },
+            Some(ColorSpec::Rgb {
+                r: 0x89,
+                g: 0xb4,
+                b: 0xfa,
+            }),
+        );
+
+        // Across 160x45, 120x35, 80x24, 60x20: middle_area.height >= 12 keeps [4] Live Preview uncovered.
+        for (w, h) in [(160, 45), (120, 35), (80, 24), (60, 20)] {
+            let text = render_to_string(&mut app, w, h);
+            let layout = app.last_layout.as_ref().expect("layout");
+            let modal = app.color_picker.layout_rects.window_rect;
+            assert!(
+                modal.bottom() <= layout.bottom_bar.y,
+                "modal must not overlap [4] Live Preview at {w}x{h}"
+            );
+            assert!(text.contains("4 Live Preview") || text.contains("4 "));
+            assert!(text.contains("Global Foreground"));
+            assert!(text.contains("× Close"));
+        }
+
+        // At 40x12: modal expands cleanly with compact tab labels ("Swatches", "256", "RGB").
+        app.color_picker.set_tab(ColorPickerTab::Truecolor);
+        let compact_text = render_to_string(&mut app, 40, 12);
+        assert_eq!(
+            app.color_picker.layout_rects.window_rect,
+            Rect::new(0, 0, 40, 12)
+        );
+        assert!(compact_text.contains("Swatches"));
+        assert!(compact_text.contains(" 256 "));
+        assert!(compact_text.contains(" RGB "));
     }
 }

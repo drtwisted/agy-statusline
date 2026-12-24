@@ -1,13 +1,19 @@
-//! Pure color math, WCAG 2.1 contrast engine, and 3-tab Visual Color Picker state machine.
-//!
-//! This module is intentionally free of Ratatui rendering and event-loop coupling so all color
-//! conversions, contrast calculations, xterm-256 coordinate bijections, hex parsing, and cursor
-//! navigation remain deterministic and directly unit-testable.
+//! Pure color math, WCAG 2.1 contrast engine, 3-tab Visual Color Picker state machine, and
+//! Option A rounded modal renderer with hit-testing.
 
-use crate::config::{BasicColor, ColorSpec, ThemePalette};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph};
+
+use crate::config::{BasicColor, ColorSpec, Config, ThemePalette};
 use crate::render::color::{ResolvedColorLevel, ansi256_to_rgb, downsample_color, rgb_to_ansi256};
-use crate::tui::app::GlobalColorSlot;
+use crate::render::{display_width_plain, truncate_to_width};
+use crate::tui::app::{GlobalColorSlot, WorkbenchApp};
 use crate::tui::inspector::{BASIC_COLORS, ColorSlot};
+use crate::tui::render_bridge::color_spec_to_ratatui;
+use crate::tui::style::{action_pill_span, rounded_block, soft_pill_spans, soft_pill_width};
 
 /// Assumed dark terminal background (`#1e1e2e`) used for WCAG contrast fallback when editing a
 /// foreground slot with no explicit, global, or theme background color.
@@ -686,6 +692,76 @@ impl TruecolorFocus {
     }
 }
 
+/// Clickable geometry rectangles populated on every [`render_color_picker_modal`] frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorPickerLayoutRects {
+    /// Outer bounding rectangle of the rendered Color Picker modal.
+    pub window_rect: Rect,
+    /// Hit rectangle for the top-right `( × Close )` pill on the modal border.
+    pub close_button_rect: Rect,
+    /// Hit rectangles for the three tab pills (`Swatches`, `256 Grid`, `Truecolor`).
+    pub tab_rects: [(ColorPickerTab, Rect); 3],
+    /// Hit rectangles for visible `Swatches` chips `(group_idx, item_idx, Rect)`.
+    pub swatch_rects: Vec<(usize, usize, Rect)>,
+    /// Hit rectangles for visible `256 Grid` cells `(ansi256_index, Rect)`.
+    pub grid_cell_rects: Vec<(u8, Rect)>,
+    /// Hit rectangle for the `Truecolor` 2D half-block (`▀`) Saturation × Lightness canvas.
+    pub sl_canvas_rect: Rect,
+    /// Hit rectangle for the `Truecolor` 1-row rainbow Hue slider bar.
+    pub hue_slider_rect: Rect,
+    /// Hit rectangle for the footer `( # Hex )` quick-hex trigger pill.
+    pub hex_trigger_rect: Rect,
+    /// Hit rectangle for the footer `( ✓ Apply )` pill.
+    pub apply_rect: Rect,
+    /// Hit rectangle for the footer `( ○ Inherit )` pill.
+    pub inherit_rect: Rect,
+    /// Hit rectangle for the footer `( × Cancel )` pill.
+    pub cancel_rect: Rect,
+}
+
+impl Default for ColorPickerLayoutRects {
+    fn default() -> Self {
+        Self {
+            window_rect: Rect::default(),
+            close_button_rect: Rect::default(),
+            tab_rects: [
+                (ColorPickerTab::Swatches, Rect::default()),
+                (ColorPickerTab::Grid256, Rect::default()),
+                (ColorPickerTab::Truecolor, Rect::default()),
+            ],
+            swatch_rects: Vec::new(),
+            grid_cell_rects: Vec::new(),
+            sl_canvas_rect: Rect::default(),
+            hue_slider_rect: Rect::default(),
+            hex_trigger_rect: Rect::default(),
+            apply_rect: Rect::default(),
+            inherit_rect: Rect::default(),
+            cancel_rect: Rect::default(),
+        }
+    }
+}
+
+impl ColorPickerLayoutRects {
+    /// Resets all hit rectangles before a new render pass.
+    pub fn clear(&mut self) {
+        self.window_rect = Rect::default();
+        self.close_button_rect = Rect::default();
+        self.tab_rects = [
+            (ColorPickerTab::Swatches, Rect::default()),
+            (ColorPickerTab::Grid256, Rect::default()),
+            (ColorPickerTab::Truecolor, Rect::default()),
+        ];
+        self.swatch_rects.clear();
+        self.grid_cell_rects.clear();
+        self.sl_canvas_rect = Rect::default();
+        self.hue_slider_rect = Rect::default();
+        self.hex_trigger_rect = Rect::default();
+        self.apply_rect = Rect::default();
+        self.inherit_rect = Rect::default();
+        self.cancel_rect = Rect::default();
+    }
+}
+
 /// Pure, deterministic state machine for the 3-tab Visual Color Picker modal.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -700,6 +776,10 @@ pub struct ColorPickerState {
     pub original_color: Option<ColorSpec>,
     /// Currently staged color driving non-destructive live preview.
     pub staged_color: Option<ColorSpec>,
+    /// Ephemeral staged [`Config`] preview driving `[4] Live Preview` without dirtying `app.config`.
+    pub staged_preview: Option<Config>,
+    /// Clickable geometry rectangles from the most recent frame draw.
+    pub layout_rects: ColorPickerLayoutRects,
     /// Ordered swatch groups shown in the `Swatches` tab.
     pub swatch_groups: Vec<SwatchGroup>,
     /// Focused swatch group index in [`Self::swatch_groups`].
@@ -733,6 +813,8 @@ impl Default for ColorPickerState {
             active_tab: ColorPickerTab::Swatches,
             original_color: None,
             staged_color: None,
+            staged_preview: None,
+            layout_rects: ColorPickerLayoutRects::default(),
             swatch_groups: build_swatch_groups(None),
             swatch_group_idx: 0,
             swatch_item_idx: 0,
@@ -762,6 +844,8 @@ impl ColorPickerState {
         self.target = Some(target);
         self.original_color = current_color;
         self.staged_color = current_color;
+        self.staged_preview = None;
+        self.layout_rects.clear();
         self.swatch_groups = build_swatch_groups(palette);
         self.swatch_group_idx = 0;
         self.swatch_item_idx = 0;
@@ -783,10 +867,12 @@ impl ColorPickerState {
         }
     }
 
-    /// Closes the modal and clears transient hex input state.
+    /// Closes the modal and clears transient hex input and staged preview state.
     pub fn close(&mut self) {
         self.open = false;
         self.target = None;
+        self.staged_preview = None;
+        self.layout_rects.clear();
         self.hex_input_active = false;
         self.hex_buffer.clear();
         self.hex_error = None;
@@ -1078,6 +1164,884 @@ pub const fn initial_tab_for_color(
             Some(ColorSpec::Ansi256(_)) => ColorPickerTab::Grid256,
             Some(ColorSpec::Basic(_)) | None => ColorPickerTab::Swatches,
         },
+    }
+}
+
+/// Computes the adaptive bounding rectangle for the Visual Color Picker modal.
+///
+/// When `middle_area.height >= 12` (covering `160x45`, `120x35`, `80x24`, and `60x20`), anchors
+/// centered inside `middle_area` so `[4] Live Preview` remains completely uncovered below. When
+/// `middle_area.height < 12` (e.g., `40x12`), expands cleanly over `frame_area`.
+#[must_use]
+pub fn compute_picker_modal_rect(frame_area: Rect, middle_area: Rect) -> Rect {
+    let (host, max_h) = if middle_area.height >= 12 {
+        (middle_area, middle_area.height.clamp(12, 20))
+    } else {
+        (frame_area, frame_area.height.min(18))
+    };
+    let width = host.width.min(84);
+    let height = max_h.min(host.height);
+    let x = host.x.saturating_add(host.width.saturating_sub(width) / 2);
+    let y = host
+        .y
+        .saturating_add(host.height.saturating_sub(height) / 2);
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// Maps a mouse click `(col, row)` inside `sl_canvas_rect` to `(saturation, lightness)` in
+/// `[0.0, 100.0]`, where left→right maps `s = 0..=100` and top→bottom maps `l = 100..=0`.
+#[must_use]
+pub fn map_sl_canvas_click(rect: Rect, col: u16, row: u16) -> Option<(f32, f32)> {
+    if rect.width == 0
+        || rect.height == 0
+        || col < rect.x
+        || col >= rect.right()
+        || row < rect.y
+        || row >= rect.bottom()
+    {
+        return None;
+    }
+    let rel_x = col - rect.x;
+    let rel_y = row - rect.y;
+    let s = if rect.width <= 1 {
+        50.0
+    } else {
+        (f32::from(rel_x) / f32::from(rect.width - 1)) * 100.0
+    };
+    let l = if rect.height <= 1 {
+        50.0
+    } else {
+        100.0 - (f32::from(rel_y) / f32::from(rect.height - 1)) * 100.0
+    };
+    Some((s.clamp(0.0, 100.0), l.clamp(0.0, 100.0)))
+}
+
+/// Maps a mouse click `(col, row)` inside `hue_slider_rect` to Hue in `[0.0, 360.0)`.
+#[must_use]
+pub fn map_hue_slider_click(rect: Rect, col: u16, row: u16) -> Option<f32> {
+    if rect.width == 0
+        || rect.height == 0
+        || col < rect.x
+        || col >= rect.right()
+        || row < rect.y
+        || row >= rect.bottom()
+    {
+        return None;
+    }
+    let rel_x = col - rect.x;
+    let h = if rect.width <= 1 {
+        0.0
+    } else {
+        (f32::from(rel_x) / f32::from(rect.width)) * 360.0
+    };
+    Some(h.rem_euclid(360.0))
+}
+
+/// Renders the Option A rounded 3-tab Visual Color Picker modal and populates
+/// `app.color_picker.layout_rects` for exact mouse hit-testing.
+pub fn render_color_picker_modal(
+    frame: &mut Frame<'_>,
+    app: &mut WorkbenchApp,
+    frame_area: Rect,
+    middle_area: Rect,
+) {
+    if !app.color_picker.open {
+        return;
+    }
+    app.color_picker.layout_rects.clear();
+
+    let window_rect = compute_picker_modal_rect(frame_area, middle_area);
+    if window_rect.width < 10 || window_rect.height < 6 {
+        return;
+    }
+    app.color_picker.layout_rects.window_rect = window_rect;
+
+    frame.render_widget(Clear, window_rect);
+
+    let title = app
+        .color_picker
+        .target
+        .as_ref()
+        .map_or_else(|| " Color Picker ".to_owned(), |t| format!(" {} ", t.title()));
+    let block = rounded_block(
+        title,
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    );
+    let inner = block.inner(window_rect);
+    frame.render_widget(block, window_rect);
+
+    // Top-right soft pill `( × Close )` button on the modal border.
+    let close_span = action_pill_span("\u{00d7} Close", Color::LightRed, true);
+    let close_w = u16::try_from(display_width_plain(close_span.content.as_ref())).unwrap_or(11);
+    if window_rect.width >= close_w.saturating_add(4) {
+        let close_rect = Rect {
+            x: window_rect
+                .right()
+                .saturating_sub(close_w.saturating_add(1)),
+            y: window_rect.y,
+            width: close_w,
+            height: 1,
+        };
+        app.color_picker.layout_rects.close_button_rect = close_rect;
+        frame.render_widget(Paragraph::new(close_span), close_rect);
+    }
+
+    if inner.width == 0 || inner.height < 4 {
+        return;
+    }
+
+    let level = app.resolved_color_level();
+    let icons = app.icons();
+    let reference_colors = app.color_picker_reference_colors();
+
+    // Row 0: Tab strip.
+    let tab_row = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: 1,
+    };
+    render_tab_strip(frame, &mut app.color_picker, tab_row, icons);
+
+    // Bottom 2 rows: Persistent footer (status/WCAG/hex + action pills).
+    let footer_h = 2u16.min(inner.height.saturating_sub(2));
+    let footer_y = inner.bottom().saturating_sub(footer_h);
+    let body_rect = Rect {
+        x: inner.x,
+        y: inner.y.saturating_add(1),
+        width: inner.width,
+        height: footer_y.saturating_sub(inner.y.saturating_add(1)),
+    };
+
+    match app.color_picker.active_tab {
+        ColorPickerTab::Swatches => {
+            render_swatches_body(frame, &mut app.color_picker, body_rect, level);
+        }
+        ColorPickerTab::Grid256 => {
+            render_grid256_body(frame, &mut app.color_picker, body_rect, level);
+        }
+        ColorPickerTab::Truecolor => {
+            render_truecolor_body(frame, &mut app.color_picker, body_rect, level);
+        }
+    }
+
+    let footer_rect = Rect {
+        x: inner.x,
+        y: footer_y,
+        width: inner.width,
+        height: footer_h,
+    };
+    render_picker_footer(
+        frame,
+        &mut app.color_picker,
+        footer_rect,
+        level,
+        reference_colors,
+    );
+}
+
+fn render_tab_strip(
+    frame: &mut Frame<'_>,
+    picker: &mut ColorPickerState,
+    area: Rect,
+    icons: crate::tui::icons::TuiIcons,
+) {
+    let compact = area.width < 44;
+    let mut cursor_x = area.x;
+    for (idx, &tab) in ColorPickerTab::ALL.iter().enumerate() {
+        let label = if compact {
+            tab.compact_label()
+        } else {
+            tab.label()
+        };
+        let pill_w = soft_pill_width(label, false, icons);
+        if cursor_x.saturating_add(pill_w) > area.right() {
+            break;
+        }
+        let active = picker.active_tab == tab;
+        let (fg, bg, bold) = if active {
+            (Color::Black, Color::Cyan, true)
+        } else {
+            (Color::Gray, Color::Reset, false)
+        };
+        let rect = Rect {
+            x: cursor_x,
+            y: area.y,
+            width: pill_w,
+            height: 1,
+        };
+        picker.layout_rects.tab_rects[idx] = (tab, rect);
+        frame.render_widget(
+            Paragraph::new(Line::from(soft_pill_spans(
+                label, fg, bg, bold, false, icons,
+            ))),
+            rect,
+        );
+        cursor_x = cursor_x.saturating_add(pill_w).saturating_add(1);
+    }
+
+    // Subtle right-aligned shortcut hint when horizontal space permits.
+    let hint = "1-3 Tab · # Hex";
+    let hint_w = u16::try_from(display_width_plain(hint)).unwrap_or(0);
+    if area.right() >= cursor_x.saturating_add(hint_w).saturating_add(1) {
+        let hint_rect = Rect {
+            x: area.right().saturating_sub(hint_w),
+            y: area.y,
+            width: hint_w,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(hint, Style::default().fg(Color::DarkGray))),
+            hint_rect,
+        );
+    }
+}
+
+enum SwatchVirtualRow<'a> {
+    Heading(&'a str),
+    Chips(Vec<(usize, usize, u16, u16)>),
+}
+
+fn render_swatches_body(
+    frame: &mut Frame<'_>,
+    picker: &mut ColorPickerState,
+    area: Rect,
+    level: ResolvedColorLevel,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    let mut rows: Vec<SwatchVirtualRow<'_>> = Vec::new();
+    let mut selected_vrow = 0usize;
+    let compact_chips = area.width < 46;
+
+    for (g_idx, group) in picker.swatch_groups.iter().enumerate() {
+        rows.push(SwatchVirtualRow::Heading(group.title));
+        let mut current_row: Vec<(usize, usize, u16, u16)> = Vec::new();
+        let mut cursor_x = 0u16;
+
+        for (i_idx, item) in group.items.iter().enumerate() {
+            let chip_label = swatch_chip_text(&item.label, compact_chips);
+            let chip_w = u16::try_from(display_width_plain(&chip_label))
+                .unwrap_or(4)
+                .min(area.width);
+            if !current_row.is_empty() && cursor_x.saturating_add(chip_w) > area.width {
+                rows.push(SwatchVirtualRow::Chips(current_row));
+                current_row = Vec::new();
+                cursor_x = 0;
+            }
+            if g_idx == picker.swatch_group_idx && i_idx == picker.swatch_item_idx {
+                selected_vrow = rows.len();
+            }
+            current_row.push((g_idx, i_idx, cursor_x, chip_w));
+            cursor_x = cursor_x.saturating_add(chip_w).saturating_add(1);
+        }
+        if !current_row.is_empty() {
+            rows.push(SwatchVirtualRow::Chips(current_row));
+        }
+    }
+
+    let vis_h = usize::from(area.height);
+    let max_scroll = rows.len().saturating_sub(vis_h);
+    let scroll = if selected_vrow >= vis_h {
+        (selected_vrow + 1 - vis_h).min(max_scroll)
+    } else {
+        0
+    };
+
+    for (offset, vrow) in rows.iter().skip(scroll).take(vis_h).enumerate() {
+        let row_y = area.y.saturating_add(u16::try_from(offset).unwrap_or(0));
+        match vrow {
+            SwatchVirtualRow::Heading(title) => {
+                let clipped = truncate_to_width(title, usize::from(area.width));
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        clipped.text,
+                        Style::default()
+                            .fg(Color::DarkGray)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Rect {
+                        x: area.x,
+                        y: row_y,
+                        width: area.width,
+                        height: 1,
+                    },
+                );
+            }
+            SwatchVirtualRow::Chips(chips) => {
+                for &(g_idx, i_idx, rel_x, chip_w) in chips {
+                    let item = &picker.swatch_groups[g_idx].items[i_idx];
+                    let chip_rect = Rect {
+                        x: area.x.saturating_add(rel_x),
+                        y: row_y,
+                        width: chip_w,
+                        height: 1,
+                    };
+                    picker
+                        .layout_rects
+                        .swatch_rects
+                        .push((g_idx, i_idx, chip_rect));
+
+                    let selected =
+                        g_idx == picker.swatch_group_idx && i_idx == picker.swatch_item_idx;
+                    let swatch_color = color_spec_to_ratatui(item.color, level);
+                    let short_name = swatch_short_label(&item.label, compact_chips);
+                    let (bg, text_fg, bold) = if selected {
+                        (Color::Cyan, Color::Black, true)
+                    } else {
+                        (Color::DarkGray, Color::White, false)
+                    };
+                    let dot_style = Style::default()
+                        .fg(swatch_color.unwrap_or(text_fg))
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD);
+                    let mut text_style = Style::default().fg(text_fg).bg(bg);
+                    if bold {
+                        text_style = text_style.add_modifier(Modifier::BOLD);
+                    }
+                    let line = Line::from(vec![
+                        Span::styled(" ", text_style),
+                        Span::styled("\u{25cf}", dot_style),
+                        Span::styled(format!(" {short_name} "), text_style),
+                    ]);
+                    frame.render_widget(Paragraph::new(line), chip_rect);
+                }
+            }
+        }
+    }
+}
+
+fn swatch_short_label(label: &str, compact: bool) -> String {
+    if !compact {
+        return label.to_owned();
+    }
+    let stripped = label.strip_prefix("Bright").unwrap_or(label);
+    let prefix = if label.starts_with("Bright") { "B." } else { "" };
+    let short: String = stripped.chars().take(4).collect();
+    format!("{prefix}{short}")
+}
+
+fn swatch_chip_text(label: &str, compact: bool) -> String {
+    format!(" \u{25cf} {} ", swatch_short_label(label, compact))
+}
+
+fn render_grid256_body(
+    frame: &mut Frame<'_>,
+    picker: &mut ColorPickerState,
+    area: Rect,
+    level: ResolvedColorLevel,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    let cube_cell_w: u16 = if area.width >= 78 { 2 } else { 1 };
+    let sys_cell_w: u16 = if area.width >= 36 { 2 } else { 1 };
+    let gray_cell_w: u16 = if area.width >= 52 { 2 } else { 1 };
+
+    let show_headers = area.height >= 11;
+
+    // Build virtual grid lines: either a section header or a band row (0 = System, 1..=6 = Cube, 7 = Grayscale).
+    enum GridLine {
+        Header(&'static str),
+        Band(u8),
+    }
+
+    let mut lines = Vec::with_capacity(11);
+    if show_headers {
+        lines.push(GridLine::Header("System 0\u{2013}15"));
+    }
+    lines.push(GridLine::Band(0));
+    if show_headers {
+        lines.push(GridLine::Header("6\u{00d7}36 Color Cube 16\u{2013}231"));
+    }
+    for r in 1..=6u8 {
+        lines.push(GridLine::Band(r));
+    }
+    if show_headers {
+        lines.push(GridLine::Header("Grayscale 232\u{2013}255"));
+    }
+    lines.push(GridLine::Band(7));
+
+    let active_band = match grid256_from_index(picker.grid_cursor) {
+        Grid256Row::System(_) => 0u8,
+        Grid256Row::Cube { row, .. } => 1 + row,
+        Grid256Row::Grayscale(_) => 7u8,
+    };
+    let active_line_idx = lines
+        .iter()
+        .position(|l| matches!(l, GridLine::Band(b) if *b == active_band))
+        .unwrap_or(0);
+
+    let vis_h = usize::from(area.height);
+    let max_scroll = lines.len().saturating_sub(vis_h);
+    let scroll = if active_line_idx >= vis_h {
+        (active_line_idx + 1 - vis_h).min(max_scroll)
+    } else {
+        0
+    };
+
+    for (offset, gline) in lines.iter().skip(scroll).take(vis_h).enumerate() {
+        let row_y = area.y.saturating_add(u16::try_from(offset).unwrap_or(0));
+        match *gline {
+            GridLine::Header(title) => {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        title,
+                        Style::default()
+                            .fg(Color::DarkGray)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Rect {
+                        x: area.x,
+                        y: row_y,
+                        width: area.width,
+                        height: 1,
+                    },
+                );
+            }
+            GridLine::Band(band) => {
+                let (count, cell_w) = match band {
+                    0 => (16u8, sys_cell_w),
+                    1..=6 => (36u8, cube_cell_w),
+                    _ => (24u8, gray_cell_w),
+                };
+                let mut spans = Vec::with_capacity(usize::from(count));
+                for col in 0..count {
+                    let cell_x = area.x.saturating_add(u16::from(col) * cell_w);
+                    if cell_x.saturating_add(cell_w) > area.right() {
+                        break;
+                    }
+                    let idx = match band {
+                        0 => grid256_index(Grid256Row::System(col)),
+                        1..=6 => grid256_index(Grid256Row::Cube {
+                            row: band - 1,
+                            col,
+                        }),
+                        _ => grid256_index(Grid256Row::Grayscale(col)),
+                    };
+                    let cell_rect = Rect {
+                        x: cell_x,
+                        y: row_y,
+                        width: cell_w,
+                        height: 1,
+                    };
+                    picker.layout_rects.grid_cell_rects.push((idx, cell_rect));
+
+                    let ratatui_color = color_spec_to_ratatui(ColorSpec::Ansi256(idx), level);
+                    let selected = idx == picker.grid_cursor;
+                    let span = if selected {
+                        let contrast_fg = if relative_luminance(ansi256_to_rgb(idx)) > 0.35 {
+                            Color::Black
+                        } else {
+                            Color::White
+                        };
+                        let glyph = if cell_w == 2 { "\u{25c6} " } else { "\u{25c6}" };
+                        Span::styled(
+                            glyph,
+                            Style::default()
+                                .fg(contrast_fg)
+                                .bg(ratatui_color.unwrap_or(Color::Cyan))
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    } else if let Some(c) = ratatui_color {
+                        let glyph = if cell_w == 2 {
+                            "\u{2588}\u{2588}"
+                        } else {
+                            "\u{2588}"
+                        };
+                        Span::styled(glyph, Style::default().fg(c))
+                    } else {
+                        let glyph = if cell_w == 2 {
+                            "\u{2592}\u{2592}"
+                        } else {
+                            "\u{2592}"
+                        };
+                        Span::styled(glyph, Style::default().fg(Color::DarkGray))
+                    };
+                    spans.push(span);
+                }
+                frame.render_widget(
+                    Paragraph::new(Line::from(spans)),
+                    Rect {
+                        x: area.x,
+                        y: row_y,
+                        width: area.width,
+                        height: 1,
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn render_truecolor_body(
+    frame: &mut Frame<'_>,
+    picker: &mut ColorPickerState,
+    area: Rect,
+    level: ResolvedColorLevel,
+) {
+    if area.width == 0 || area.height < 3 {
+        return;
+    }
+
+    // Reserve bottom 2 rows: Hue slider bar + H/S/L & R/G/B readout.
+    let readout_y = area.bottom().saturating_sub(1);
+    let hue_y = area.bottom().saturating_sub(2);
+    let canvas_h = hue_y.saturating_sub(area.y);
+
+    // 1. 2D half-block (`▀`) Saturation × Lightness spectrum canvas.
+    if canvas_h > 0 {
+        let canvas_rect = Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: canvas_h,
+        };
+        picker.layout_rects.sl_canvas_rect = canvas_rect;
+
+        let w = usize::from(canvas_rect.width);
+        let h_rows = usize::from(canvas_rect.height);
+        let total_sub_rows = (h_rows * 2).max(2);
+        let cur_cx = if w <= 1 {
+            0
+        } else {
+            ((picker.hsl.1 / 100.0) * (w - 1) as f32)
+                .round()
+                .clamp(0.0, (w - 1) as f32) as usize
+        };
+        let cur_cy = if h_rows <= 1 {
+            0
+        } else {
+            (((100.0 - picker.hsl.2) / 100.0) * (h_rows - 1) as f32)
+                .round()
+                .clamp(0.0, (h_rows - 1) as f32) as usize
+        };
+        let canvas_focused = picker.truecolor_focus == TruecolorFocus::CanvasSL;
+
+        for cy in 0..h_rows {
+            let y_top = cy * 2;
+            let y_bot = cy * 2 + 1;
+            let l_top = 100.0 - (y_top as f32 / (total_sub_rows - 1) as f32) * 100.0;
+            let l_bot = 100.0 - (y_bot as f32 / (total_sub_rows - 1) as f32) * 100.0;
+            let mut spans = Vec::with_capacity(w);
+            for cx in 0..w {
+                let s = if w <= 1 {
+                    50.0
+                } else {
+                    (cx as f32 / (w - 1) as f32) * 100.0
+                };
+                if cx == cur_cx && cy == cur_cy {
+                    let (r, g, b) = picker.truecolor_rgb;
+                    let bg = color_spec_to_ratatui(ColorSpec::Rgb { r, g, b }, level)
+                        .unwrap_or(Color::Cyan);
+                    let fg = if relative_luminance((r, g, b)) > 0.35 {
+                        Color::Black
+                    } else {
+                        Color::White
+                    };
+                    let glyph = if canvas_focused { "\u{25c6}" } else { "\u{25cb}" };
+                    spans.push(Span::styled(
+                        glyph,
+                        Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
+                    ));
+                } else {
+                    let (tr, tg, tb) = hsl_to_rgb(picker.hsl.0, s, l_top);
+                    let (br, bg_c, bb) = hsl_to_rgb(picker.hsl.0, s, l_bot);
+                    let top_c = color_spec_to_ratatui(
+                        ColorSpec::Rgb {
+                            r: tr,
+                            g: tg,
+                            b: tb,
+                        },
+                        level,
+                    );
+                    let bot_c = color_spec_to_ratatui(
+                        ColorSpec::Rgb {
+                            r: br,
+                            g: bg_c,
+                            b: bb,
+                        },
+                        level,
+                    );
+                    if let (Some(fg), Some(bg)) = (top_c, bot_c) {
+                        spans.push(Span::styled("\u{2580}", Style::default().fg(fg).bg(bg)));
+                    } else {
+                        spans.push(Span::styled(
+                            "\u{2592}",
+                            Style::default().fg(Color::DarkGray),
+                        ));
+                    }
+                }
+            }
+            frame.render_widget(
+                Paragraph::new(Line::from(spans)),
+                Rect {
+                    x: canvas_rect.x,
+                    y: canvas_rect.y.saturating_add(u16::try_from(cy).unwrap_or(0)),
+                    width: canvas_rect.width,
+                    height: 1,
+                },
+            );
+        }
+    }
+
+    // 2. Interactive rainbow Hue slider bar.
+    let hue_focused = picker.truecolor_focus == TruecolorFocus::HueSlider;
+    let hue_prefix = if hue_focused { "\u{25b8}Hue " } else { " Hue " };
+    let prefix_w = u16::try_from(display_width_plain(hue_prefix)).unwrap_or(5);
+    let slider_w = area.width.saturating_sub(prefix_w);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            hue_prefix,
+            if hue_focused {
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Gray)
+            },
+        )),
+        Rect {
+            x: area.x,
+            y: hue_y,
+            width: prefix_w.min(area.width),
+            height: 1,
+        },
+    );
+
+    if slider_w > 0 {
+        let hue_rect = Rect {
+            x: area.x.saturating_add(prefix_w),
+            y: hue_y,
+            width: slider_w,
+            height: 1,
+        };
+        picker.layout_rects.hue_slider_rect = hue_rect;
+
+        let sw = usize::from(slider_w);
+        let active_col = ((picker.hsl.0 / 360.0) * sw as f32)
+            .floor()
+            .clamp(0.0, (sw.saturating_sub(1)) as f32) as usize;
+        let mut spans = Vec::with_capacity(sw);
+        for x in 0..sw {
+            let hue = (x as f32 / sw as f32) * 360.0;
+            let (r, g, b) = hsl_to_rgb(hue, 100.0, 50.0);
+            let col_color = color_spec_to_ratatui(ColorSpec::Rgb { r, g, b }, level);
+            if x == active_col {
+                let fg = if relative_luminance((r, g, b)) > 0.35 {
+                    Color::Black
+                } else {
+                    Color::White
+                };
+                let marker = if hue_focused { "\u{25c6}" } else { "\u{25b2}" };
+                spans.push(Span::styled(
+                    marker,
+                    Style::default()
+                        .fg(fg)
+                        .bg(col_color.unwrap_or(Color::Cyan))
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else if let Some(c) = col_color {
+                spans.push(Span::styled("\u{2588}", Style::default().fg(c)));
+            } else {
+                spans.push(Span::styled(
+                    "\u{2500}",
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), hue_rect);
+    }
+
+    // 3. H/S/L and R/G/B live readout row.
+    let (h, s, l) = picker.hsl;
+    let (r, g, b) = picker.truecolor_rgb;
+    let focus_hint = if hue_focused { "Space: S\u{00d7}L" } else { "Space: Hue" };
+    let full_readout = format!(
+        "H:{:3.0}\u{00b0} S:{:3.0}% L:{:3.0}%  R:{r:3} G:{g:3} B:{b:3}  ({focus_hint})",
+        h.round(),
+        s.round(),
+        l.round(),
+    );
+    let compact_readout = format!(
+        "H:{:.0}\u{00b0} S:{:.0}% L:{:.0}% RGB:{r},{g},{b}",
+        h.round(),
+        s.round(),
+        l.round(),
+    );
+    let text = if display_width_plain(&full_readout) <= usize::from(area.width) {
+        full_readout
+    } else {
+        truncate_to_width(&compact_readout, usize::from(area.width)).text
+    };
+    frame.render_widget(
+        Paragraph::new(Span::styled(text, Style::default().fg(Color::Gray))),
+        Rect {
+            x: area.x,
+            y: readout_y,
+            width: area.width,
+            height: 1,
+        },
+    );
+}
+
+fn render_picker_footer(
+    frame: &mut Frame<'_>,
+    picker: &mut ColorPickerState,
+    area: Rect,
+    level: ResolvedColorLevel,
+    reference_colors: (Option<ColorSpec>, Option<ColorSpec>, Option<ColorSpec>),
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    // Row 1: live swatch + label + WCAG contrast badge + downsampling notice (or quick-hex capture).
+    let row1 = Rect {
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: 1,
+    };
+    if picker.hex_input_active {
+        let mut spans = vec![
+            Span::styled(
+                "Hex: ",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{}_", picker.hex_buffer),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if let Some(ref err) = picker.hex_error {
+            spans.push(Span::styled(
+                format!(" {err}"),
+                Style::default()
+                    .fg(Color::LightRed)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            spans.push(Span::styled(
+                " (Enter apply \u{00b7} Esc cancel)",
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), row1);
+    } else {
+        let mut spans = Vec::new();
+        if let Some(staged) = picker.staged_color {
+            let swatch_style = match color_spec_to_ratatui(staged, level) {
+                Some(c) => Style::default().fg(c),
+                None => Style::default().fg(Color::DarkGray),
+            };
+            spans.push(Span::styled("\u{2588}\u{2588} ", swatch_style));
+        } else {
+            spans.push(Span::styled(
+                "\u{2591}\u{2591} ",
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+        spans.push(Span::styled(
+            format_color_spec_label(picker.staged_color),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ));
+
+        if let Some(staged) = picker.staged_color {
+            let editing_bg = picker.target.as_ref().is_some_and(ColorPickerTarget::is_bg);
+            let readout = evaluate_contrast(
+                staged,
+                editing_bg,
+                reference_colors.0,
+                reference_colors.1,
+                reference_colors.2,
+            );
+            let grade_color = match readout.grade {
+                ContrastGrade::Aaa => Color::Green,
+                ContrastGrade::Aa => Color::Cyan,
+                ContrastGrade::Large => Color::Yellow,
+                ContrastGrade::Low => Color::LightRed,
+            };
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(
+                format!(
+                    "Aa {:.1}:1 {} ({})",
+                    readout.ratio,
+                    readout.grade.label(),
+                    readout.source.label()
+                ),
+                Style::default()
+                    .fg(grade_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+
+        if let Some(notice) = downsampling_notice(picker.staged_color, level) {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(notice, Style::default().fg(Color::Yellow)));
+        }
+
+        frame.render_widget(Paragraph::new(Line::from(spans)), row1);
+    }
+
+    // Row 2: clickable action soft pills `( # Hex )`, `( ✓ Apply )`, `( ○ Inherit )`, `( × Cancel )`.
+    if area.height >= 2 {
+        let row2_y = area.y.saturating_add(1);
+        let compact = area.width < 48;
+        let pills: [(&str, Color, bool, usize); 4] = if compact {
+            [
+                ("#", Color::Yellow, false, 0),
+                ("\u{2713} Apply", Color::Green, true, 1),
+                ("\u{25cb} Inh", Color::Cyan, false, 2),
+                ("\u{00d7} Esc", Color::LightRed, false, 3),
+            ]
+        } else {
+            [
+                ("# Hex", Color::Yellow, false, 0),
+                ("\u{2713} Apply", Color::Green, true, 1),
+                ("\u{25cb} Inherit", Color::Cyan, false, 2),
+                ("\u{00d7} Cancel", Color::LightRed, false, 3),
+            ]
+        };
+
+        let mut cursor_x = area.x;
+        for (label, fg, bold, slot_idx) in pills {
+            let span = action_pill_span(label, fg, bold);
+            let w = u16::try_from(display_width_plain(span.content.as_ref())).unwrap_or(0);
+            if w == 0 || cursor_x.saturating_add(w) > area.right() {
+                continue;
+            }
+            let rect = Rect {
+                x: cursor_x,
+                y: row2_y,
+                width: w,
+                height: 1,
+            };
+            match slot_idx {
+                0 => picker.layout_rects.hex_trigger_rect = rect,
+                1 => picker.layout_rects.apply_rect = rect,
+                2 => picker.layout_rects.inherit_rect = rect,
+                _ => picker.layout_rects.cancel_rect = rect,
+            }
+            frame.render_widget(Paragraph::new(span), rect);
+            cursor_x = cursor_x.saturating_add(w).saturating_add(1);
+        }
     }
 }
 
@@ -1570,5 +2534,171 @@ mod tests {
         // Inherit clears staged color cleanly
         picker.select_inherit();
         assert_eq!(picker.staged_color(), None);
+    }
+
+    #[test]
+    fn adaptive_modal_rect_and_mouse_coordinate_mappers_behave_deterministically() {
+        // middle_area.height >= 12 anchors inside middle_area (keeping [4] Live Preview uncovered)
+        let frame = Rect::new(0, 0, 120, 35);
+        let middle = Rect::new(0, 1, 120, 26);
+        let rect = compute_picker_modal_rect(frame, middle);
+        assert!(rect.x >= middle.x && rect.right() <= middle.right());
+        assert!(rect.y >= middle.y && rect.bottom() <= middle.bottom());
+        assert_eq!(rect.width, 84);
+        assert_eq!(rect.height, 20);
+
+        // middle_area.height < 12 (40x12) expands across frame_area
+        let small_frame = Rect::new(0, 0, 40, 12);
+        let small_middle = Rect::new(0, 1, 40, 6);
+        let small_rect = compute_picker_modal_rect(small_frame, small_middle);
+        assert_eq!(small_rect, Rect::new(0, 0, 40, 12));
+
+        // S×L canvas linear click mapping
+        let canvas = Rect::new(10, 5, 21, 11);
+        assert_eq!(map_sl_canvas_click(canvas, 9, 5), None);
+        assert_eq!(map_sl_canvas_click(canvas, 10, 5), Some((0.0, 100.0)));
+        assert_eq!(map_sl_canvas_click(canvas, 30, 15), Some((100.0, 0.0)));
+        assert_eq!(map_sl_canvas_click(canvas, 20, 10), Some((50.0, 50.0)));
+
+        // Hue slider linear click mapping
+        let hue_bar = Rect::new(10, 16, 36, 1);
+        assert_eq!(map_hue_slider_click(hue_bar, 10, 15), None);
+        assert_eq!(map_hue_slider_click(hue_bar, 10, 16), Some(0.0));
+        let mid_h = map_hue_slider_click(hue_bar, 28, 16).expect("mid hue");
+        assert!((mid_h - 180.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn headless_modal_renderer_covers_all_tabs_hit_rects_downsampling_and_viewports() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        use crate::config::{ColorLevel, Config, ConfigStatus};
+        use crate::render::RenderOptions;
+        use crate::tui::render_workbench_frame;
+
+        let viewports = [(160, 45), (120, 35), (80, 24), (60, 20), (40, 12)];
+        for (w, h) in viewports {
+            let mut app = WorkbenchApp::new(
+                Config::default(),
+                None,
+                ConfigStatus::DefaultNewFile,
+                RenderOptions::default(),
+            );
+            app.welcome.open = false;
+            app.open_color_picker(
+                ColorPickerTarget::Settings {
+                    slot: GlobalColorSlot::Fg,
+                    title: "Global Foreground".to_owned(),
+                },
+                Some(ColorSpec::Rgb {
+                    r: 0x89,
+                    g: 0xb4,
+                    b: 0xfa,
+                }),
+            );
+
+            for tab in ColorPickerTab::ALL {
+                app.color_picker.set_tab(tab);
+                let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("TestBackend");
+                terminal
+                    .draw(|f| render_workbench_frame(f, &mut app))
+                    .expect("draw picker frame");
+
+                let rects = &app.color_picker.layout_rects;
+                assert!(rects.window_rect.width > 0 && rects.window_rect.height > 0);
+                assert!(rects.close_button_rect.width > 0);
+                assert!(rects.apply_rect.width > 0);
+                assert!(rects.inherit_rect.width > 0);
+                assert!(rects.cancel_rect.width > 0);
+                assert!(rects.hex_trigger_rect.width > 0);
+
+                let buf = terminal.backend().buffer();
+                // Rounded corners on modal frame
+                assert_eq!(buf[(rects.window_rect.x, rects.window_rect.y)].symbol(), "╭");
+                assert_eq!(
+                    buf[(rects.window_rect.right() - 1, rects.window_rect.y)].symbol(),
+                    "╮"
+                );
+                assert_eq!(
+                    buf[(rects.window_rect.x, rects.window_rect.bottom() - 1)].symbol(),
+                    "╰"
+                );
+                assert_eq!(
+                    buf[(rects.window_rect.right() - 1, rects.window_rect.bottom() - 1)].symbol(),
+                    "╯"
+                );
+
+                match tab {
+                    ColorPickerTab::Swatches => {
+                        assert!(!rects.swatch_rects.is_empty());
+                    }
+                    ColorPickerTab::Grid256 => {
+                        assert!(!rects.grid_cell_rects.is_empty());
+                        let cube_cell = rects
+                            .grid_cell_rects
+                            .iter()
+                            .find(|(idx, _)| (16..=231).contains(idx))
+                            .expect("cube cell rect");
+                        let inner_w = rects.window_rect.width.saturating_sub(2);
+                        if inner_w >= 78 {
+                            assert_eq!(cube_cell.1.width, 2, "expected 2-cell cube at {w}x{h}");
+                        } else {
+                            assert_eq!(cube_cell.1.width, 1, "expected 1-cell cube at {w}x{h}");
+                        }
+                    }
+                    ColorPickerTab::Truecolor => {
+                        assert!(rects.sl_canvas_rect.width > 0);
+                        assert!(rects.sl_canvas_rect.height > 0);
+                        assert!(rects.hue_slider_rect.width > 0);
+                    }
+                }
+            }
+        }
+
+        // Verify Basic16 and None (NO_COLOR) downsampling notices render in the modal footer.
+        for (level, expected_text) in [
+            (ColorLevel::Basic16, "↓ Basic16:"),
+            (ColorLevel::None, "NO_COLOR active"),
+        ] {
+            let mut cfg = Config::default();
+            cfg.globals.color_level = level;
+            let mut app = WorkbenchApp::new(
+                cfg,
+                None,
+                ConfigStatus::DefaultNewFile,
+                RenderOptions::default(),
+            );
+            app.welcome.open = false;
+            app.open_color_picker(
+                ColorPickerTarget::Settings {
+                    slot: GlobalColorSlot::Fg,
+                    title: "Global Foreground".to_owned(),
+                },
+                Some(ColorSpec::Rgb {
+                    r: 255,
+                    g: 85,
+                    b: 0,
+                }),
+            );
+            let mut terminal = Terminal::new(TestBackend::new(120, 35)).expect("TestBackend");
+            terminal
+                .draw(|f| render_workbench_frame(f, &mut app))
+                .expect("draw");
+            let buf = terminal.backend().buffer();
+            let text: String = (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                text.contains(expected_text),
+                "expected footer to contain {expected_text:?} for {level:?}"
+            );
+            assert!(text.contains("Aa "), "expected WCAG contrast badge in footer");
+        }
     }
 }

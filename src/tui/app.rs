@@ -9,10 +9,10 @@ use serde_json::{Map, Value};
 
 use crate::cli::CliEnv;
 use crate::config::{
-    Config, ConfigDiagnostic, ConfigDiagnosticKind, ConfigStatus, DEGRADED_CONFIG_BADGE,
+    ColorSpec, Config, ConfigDiagnostic, ConfigDiagnosticKind, ConfigStatus, DEGRADED_CONFIG_BADGE,
     ImportMode, ImportResult, LOCAL_METADATA_KEY, LineConfig, PresetApplyOptions, PresetApplyScope,
-    PresetCatalog, SaveError, SaveOptions, builtin_presets, list_presets, load_config,
-    presets_dir_for_config, save_config,
+    PresetCatalog, SaveError, SaveOptions, ThemePalette, WidgetInstance, builtin_presets,
+    list_presets, load_config, presets_dir_for_config, save_config,
 };
 use crate::host::{
     CommandEnv, HookKind, HostHooksInspection, HostReport, displaced_hooks_sidecar_path,
@@ -21,9 +21,10 @@ use crate::host::{
 use crate::render::{
     RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, ResolvedColorLevel,
 };
+use crate::tui::color_picker::{ColorPickerState, ColorPickerTarget};
 use crate::tui::gallery::GalleryState;
 use crate::tui::icons::TuiIcons;
-use crate::tui::inspector::{ColorPickerMode, InspectorState, InspectorTarget};
+use crate::tui::inspector::{ColorPickerMode, ColorSlot, InspectorState, InspectorTarget};
 use crate::tui::interaction::{InteractionState, TitleHitSpan};
 use crate::tui::layout::WorkbenchLayout;
 use crate::widgets::{MockScenario, WidgetRegistry};
@@ -1101,6 +1102,8 @@ pub struct WorkbenchApp {
     pub inspector: InspectorState,
     /// Dedicated Settings modal window state and hit rects.
     pub settings: SettingsState,
+    /// Shared 3-tab Visual Color Picker modal state and hit rects.
+    pub color_picker: ColorPickerState,
     /// First-run Welcome startup window state and hit rects.
     pub welcome: WelcomeState,
     /// `[Themes]` tab state (`F4`) with non-destructive live preview.
@@ -1188,6 +1191,7 @@ impl WorkbenchApp {
             gallery: GalleryState::default(),
             inspector: InspectorState::default(),
             settings: SettingsState::default(),
+            color_picker: ColorPickerState::default(),
             welcome: WelcomeState::from_prefs(&prefs, welcome_open),
             themes: ThemesState {
                 catalog,
@@ -1309,11 +1313,189 @@ impl WorkbenchApp {
         }
     }
 
+    /// Returns the active [`ThemePalette`] configured on `self.config.globals.palette`, if any.
+    #[must_use]
+    pub fn active_theme_palette(&self) -> Option<&ThemePalette> {
+        self.config.globals.palette.as_ref()
+    }
+
+    /// Opens the shared Visual Color Picker modal for `target` starting from `current`,
+    /// initializing swatches from the active theme palette and staging a live preview immediately.
+    pub fn open_color_picker(&mut self, target: ColorPickerTarget, current: Option<ColorSpec>) {
+        if self.is_text_input_active() {
+            self.cancel_text_capture();
+        }
+        let palette = self.config.globals.palette.clone();
+        let level = self.resolved_color_level();
+        self.color_picker
+            .open(target, current, palette.as_ref(), level);
+        self.refresh_color_picker_preview();
+    }
+
+    /// Rebuilds the ephemeral staged preview [`Config`] for the open Visual Color Picker and
+    /// re-renders `[4] Live Preview` without mutating `self.config`, dirty state, or undo history.
+    pub fn refresh_color_picker_preview(&mut self) {
+        if !self.color_picker.open {
+            self.color_picker.staged_preview = None;
+            return;
+        }
+        let mut preview_cfg = self.config.clone();
+        let staged = self.color_picker.staged_color;
+        if let Some(target) = self.color_picker.target.clone() {
+            apply_color_picker_target_to_config(
+                &mut preview_cfg,
+                &self.inspector.target,
+                &target,
+                staged,
+            );
+        }
+        self.color_picker.staged_preview = Some(preview_cfg);
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+        self.refresh_previews(width);
+    }
+
+    /// Commits the staged color from the Visual Color Picker modal in a single undoable mutation
+    /// (or closes cleanly with zero undo entries if the color is unchanged).
+    pub fn apply_color_picker(&mut self) -> bool {
+        if !self.color_picker.open {
+            return false;
+        }
+        let target = self.color_picker.target.clone();
+        let staged = self.color_picker.staged_color;
+        let original = self.color_picker.original_color;
+        self.color_picker.close();
+
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+
+        if staged == original {
+            self.refresh_previews(width);
+            return false;
+        }
+
+        let changed = match target {
+            Some(ColorPickerTarget::Settings { slot, .. }) => self.mutate_config(|cfg| match slot {
+                GlobalColorSlot::Fg => cfg.globals.fg = staged,
+                GlobalColorSlot::Bg => cfg.globals.bg = staged,
+            }),
+            Some(ColorPickerTarget::Inspector { slot, .. }) => match self.inspector.target.clone() {
+                Some(InspectorTarget::GalleryWidget { widget_type }) => {
+                    if self.inspector.draft_widget.widget_type != widget_type {
+                        self.inspector.draft_widget = WidgetInstance::new(widget_type);
+                    }
+                    let before = self.inspector.draft_widget.clone();
+                    apply_color_slot_to_widget(&mut self.inspector.draft_widget, &slot, staged);
+                    self.inspector.draft_widget != before
+                }
+                Some(InspectorTarget::StatusLineWidget {
+                    line_index,
+                    widget_index,
+                }) => self.mutate_config(|cfg| {
+                    if let Some(inst) = cfg
+                        .lines
+                        .get_mut(line_index)
+                        .and_then(|l| l.widgets.get_mut(widget_index))
+                    {
+                        apply_color_slot_to_widget(inst, &slot, staged);
+                    }
+                }),
+                Some(InspectorTarget::TitleWidget { widget_index }) => self.mutate_config(|cfg| {
+                    if let Some(inst) = cfg.title.widgets.get_mut(widget_index) {
+                        apply_color_slot_to_widget(inst, &slot, staged);
+                    }
+                }),
+                Some(InspectorTarget::TitleSettings) | None => false,
+            },
+            None => false,
+        };
+
+        self.refresh_previews(width);
+        changed
+    }
+
+    /// Clears the active Visual Color Picker target to `None` (`Inherit`) as a single undoable edit.
+    pub fn inherit_color_picker(&mut self) -> bool {
+        if !self.color_picker.open {
+            return false;
+        }
+        self.color_picker.select_inherit();
+        self.apply_color_picker()
+    }
+
+    /// Cancels the Visual Color Picker modal and immediately restores `[4] Live Preview` without
+    /// modifying `self.config`, dirty state, or undo history.
+    pub fn cancel_color_picker(&mut self) {
+        if !self.color_picker.open {
+            return;
+        }
+        self.color_picker.close();
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+        self.refresh_previews(width);
+    }
+
+    /// Returns `(explicit_opposite, global_opposite, theme_opposite)` for WCAG 2.1 contrast
+    /// evaluation of the currently open Visual Color Picker target.
+    #[must_use]
+    pub fn color_picker_reference_colors(
+        &self,
+    ) -> (Option<ColorSpec>, Option<ColorSpec>, Option<ColorSpec>) {
+        let editing_bg = self
+            .color_picker
+            .target
+            .as_ref()
+            .is_some_and(ColorPickerTarget::is_bg);
+        let theme_opposite = self.config.globals.palette.as_ref().and_then(|pal| {
+            if editing_bg { pal.fg } else { pal.bg }
+        });
+        let global_opposite = if editing_bg {
+            self.config.globals.fg
+        } else {
+            self.config.globals.bg
+        };
+        let explicit_opposite = match self.color_picker.target.as_ref() {
+            Some(ColorPickerTarget::Inspector { .. }) => {
+                let widget = match self.inspector.target.as_ref() {
+                    Some(InspectorTarget::StatusLineWidget {
+                        line_index,
+                        widget_index,
+                    }) => self
+                        .config
+                        .lines
+                        .get(*line_index)
+                        .and_then(|l| l.widgets.get(*widget_index)),
+                    Some(InspectorTarget::TitleWidget { widget_index }) => {
+                        self.config.title.widgets.get(*widget_index)
+                    }
+                    Some(InspectorTarget::GalleryWidget { .. }) => Some(&self.inspector.draft_widget),
+                    Some(InspectorTarget::TitleSettings) | None => None,
+                };
+                widget.and_then(|inst| if editing_bg { inst.fg } else { inst.bg })
+            }
+            Some(ColorPickerTarget::Settings { .. }) | None => None,
+        };
+        (explicit_opposite, global_opposite, theme_opposite)
+    }
+
     /// Returns the configuration that should drive the live Bottom Status Line and Top Window Title
-    /// previews (staged Welcome/Themes live preview when active, otherwise `&self.config`).
+    /// previews (staged Color Picker / Welcome / Themes live preview when active, otherwise
+    /// `&self.config`).
     #[must_use]
     pub fn effective_preview_config(&self) -> &Config {
-        effective_preview_config_ref(&self.config, self.active_tab, &self.welcome, &self.themes)
+        effective_preview_config_ref(
+            &self.config,
+            self.active_tab,
+            &self.color_picker,
+            &self.welcome,
+            &self.themes,
+        )
     }
 
     /// Returns `[PREVIEW: <name>]` when a non-destructive Welcome or `[Themes]` preview is staged.
@@ -1795,6 +1977,7 @@ impl WorkbenchApp {
         let cfg = effective_preview_config_ref(
             &self.config,
             self.active_tab,
+            &self.color_picker,
             &self.welcome,
             &self.themes,
         );
@@ -1869,9 +2052,15 @@ impl WorkbenchApp {
 fn effective_preview_config_ref<'a>(
     config: &'a Config,
     active_tab: WorkbenchTab,
+    color_picker: &'a ColorPickerState,
     welcome: &'a WelcomeState,
     themes: &'a ThemesState,
 ) -> &'a Config {
+    if color_picker.open
+        && let Some(ref staged) = color_picker.staged_preview
+    {
+        return staged;
+    }
     if welcome.open
         && let Some((_, ref staged)) = welcome.staged_preview
     {
@@ -1883,6 +2072,62 @@ fn effective_preview_config_ref<'a>(
         return staged;
     }
     config
+}
+
+fn apply_color_picker_target_to_config(
+    cfg: &mut Config,
+    inspector_target: &Option<InspectorTarget>,
+    picker_target: &ColorPickerTarget,
+    value: Option<ColorSpec>,
+) {
+    match picker_target {
+        ColorPickerTarget::Settings { slot, .. } => match slot {
+            GlobalColorSlot::Fg => cfg.globals.fg = value,
+            GlobalColorSlot::Bg => cfg.globals.bg = value,
+        },
+        ColorPickerTarget::Inspector { slot, .. } => match inspector_target {
+            Some(InspectorTarget::StatusLineWidget {
+                line_index,
+                widget_index,
+            }) => {
+                if let Some(inst) = cfg
+                    .lines
+                    .get_mut(*line_index)
+                    .and_then(|l| l.widgets.get_mut(*widget_index))
+                {
+                    apply_color_slot_to_widget(inst, slot, value);
+                }
+            }
+            Some(InspectorTarget::TitleWidget { widget_index }) => {
+                if let Some(inst) = cfg.title.widgets.get_mut(*widget_index) {
+                    apply_color_slot_to_widget(inst, slot, value);
+                }
+            }
+            Some(InspectorTarget::GalleryWidget { .. } | InspectorTarget::TitleSettings) | None => {
+            }
+        },
+    }
+}
+
+fn apply_color_slot_to_widget(
+    inst: &mut WidgetInstance,
+    slot: &ColorSlot,
+    value: Option<ColorSpec>,
+) {
+    match slot {
+        ColorSlot::Fg => inst.fg = value,
+        ColorSlot::Bg => inst.bg = value,
+        ColorSlot::Option { key } => match value {
+            Some(color) => {
+                if let Ok(json_val) = serde_json::to_value(color) {
+                    inst.options.insert(key.clone(), json_val);
+                }
+            }
+            None => {
+                inst.options.remove(key);
+            }
+        },
+    }
 }
 
 fn sidecar_path_for_config(config_path: &Path) -> PathBuf {
