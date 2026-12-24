@@ -506,6 +506,7 @@ impl CliEnv {
             columns_env: self.get_env_string("COLUMNS"),
             nerd_font_override: None,
             nerd_font_detected: env_override.or(self.nerd_font_detected),
+            edit_mode: false,
         }
     }
 }

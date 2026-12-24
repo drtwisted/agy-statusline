@@ -34,6 +34,10 @@ pub struct RenderOptions {
     /// Host OS Nerd Font detection result used when `globals.nerd_font == NerdFontMode::Auto`.
     /// `None` in [`RenderOptions::default()`] (resolving `Auto` to `false` deterministically).
     pub nerd_font_detected: Option<bool>,
+    /// Opt-in workbench Edit mode rendering: exposes clickable expanding `flex_spacer` guides,
+    /// dimmed hidden-widget ghost chips, and dimmed explicit `separator` chips with genuine
+    /// [`WidgetHitSpan`]s. Defaults to `false` (preserving piped CLI output untouched).
+    pub edit_mode: bool,
 }
 
 impl RenderOptions {
@@ -50,6 +54,7 @@ impl RenderOptions {
             columns_env: std::env::var("COLUMNS").ok(),
             nerd_font_override: None,
             nerd_font_detected: Some(detect_nerd_font_cached()),
+            edit_mode: false,
         }
     }
 
@@ -99,6 +104,13 @@ impl RenderOptions {
     #[must_use]
     pub const fn with_nerd_font_detected(mut self, detected: bool) -> Self {
         self.nerd_font_detected = Some(detected);
+        self
+    }
+
+    /// Enables or disables workbench Edit mode placeholder rendering.
+    #[must_use]
+    pub const fn with_edit_mode(mut self, enabled: bool) -> Self {
+        self.edit_mode = enabled;
         self
     }
 
@@ -533,6 +545,9 @@ mod tests {
         assert_eq!(opts.columns_env, None);
         assert_eq!(opts.nerd_font_override, None);
         assert_eq!(opts.nerd_font_detected, None);
+        assert!(!opts.edit_mode);
+        assert!(!RenderOptions::from_env().edit_mode);
+        assert!(opts.clone().with_edit_mode(true).edit_mode);
 
         let globals = GlobalConfig::default();
         assert_eq!(

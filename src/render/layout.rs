@@ -3,12 +3,13 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::config::{
-    CenterMode, ColorSpec, Config, GlobalConfig, HideCondition, MergeMode, WidgetInstance,
-    widget_ids,
+    BasicColor, CenterMode, ColorSpec, Config, GlobalConfig, HideCondition, MergeMode,
+    WidgetInstance, widget_ids,
 };
 use crate::ingest::RenderContext;
 use crate::render::caps::{
     CapSide, ResolvedCap, resolve_cap_fg, resolve_cap_for_slot, resolve_cap_symbol,
+    sanitize_symbol,
 };
 use crate::render::pipeline::{
     NoopPostProcessor, RenderOptions, RenderPostProcessor, RenderedLine, RenderedStatusLine,
@@ -26,6 +27,14 @@ use crate::widgets::{
 };
 
 const DEFAULT_WIDGET_PRIORITY: u8 = 128;
+const UNBOUNDED_EDIT_FLEX_WIDTH: usize = 12;
+
+const EDIT_GHOST_STYLE: ResolvedStyle = ResolvedStyle {
+    fg: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
+    bg: None,
+    bold: false,
+    dim: true,
+};
 
 /// Renders all configured status lines using [`StandardSeparatorRenderer`] and
 /// [`NoopPostProcessor`].
@@ -93,6 +102,8 @@ pub fn render_status_line_with_hooks(
 
 enum EvaluatedKind {
     Content(RenderedSegment),
+    /// Edit-mode dimmed ghost chip for a `Hidden`/empty widget or explicit `separator`.
+    EditGhost(String),
     ExplicitSeparator(RenderedSegment),
     FlexSpacer,
 }
@@ -107,6 +118,13 @@ struct EvaluatedToken<'a> {
 
 impl EvaluatedToken<'_> {
     const fn is_content(&self) -> bool {
+        matches!(
+            self.kind,
+            EvaluatedKind::Content(_) | EvaluatedKind::EditGhost(_)
+        )
+    }
+
+    const fn is_real_content(&self) -> bool {
         matches!(self.kind, EvaluatedKind::Content(_))
     }
 
@@ -145,6 +163,7 @@ struct NormalizedContent<'a> {
     caps_stripped: bool,
     merged_with_prev: bool,
     truncated: bool,
+    is_edit_ghost: bool,
 }
 
 impl NormalizedContent<'_> {
@@ -154,12 +173,26 @@ impl NormalizedContent<'_> {
             + self.content_width
             + self.trailing_cap_width
     }
+
+    fn has_leading_space(&self) -> bool {
+        self.leading_cap.is_none()
+            && (self.padding.left > 0
+                || self.spans.first().is_some_and(|s| s.text.starts_with(' ')))
+    }
+
+    fn has_trailing_space(&self) -> bool {
+        self.trailing_cap.is_none()
+            && (self.padding.right > 0 || self.spans.last().is_some_and(|s| s.text.ends_with(' ')))
+    }
 }
 
 enum NormalizedItem<'a> {
     Content(NormalizedContent<'a>),
     Separator(ResolvedSeparator),
-    FlexSpacer,
+    FlexSpacer {
+        widget_index: usize,
+        instance: &'a WidgetInstance,
+    },
 }
 
 struct NormalizedLine<'a> {
@@ -188,10 +221,18 @@ fn layout_single_line(
     separator_renderer: &dyn SeparatorRenderer,
 ) -> RenderedLine {
     let nerd_font = options.resolve_nerd_font(&config.globals);
+    let edit_mode = options.edit_mode;
     let mut tokens = evaluate_line_widgets(widgets, config, ctx, registry, options);
-    let mut norm = normalize_tokens(line_index, &tokens, config, nerd_font, separator_renderer);
+    let mut norm = normalize_tokens(
+        line_index,
+        &tokens,
+        config,
+        nerd_font,
+        edit_mode,
+        separator_renderer,
+    );
 
-    if norm.content_count == 0 {
+    if norm.content_count == 0 && !(edit_mode && norm.flex_count > 0) {
         return RenderedLine::empty(line_index);
     }
 
@@ -203,36 +244,50 @@ fn layout_single_line(
             None,
             &config.globals,
             nerd_font,
+            edit_mode,
         );
     };
 
-    // Stage 2: Hide lowest-priority content widgets (highest numeric priority first,
-    // tie-breaking right-to-left) while keeping at least one surviving content widget.
+    // Stage 2: Hide lowest-priority content widgets (dropping edit-only ghost chips before
+    // real visible widgets, then highest numeric priority first, tie-breaking right-to-left)
+    // while keeping at least one surviving content widget.
     while norm.content_count > 1 && norm.content_and_sep_width > max_width {
-        let Some((victim_token_pos, _)) = norm
+        let Some((victim_token_pos, victim_is_ghost)) = norm
             .items
             .iter()
             .filter_map(|item| match item {
                 NormalizedItem::Content(c) => Some((
                     c.token_pos,
+                    c.is_edit_ghost,
                     (
+                        c.is_edit_ghost,
                         c.instance.priority.unwrap_or(DEFAULT_WIDGET_PRIORITY),
                         c.widget_index,
                     ),
                 )),
-                NormalizedItem::Separator(_) | NormalizedItem::FlexSpacer => None,
+                NormalizedItem::Separator(_) | NormalizedItem::FlexSpacer { .. } => None,
             })
-            .max_by_key(|&(_, key)| key)
+            .max_by_key(|&(_, _, key)| key)
+            .map(|(pos, is_ghost, _)| (pos, is_ghost))
         else {
             break;
         };
 
         tokens[victim_token_pos].active = false;
         let mut remaining_content = norm.content_count - 1;
-        cascade_merge_target_hidden(&mut tokens, victim_token_pos, &mut remaining_content);
+        if !victim_is_ghost {
+            cascade_merge_target_hidden(&mut tokens, victim_token_pos, &mut remaining_content);
+        }
 
-        norm = normalize_tokens(line_index, &tokens, config, nerd_font, separator_renderer);
-        if norm.content_count == 0 {
+        norm = normalize_tokens(
+            line_index,
+            &tokens,
+            config,
+            nerd_font,
+            edit_mode,
+            separator_renderer,
+        );
+        if norm.content_count == 0 && !(edit_mode && norm.flex_count > 0) {
             return RenderedLine::empty(line_index);
         }
     }
@@ -249,6 +304,7 @@ fn layout_single_line(
             Some(max_width),
             &config.globals,
             nerd_font,
+            edit_mode,
         );
     }
 
@@ -259,6 +315,7 @@ fn layout_single_line(
         Some(max_width),
         &config.globals,
         nerd_font,
+        edit_mode,
     )
 }
 
@@ -272,6 +329,7 @@ fn evaluate_line_widgets<'a>(
     let mut tokens = Vec::with_capacity(widgets.len());
     let mut prev_hidden = false;
     let nerd_font = options.resolve_nerd_font(&config.globals);
+    let edit_mode = options.edit_mode;
 
     for (widget_index, instance) in widgets.iter().enumerate() {
         let eval = RenderEvalOptions {
@@ -289,6 +347,17 @@ fn evaluate_line_widgets<'a>(
                 if instance.widget_type != widget_ids::SEPARATOR {
                     prev_hidden = true;
                 }
+                if edit_mode {
+                    tokens.push(EvaluatedToken {
+                        widget_index,
+                        instance,
+                        category,
+                        kind: EvaluatedKind::EditGhost(format_edit_ghost_label(
+                            &instance.widget_type,
+                        )),
+                        active: true,
+                    });
+                }
             }
             WidgetOutput::FlexSpacer => {
                 prev_hidden = false;
@@ -301,35 +370,138 @@ fn evaluate_line_widgets<'a>(
                 });
             }
             WidgetOutput::Visible(segment) => {
-                if segment.is_empty() {
-                    if !segment.is_separator && instance.widget_type != widget_ids::SEPARATOR {
-                        prev_hidden = true;
+                if segment.is_separator || instance.widget_type == widget_ids::SEPARATOR {
+                    if edit_mode {
+                        tokens.push(EvaluatedToken {
+                            widget_index,
+                            instance,
+                            category,
+                            kind: EvaluatedKind::EditGhost(format_edit_ghost_label(
+                                widget_ids::SEPARATOR,
+                            )),
+                            active: true,
+                        });
+                    } else if !segment.is_empty() {
+                        tokens.push(EvaluatedToken {
+                            widget_index,
+                            instance,
+                            category,
+                            kind: EvaluatedKind::ExplicitSeparator(segment),
+                            active: true,
+                        });
                     }
                     continue;
                 }
-                if segment.is_separator {
-                    tokens.push(EvaluatedToken {
-                        widget_index,
-                        instance,
-                        category,
-                        kind: EvaluatedKind::ExplicitSeparator(segment),
-                        active: true,
-                    });
-                } else {
-                    prev_hidden = false;
-                    tokens.push(EvaluatedToken {
-                        widget_index,
-                        instance,
-                        category,
-                        kind: EvaluatedKind::Content(segment),
-                        active: true,
-                    });
+                if segment.is_empty() {
+                    prev_hidden = true;
+                    if edit_mode {
+                        tokens.push(EvaluatedToken {
+                            widget_index,
+                            instance,
+                            category,
+                            kind: EvaluatedKind::EditGhost(format_edit_ghost_label(
+                                &instance.widget_type,
+                            )),
+                            active: true,
+                        });
+                    }
+                    continue;
                 }
+                prev_hidden = false;
+                tokens.push(EvaluatedToken {
+                    widget_index,
+                    instance,
+                    category,
+                    kind: EvaluatedKind::Content(segment),
+                    active: true,
+                });
             }
         }
     }
 
     tokens
+}
+
+fn format_edit_ghost_label(widget_type: &str) -> String {
+    let short = match widget_type {
+        widget_ids::AGENT_STATE => "state",
+        widget_ids::TOOL_CONFIRMATION => "confirm",
+        widget_ids::MODEL => "model",
+        widget_ids::CONTEXT_WINDOW => "ctx",
+        widget_ids::CONTEXT_BAR => "ctx_bar",
+        widget_ids::TOKENS => "tokens",
+        widget_ids::QUOTA => "quota",
+        widget_ids::COST => "cost",
+        widget_ids::ACTIVITY => "activity",
+        widget_ids::MODES => "modes",
+        widget_ids::SESSION_INFO => "session",
+        widget_ids::CWD => "cwd",
+        widget_ids::TERMINAL_WIDTH => "width",
+        widget_ids::SESSION_CLOCK => "clock",
+        widget_ids::GIT_STATUS => "git",
+        widget_ids::GIT_WORKTREE => "worktree",
+        widget_ids::GIT_REMOTE => "remote",
+        widget_ids::CUSTOM_TEXT => "text",
+        widget_ids::SEPARATOR => "sep",
+        widget_ids::FLEX_SPACER => "flex",
+        widget_ids::LINK => "link",
+        widget_ids::MEMORY => "mem",
+        widget_ids::SUBAGENTS => "subagents",
+        widget_ids::TASKS => "tasks",
+        widget_ids::CYCLE_MODE => "cycle",
+        widget_ids::SANDBOX => "sandbox",
+        widget_ids::VIM_MODE => "vim",
+        widget_ids::CONVERSATION_TITLE => "title",
+        widget_ids::ACCOUNT => "account",
+        widget_ids::CLI_VERSION => "version",
+        widget_ids::GIT_BRANCH => "branch",
+        widget_ids::GIT_CHANGES => "changes",
+        widget_ids::CUSTOM_SYMBOL => "symbol",
+        other => {
+            let clean: String = sanitize_symbol(other)
+                .chars()
+                .filter(|&c| !('\u{e000}'..='\u{f8ff}').contains(&c))
+                .take(10)
+                .collect();
+            let trimmed = clean.trim();
+            return if trimmed.is_empty() {
+                "\u{25cc} widget".to_owned()
+            } else {
+                format!("\u{25cc} {trimmed}")
+            };
+        }
+    };
+    format!("\u{25cc} {short}")
+}
+
+fn format_flex_guide(width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if width >= 12 {
+        let dashes = width - 8; // 1 ('⇠') + 6 (" flex ") + 1 ('⇢')
+        let left = dashes / 2;
+        let right = dashes - left;
+        format!(
+            "\u{21e0}{} flex {}\u{21e2}",
+            "\u{2500}".repeat(left),
+            "\u{2500}".repeat(right)
+        )
+    } else if width >= 5 {
+        let dashes = width - 3; // 1 ('⇠') + 1 ('↔') + 1 ('⇢')
+        let left = dashes / 2;
+        let right = dashes - left;
+        format!(
+            "\u{21e0}{}\u{2194}{}\u{21e2}",
+            "\u{2500}".repeat(left),
+            "\u{2500}".repeat(right)
+        )
+    } else {
+        let spaces = width - 1;
+        let left = spaces / 2;
+        let right = spaces - left;
+        format!("{}\u{2194}{}", " ".repeat(left), " ".repeat(right))
+    }
 }
 
 fn cascade_merge_target_hidden(
@@ -348,7 +520,7 @@ fn cascade_merge_target_hidden(
             .contains(&HideCondition::MergeTargetHidden)
         {
             match token.kind {
-                EvaluatedKind::Content(_) => {
+                EvaluatedKind::Content(_) | EvaluatedKind::EditGhost(_) => {
                     if *remaining_content > 1 {
                         token.active = false;
                         *remaining_content -= 1;
@@ -371,6 +543,7 @@ fn normalize_tokens<'a>(
     tokens: &[EvaluatedToken<'a>],
     config: &'a Config,
     nerd_font: bool,
+    edit_mode: bool,
     separator_renderer: &dyn SeparatorRenderer,
 ) -> NormalizedLine<'a> {
     let active_positions: Vec<usize> = tokens
@@ -380,7 +553,8 @@ fn normalize_tokens<'a>(
         .collect();
 
     let has_content = active_positions.iter().any(|&pos| tokens[pos].is_content());
-    if !has_content {
+    let has_edit_flex = edit_mode && active_positions.iter().any(|&pos| tokens[pos].is_flex());
+    if !has_content && !has_edit_flex {
         return NormalizedLine {
             items: Vec::new(),
             content_count: 0,
@@ -436,35 +610,40 @@ fn normalize_tokens<'a>(
         }
     }
 
-    // Prune trailing FlexSpacers (no surviving Content token after them) and collapse
-    // consecutive FlexSpacers into a single FlexSpacer.
-    let Some(last_content_slot) = kept_positions
-        .iter()
-        .rposition(|&pos| tokens[pos].is_content())
-    else {
-        return NormalizedLine {
-            items: Vec::new(),
-            content_count: 0,
-            flex_count: 0,
-            content_and_sep_width: 0,
+    // In In-Use mode, prune trailing FlexSpacers (no surviving Content token after them) and
+    // collapse consecutive FlexSpacers into a single FlexSpacer. In Edit mode, preserve every
+    // FlexSpacer so all configured flex guides remain visible and clickable.
+    let kept_positions = if edit_mode {
+        kept_positions
+    } else {
+        let Some(last_content_slot) = kept_positions
+            .iter()
+            .rposition(|&pos| tokens[pos].is_content())
+        else {
+            return NormalizedLine {
+                items: Vec::new(),
+                content_count: 0,
+                flex_count: 0,
+                content_and_sep_width: 0,
+            };
         };
+
+        let mut collapsed_positions: Vec<usize> = Vec::with_capacity(last_content_slot + 1);
+        for &pos in &kept_positions[..=last_content_slot] {
+            if tokens[pos].is_flex()
+                && collapsed_positions
+                    .last()
+                    .is_some_and(|&prev_pos| tokens[prev_pos].is_flex())
+            {
+                continue;
+            }
+            collapsed_positions.push(pos);
+        }
+        collapsed_positions
     };
 
-    let mut collapsed_positions: Vec<usize> = Vec::with_capacity(last_content_slot + 1);
-    for &pos in &kept_positions[..=last_content_slot] {
-        if tokens[pos].is_flex()
-            && collapsed_positions
-                .last()
-                .is_some_and(|&prev_pos| tokens[prev_pos].is_flex())
-        {
-            continue;
-        }
-        collapsed_positions.push(pos);
-    }
-    let kept_positions = collapsed_positions;
-
     // Resolve merge boundaries, padding, styles, and InheritedColors left-to-right across
-    // surviving Content tokens.
+    // surviving Content tokens (and edit-mode ghost chips without affecting inherited colors).
     let content_slots: Vec<usize> = kept_positions
         .iter()
         .enumerate()
@@ -478,12 +657,42 @@ fn normalize_tokens<'a>(
     for (c_idx, &slot_idx) in content_slots.iter().enumerate() {
         let pos = kept_positions[slot_idx];
         let tok = &tokens[pos];
+        if let EvaluatedKind::EditGhost(ref label) = tok.kind {
+            let width = display_width_plain(label);
+            content_data[slot_idx] = Some(NormalizedContent {
+                token_pos: pos,
+                widget_index: tok.widget_index,
+                instance: tok.instance,
+                padding: EffectivePadding::new(0, 0),
+                base_style: EDIT_GHOST_STYLE,
+                spans: vec![StyledContentSpan {
+                    text: label.clone(),
+                    style: EDIT_GHOST_STYLE,
+                    hyperlink: None,
+                    width,
+                }],
+                content_width: width,
+                raw_start_cap: None,
+                start_cap_fg: None,
+                leading_cap: None,
+                leading_cap_width: 0,
+                raw_end_cap: None,
+                end_cap_fg: None,
+                trailing_cap: None,
+                trailing_cap_width: 0,
+                caps_stripped: false,
+                merged_with_prev: false,
+                truncated: false,
+                is_edit_ghost: true,
+            });
+            continue;
+        }
         let EvaluatedKind::Content(ref segment) = tok.kind else {
             continue;
         };
 
         let merged_with_prev = slot_idx > 0
-            && tokens[kept_positions[slot_idx - 1]].is_content()
+            && tokens[kept_positions[slot_idx - 1]].is_real_content()
             && suppresses_separator(effective_merge_mode(tok.instance));
         let left_merge = if merged_with_prev {
             effective_merge_mode(tok.instance)
@@ -493,7 +702,9 @@ fn normalize_tokens<'a>(
 
         let next_merges_into_this = content_slots
             .get(c_idx + 1)
-            .filter(|&&next_slot| next_slot == slot_idx + 1)
+            .filter(|&&next_slot| {
+                next_slot == slot_idx + 1 && tokens[kept_positions[next_slot]].is_real_content()
+            })
             .map(|&next_slot| effective_merge_mode(tokens[kept_positions[next_slot]].instance))
             .unwrap_or(MergeMode::Off);
 
@@ -584,6 +795,7 @@ fn normalize_tokens<'a>(
             caps_stripped: false,
             merged_with_prev,
             truncated: false,
+            is_edit_ghost: false,
         });
     }
 
@@ -591,13 +803,16 @@ fn normalize_tokens<'a>(
     let mut items: Vec<NormalizedItem<'a>> = Vec::with_capacity(kept_positions.len() * 2);
     let mut flex_count = 0usize;
     let mut content_and_sep_width = 0usize;
-    let mut prev_content_meta: Option<(usize, &'a WidgetInstance, ResolvedStyle)> = None;
+    let mut prev_content_meta: Option<(usize, &'a WidgetInstance, ResolvedStyle, bool, bool)> = None;
     let mut pending_explicit_sep: Option<usize> = None;
 
     for (slot_idx, &pos) in kept_positions.iter().enumerate() {
         let tok = &tokens[pos];
         if tok.is_flex() {
-            items.push(NormalizedItem::FlexSpacer);
+            items.push(NormalizedItem::FlexSpacer {
+                widget_index: tok.widget_index,
+                instance: tok.instance,
+            });
             flex_count += 1;
             prev_content_meta = None;
             pending_explicit_sep = None;
@@ -613,47 +828,68 @@ fn normalize_tokens<'a>(
             continue;
         };
 
-        if let Some((left_widget_index, left_instance, left_style)) = prev_content_meta
-            && !content.merged_with_prev
+        if let Some((
+            left_widget_index,
+            left_instance,
+            left_style,
+            left_is_ghost,
+            left_trailing_space,
+        )) = prev_content_meta
         {
-            let (explicit_widget_index, explicit_instance, explicit_segment) =
-                match pending_explicit_sep {
-                    Some(sep_pos) => match &tokens[sep_pos].kind {
-                        EvaluatedKind::ExplicitSeparator(seg) => (
-                            Some(tokens[sep_pos].widget_index),
-                            Some(tokens[sep_pos].instance),
-                            Some(seg),
-                        ),
-                        _ => (None, None, None),
-                    },
-                    None => (None, None, None),
+            if left_is_ghost || content.is_edit_ghost {
+                if !left_trailing_space && !content.has_leading_space() {
+                    content_and_sep_width += 1;
+                    items.push(NormalizedItem::Separator(ResolvedSeparator::new(
+                        " ",
+                        ResolvedStyle::NONE,
+                    )));
+                }
+            } else if !content.merged_with_prev {
+                let (explicit_widget_index, explicit_instance, explicit_segment) =
+                    match pending_explicit_sep {
+                        Some(sep_pos) => match &tokens[sep_pos].kind {
+                            EvaluatedKind::ExplicitSeparator(seg) => (
+                                Some(tokens[sep_pos].widget_index),
+                                Some(tokens[sep_pos].instance),
+                                Some(seg),
+                            ),
+                            _ => (None, None, None),
+                        },
+                        None => (None, None, None),
+                    };
+
+                let slot_ctx = SeparatorSlotContext {
+                    line_index,
+                    globals: &config.globals,
+                    explicit_widget_index,
+                    explicit_instance,
+                    explicit_segment,
+                    left_widget_index,
+                    left_instance,
+                    left_style,
+                    right_widget_index: content.widget_index,
+                    right_instance: content.instance,
+                    right_style: content.base_style,
+                    nerd_font,
                 };
 
-            let slot_ctx = SeparatorSlotContext {
-                line_index,
-                globals: &config.globals,
-                explicit_widget_index,
-                explicit_instance,
-                explicit_segment,
-                left_widget_index,
-                left_instance,
-                left_style,
-                right_widget_index: content.widget_index,
-                right_instance: content.instance,
-                right_style: content.base_style,
-                nerd_font,
-            };
-
-            if let Some(resolved_sep) = separator_renderer.render_separator(&slot_ctx)
-                && !resolved_sep.text.is_empty()
-            {
-                content_and_sep_width += display_width_plain(&resolved_sep.text);
-                items.push(NormalizedItem::Separator(resolved_sep));
+                if let Some(resolved_sep) = separator_renderer.render_separator(&slot_ctx)
+                    && !resolved_sep.text.is_empty()
+                {
+                    content_and_sep_width += display_width_plain(&resolved_sep.text);
+                    items.push(NormalizedItem::Separator(resolved_sep));
+                }
             }
         }
 
         pending_explicit_sep = None;
-        prev_content_meta = Some((content.widget_index, content.instance, content.base_style));
+        prev_content_meta = Some((
+            content.widget_index,
+            content.instance,
+            content.base_style,
+            content.is_edit_ghost,
+            content.has_trailing_space(),
+        ));
         content_and_sep_width += content.total_width();
         items.push(NormalizedItem::Content(content));
     }
@@ -799,6 +1035,7 @@ fn truncate_content_spans(
     used
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_center_mode_caps(
     items: &mut [NormalizedItem<'_>],
     flex_mode: FlexMode,
@@ -807,6 +1044,7 @@ fn apply_center_mode_caps(
     midpoint_width: Option<usize>,
     globals: &GlobalConfig,
     nerd_font: bool,
+    edit_mode: bool,
 ) {
     if globals.center_mode == CenterMode::Off {
         return;
@@ -814,7 +1052,7 @@ fn apply_center_mode_caps(
 
     let last_flex_item_idx = items
         .iter()
-        .rposition(|item| matches!(item, NormalizedItem::FlexSpacer));
+        .rposition(|item| matches!(item, NormalizedItem::FlexSpacer { .. }));
 
     let mut capsules: Vec<(usize, usize, usize, usize)> = Vec::new();
     let mut cursor_col = 0usize;
@@ -824,12 +1062,18 @@ fn apply_center_mode_caps(
 
     for (idx, item) in items.iter().enumerate() {
         match item {
-            NormalizedItem::FlexSpacer => {
+            NormalizedItem::FlexSpacer { .. } => {
                 if let Some((first_idx, last_idx, start_col)) = active_capsule.take() {
                     capsules.push((first_idx, last_idx, start_col, cursor_col));
                 }
                 let width = match flex_mode {
-                    FlexMode::Unbounded => usize::from(seen_content),
+                    FlexMode::Unbounded => {
+                        if edit_mode {
+                            UNBOUNDED_EDIT_FLEX_WIDTH
+                        } else {
+                            usize::from(seen_content)
+                        }
+                    }
                     FlexMode::Bounded(_) => {
                         let w = base_flex + usize::from(flex_seen < flex_remainder);
                         flex_seen += 1;
@@ -846,8 +1090,15 @@ fn apply_center_mode_caps(
                 cursor_col += display_width_plain(&sep.text);
             }
             NormalizedItem::Content(content) => {
-                seen_content = true;
                 let width = content.total_width();
+                if content.is_edit_ghost {
+                    if let Some((first_idx, last_idx, start_col)) = active_capsule.take() {
+                        capsules.push((first_idx, last_idx, start_col, cursor_col));
+                    }
+                    cursor_col += width;
+                    continue;
+                }
+                seen_content = true;
                 if content.merged_with_prev {
                     if let Some((_, last_idx, _)) = active_capsule.as_mut() {
                         *last_idx = idx;
@@ -947,6 +1198,7 @@ fn materialize_line(
     midpoint_width: Option<usize>,
     globals: &GlobalConfig,
     nerd_font: bool,
+    edit_mode: bool,
 ) -> RenderedLine {
     let (base_flex, flex_remainder) = match flex_mode {
         FlexMode::Unbounded => (1usize, 0usize),
@@ -967,20 +1219,30 @@ fn materialize_line(
         midpoint_width,
         globals,
         nerd_font,
+        edit_mode,
     );
 
     let mut styled_runs = Vec::with_capacity(norm.items.len() * 5);
-    let mut widget_spans = Vec::with_capacity(norm.content_count);
+    let mut widget_spans = Vec::with_capacity(norm.content_count + norm.flex_count);
     let mut flex_seen = 0usize;
     let mut seen_content = false;
 
     for item in norm.items {
         match item {
-            NormalizedItem::FlexSpacer => {
+            NormalizedItem::FlexSpacer {
+                widget_index,
+                instance,
+            } => {
                 let width = match flex_mode {
-                    // Trailing FlexSpacers were already pruned in normalize_tokens, so in unbounded
-                    // mode a FlexSpacer separates visible content iff Content appeared before it.
-                    FlexMode::Unbounded => usize::from(seen_content),
+                    // Trailing FlexSpacers were already pruned in normalize_tokens for In-Use
+                    // mode; in Edit mode an unbounded flex spacer renders a 12-col guide.
+                    FlexMode::Unbounded => {
+                        if edit_mode {
+                            UNBOUNDED_EDIT_FLEX_WIDTH
+                        } else {
+                            usize::from(seen_content)
+                        }
+                    }
                     FlexMode::Bounded(_) => {
                         let w = base_flex + usize::from(flex_seen < flex_remainder);
                         flex_seen += 1;
@@ -989,12 +1251,31 @@ fn materialize_line(
                     FlexMode::Collapsed => 0,
                 };
                 if width > 0 {
-                    styled_runs.push(StyledRun::from_style(
-                        " ".repeat(width),
-                        ResolvedStyle::NONE,
-                        None,
-                        None,
-                    ));
+                    if edit_mode {
+                        styled_runs.push(StyledRun::from_style(
+                            format_flex_guide(width),
+                            EDIT_GHOST_STYLE,
+                            None,
+                            Some(widget_index),
+                        ));
+                        widget_spans.push(WidgetHitSpan {
+                            line_index,
+                            widget_index,
+                            widget_id: instance.id.clone(),
+                            widget_type: instance.widget_type.clone(),
+                            start_col: 0,
+                            end_col: 0,
+                            truncated: false,
+                            merged_with_prev: false,
+                        });
+                    } else {
+                        styled_runs.push(StyledRun::from_style(
+                            " ".repeat(width),
+                            ResolvedStyle::NONE,
+                            None,
+                            None,
+                        ));
+                    }
                 }
             }
             NormalizedItem::Separator(sep) => {
@@ -1802,6 +2083,361 @@ mod tests {
                 ultra.lines[0].plain
             );
             assert!(ultra.lines[0].widget_spans[0].truncated);
+        }
+    }
+
+    fn has_bmp_pua(s: &str) -> bool {
+        s.chars().any(|c| matches!(c, '\u{e000}'..='\u{f8ff}'))
+    }
+
+    #[test]
+    fn edit_mode_flex_guide_tiers_match_exact_width_and_contain_zero_pua() {
+        for w in 0..=80 {
+            let guide = format_flex_guide(w);
+            assert_eq!(
+                display_width_plain(&guide),
+                w,
+                "flex guide width mismatch for {w}: {guide:?}"
+            );
+            assert!(!has_bmp_pua(&guide), "unexpected PUA in flex guide: {guide:?}");
+        }
+        assert_eq!(format_flex_guide(0), "");
+        assert_eq!(format_flex_guide(1), "↔");
+        assert_eq!(format_flex_guide(4), " ↔  ");
+        assert_eq!(format_flex_guide(5), "⇠─↔─⇢");
+        assert_eq!(format_flex_guide(11), "⇠────↔────⇢");
+        assert_eq!(format_flex_guide(12), "⇠── flex ──⇢");
+        assert_eq!(format_flex_guide(16), "⇠──── flex ────⇢");
+    }
+
+    #[test]
+    fn edit_mode_renders_clickable_flex_guides_ghost_chips_and_separator_chips() {
+        let registry = WidgetRegistry::with_builtins();
+        let ctx = RenderContext::default();
+
+        let mut hidden_git = WidgetInstance::new(widget_ids::GIT_STATUS);
+        hidden_git.hide_when = vec![HideCondition::NoVcs];
+
+        let mut hidden_sep = sep_widget(" \u{e0b1} ");
+        hidden_sep.hide_when = vec![HideCondition::NoVcs];
+
+        let mut empty_text = WidgetInstance::new(widget_ids::CUSTOM_TEXT);
+        empty_text.options.insert("text".to_owned(), json!(""));
+
+        let config = Config {
+            lines: vec![LineConfig {
+                widgets: vec![
+                    sep_widget(" \u{e0b1} "), // 0: orphaned leading explicit separator
+                    text_widget("LEFT"),       // 1: visible widget
+                    hidden_git,                // 2: hidden widget
+                    hidden_sep,                // 3: hidden explicit separator
+                    WidgetInstance::new(widget_ids::FLEX_SPACER), // 4: expanding flex spacer
+                    empty_text,                // 5: empty visible custom_text
+                    text_widget("RIGHT"),      // 6: visible widget
+                ],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+
+        // In-Use mode (edit_mode: false): omits orphaned sep, hidden widgets, empty widget, and flex hit spans.
+        let in_use = render_status_line(
+            &config,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_terminal_width(80)
+                .with_edit_mode(false),
+        );
+        let in_use_line = &in_use.lines[0];
+        assert!(!in_use_line.plain.contains('\u{25cc}'));
+        assert!(!in_use_line.plain.contains("flex"));
+        assert!(!in_use_line.plain.contains('\u{2194}'));
+        assert_eq!(
+            in_use_line
+                .widget_spans
+                .iter()
+                .map(|s| s.widget_index)
+                .collect::<Vec<_>>(),
+            vec![1, 6]
+        );
+
+        // Edit mode (edit_mode: true) at wide width 80: emits all 7 items with genuine WidgetHitSpans.
+        let edit_wide = render_status_line(
+            &config,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_terminal_width(80)
+                .with_edit_mode(true),
+        );
+        let line = &edit_wide.lines[0];
+        assert_eq!(line.display_width, 80);
+        assert!(line.plain.contains("\u{25cc} sep"), "plain: {:?}", line.plain);
+        assert!(line.plain.contains("\u{25cc} git"), "plain: {:?}", line.plain);
+        assert!(line.plain.contains("\u{25cc} text"), "plain: {:?}", line.plain);
+        assert!(line.plain.contains("flex"), "plain: {:?}", line.plain);
+        assert!(line.plain.contains('\u{21e0}') && line.plain.contains('\u{21e2}'));
+        assert!(!has_bmp_pua(&line.plain));
+        assert_eq!(
+            line.widget_spans
+                .iter()
+                .map(|s| s.widget_index)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4, 5, 6]
+        );
+        for span in &line.widget_spans {
+            assert!(span.width() > 0, "zero-width span: {span:?}");
+            assert_eq!(
+                line.hit_test(span.start_col).map(|h| h.widget_index),
+                Some(span.widget_index)
+            );
+        }
+
+        // Verify dimmed BrightBlack styling on ghost chips and flex guide runs.
+        for idx in [0usize, 2, 3, 4, 5] {
+            let run = line
+                .styled_runs
+                .iter()
+                .find(|r| r.widget_index == Some(idx))
+                .expect("ghost or flex run");
+            assert_eq!(run.fg, Some(ColorSpec::Basic(BasicColor::BrightBlack)));
+            assert_eq!(run.bg, None);
+            assert!(run.dim);
+        }
+
+        // Check medium (5..12) and compact (1..5) flex tiers in bounded Edit mode.
+        let simple_flex_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![
+                    text_widget("AAAA"), // width 6 (" AAAA ")
+                    WidgetInstance::new(widget_ids::FLEX_SPACER),
+                    text_widget("BBBB"), // width 6 (" BBBB ")
+                ],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        let med_flex = render_status_line(
+            &simple_flex_cfg,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_terminal_width(18) // spare = 6 -> "⇠─↔──⇢"
+                .with_edit_mode(true),
+        );
+        assert_eq!(med_flex.lines[0].display_width, 18);
+        assert!(med_flex.lines[0].plain.contains("\u{21e0}\u{2500}\u{2194}"));
+        assert_eq!(med_flex.lines[0].hit_test(6).map(|s| s.widget_index), Some(1));
+
+        let tight_flex = render_status_line(
+            &simple_flex_cfg,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_terminal_width(13) // spare = 1 -> "↔"
+                .with_edit_mode(true),
+        );
+        assert_eq!(tight_flex.lines[0].display_width, 13);
+        assert!(tight_flex.lines[0].plain.contains('\u{2194}'));
+        assert_eq!(tight_flex.lines[0].hit_test(6).map(|s| s.widget_index), Some(1));
+    }
+
+    #[test]
+    fn edit_mode_preserves_merge_target_hidden_cascade_center_mode_and_ghost_only_lines() {
+        let registry = WidgetRegistry::with_builtins();
+        let ctx = RenderContext::default();
+
+        // 1) merge_target_hidden still cascades in Edit mode: both target and dependent render as ghosts.
+        let mut dep = text_widget("DEP_VISIBLE_ONLY_IF_TARGET_SHOWN");
+        dep.merge = Some(MergeMode::Merge);
+        dep.hide_when = vec![HideCondition::MergeTargetHidden];
+
+        let cascade_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![
+                    WidgetInstance::new(widget_ids::GIT_STATUS)
+                        .with_hide_when(vec![HideCondition::NoVcs]),
+                    dep,
+                    text_widget("LIVE"),
+                ],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        let cascaded = render_status_line(
+            &cascade_cfg,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_terminal_width(80)
+                .with_edit_mode(true),
+        );
+        assert!(
+            !cascaded.lines[0].plain.contains("DEP_VISIBLE_ONLY_IF_TARGET_SHOWN"),
+            "dependent widget must remain hidden via merge_target_hidden cascade: {:?}",
+            cascaded.lines[0].plain
+        );
+        assert!(cascaded.lines[0].plain.contains("\u{25cc} git"));
+        assert!(cascaded.lines[0].plain.contains("\u{25cc} text"));
+        assert!(cascaded.lines[0].plain.contains("LIVE"));
+
+        // 2) center_mode Mirror skips is_edit_ghost items and still mirrors real right-side caps cleanly.
+        let mut left = text_widget("L");
+        left.bg = Some(ColorSpec::Basic(BasicColor::Blue));
+        let mut right = text_widget("R");
+        right.bg = Some(ColorSpec::Basic(BasicColor::Green));
+        let mut center_cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![
+                    left,
+                    WidgetInstance::new(widget_ids::GIT_STATUS)
+                        .with_hide_when(vec![HideCondition::NoVcs]),
+                    WidgetInstance::new(widget_ids::FLEX_SPACER),
+                    right,
+                ],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        center_cfg.globals.default_padding = PaddingSpec::uniform(0);
+        center_cfg.globals.start_cap = Some("\u{e0b6}".to_owned());
+        center_cfg.globals.end_cap = Some("\u{e0b0}".to_owned());
+        center_cfg.globals.center_mode = CenterMode::Mirror;
+
+        let center_edit = render_status_line(
+            &center_cfg,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_nerd_font(true)
+                .with_terminal_width(40)
+                .with_edit_mode(true),
+        );
+        let plain = &center_edit.lines[0].plain;
+        assert_eq!(center_edit.lines[0].display_width, 40);
+        assert!(plain.starts_with("\u{e0b6}L\u{e0b0}"), "plain: {plain:?}");
+        assert!(plain.contains("\u{25cc} git"), "plain: {plain:?}");
+        assert!(plain.ends_with("\u{e0b2}R\u{e0b4}"), "plain: {plain:?}");
+        // Ghost chip itself has no caps (zero PUA in its run).
+        let ghost_run = center_edit.lines[0]
+            .styled_runs
+            .iter()
+            .find(|r| r.widget_index == Some(1))
+            .expect("ghost run");
+        assert!(!has_bmp_pua(&ghost_run.text));
+
+        // 3) Lines with ONLY hidden widgets or ONLY flex spacers still render in Edit mode, empty in In-Use.
+        let ghost_and_flex_only = Config {
+            lines: vec![
+                LineConfig {
+                    widgets: vec![
+                        WidgetInstance::new(widget_ids::GIT_STATUS)
+                            .with_hide_when(vec![HideCondition::NoVcs]),
+                    ],
+                    ..LineConfig::default()
+                },
+                LineConfig {
+                    widgets: vec![
+                        WidgetInstance::new(widget_ids::FLEX_SPACER),
+                        WidgetInstance::new(widget_ids::FLEX_SPACER),
+                    ],
+                    ..LineConfig::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let in_use_empty = render_status_line(
+            &ghost_and_flex_only,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_terminal_width(30)
+                .with_edit_mode(false),
+        );
+        assert_eq!(in_use_empty.lines[0].plain, "");
+        assert_eq!(in_use_empty.lines[1].plain, "");
+
+        let edit_only = render_status_line(
+            &ghost_and_flex_only,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_terminal_width(30)
+                .with_edit_mode(true),
+        );
+        assert_eq!(edit_only.lines[0].plain, "\u{25cc} git");
+        assert_eq!(edit_only.lines[0].widget_spans.len(), 1);
+        assert_eq!(edit_only.lines[1].display_width, 30);
+        // Both consecutive FlexSpacers are preserved in Edit mode with distinct hit spans!
+        assert_eq!(edit_only.lines[1].widget_spans.len(), 2);
+        assert_eq!(edit_only.lines[1].widget_spans[0].widget_index, 0);
+        assert_eq!(edit_only.lines[1].widget_spans[1].widget_index, 1);
+    }
+
+    #[test]
+    fn edit_mode_overflow_drops_ghosts_before_visible_widgets_and_enforces_max_width() {
+        let registry = WidgetRegistry::with_builtins();
+        let ctx = RenderContext::default();
+
+        // Give ghost higher priority (smaller numeric value = 1) than visible widgets (200)
+        // to prove Stage 2 STILL drops edit-only ghosts BEFORE real visible widgets!
+        let mut high_prio_ghost = WidgetInstance::new(widget_ids::GIT_WORKTREE);
+        high_prio_ghost.priority = Some(1);
+        high_prio_ghost.hide_when = vec![HideCondition::NoVcs];
+
+        let mut visible_a = text_widget("ALPHA_WIDGET"); // width 14
+        visible_a.priority = Some(200);
+        let mut visible_b = text_widget("BETA_WIDGET"); // width 13
+        visible_b.priority = Some(200);
+
+        let config = Config {
+            lines: vec![LineConfig {
+                widgets: vec![
+                    visible_a,
+                    high_prio_ghost,
+                    sep_widget("|"),
+                    WidgetInstance::new(widget_ids::FLEX_SPACER),
+                    visible_b,
+                ],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+
+        // At 30 cols: ALPHA (14) + BETA (13) = 27 <= 30, while adding ghosts (10 + 5) = 42 > 30.
+        // Stage 2 drops BOTH ghosts first so BOTH visible widgets survive with a 3-col flex guide!
+        let at_30 = render_status_line(
+            &config,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_terminal_width(30)
+                .with_edit_mode(true),
+        );
+        assert!(at_30.lines[0].display_width <= 30);
+        assert!(at_30.lines[0].plain.contains("ALPHA_WIDGET"));
+        assert!(at_30.lines[0].plain.contains("BETA_WIDGET"));
+        assert!(!at_30.lines[0].plain.contains("\u{25cc} worktree"));
+        assert!(!at_30.lines[0].plain.contains("\u{25cc} sep"));
+
+        // Sweep narrow widths including 40, 20, 10, 4, 1, 0: display_width <= max_width strictly!
+        for w in [40usize, 30, 20, 12, 10, 4, 1, 0] {
+            let rendered = render_status_line(
+                &config,
+                &ctx,
+                &registry,
+                &RenderOptions::default()
+                    .with_terminal_width(w)
+                    .with_edit_mode(true),
+            );
+            assert!(
+                rendered.lines[0].display_width <= w,
+                "edit_mode overflowed max_width {w}: width={} plain={:?}",
+                rendered.lines[0].display_width,
+                rendered.lines[0].plain
+            );
+            assert!(!has_bmp_pua(&rendered.lines[0].plain));
         }
     }
 }

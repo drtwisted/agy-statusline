@@ -23,8 +23,8 @@ use crate::tui::icons::TuiIcons;
 use crate::tui::inspector::render_inspector;
 use crate::tui::interaction::{CellFeedback, TitleHitSpan};
 use crate::tui::layout::{
-    LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout, line_action_label,
-    ref_toggle_label,
+    LayoutMode, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH, WorkbenchLayout, edit_mode_toggle_label,
+    line_action_label, ref_toggle_label,
 };
 use crate::tui::render_bridge::rendered_status_line_to_ratatui_lines;
 use crate::tui::settings::render_settings_window;
@@ -824,19 +824,23 @@ fn apply_line_interaction_styles(
                     .style
                     .fg(Color::Black)
                     .bg(Color::Green)
+                    .remove_modifier(Modifier::DIM)
                     .add_modifier(Modifier::BOLD),
                 Some(CellFeedback::Swap) => span
                     .style
                     .fg(Color::Black)
                     .bg(Color::Yellow)
+                    .remove_modifier(Modifier::DIM)
                     .add_modifier(Modifier::BOLD),
                 Some(CellFeedback::Place) => span
                     .style
                     .fg(Color::Black)
                     .bg(Color::Cyan)
+                    .remove_modifier(Modifier::DIM)
                     .add_modifier(Modifier::BOLD),
                 None if selected => span
                     .style
+                    .remove_modifier(Modifier::DIM)
                     .add_modifier(Modifier::UNDERLINED | Modifier::BOLD),
                 None => span.style,
             };
@@ -876,6 +880,8 @@ fn render_bottom_header(
                     )
                 } else if title_rect.width >= 17 {
                     String::from("─ 4 Live Preview ")
+                } else if title_rect.width >= 12 {
+                    String::from("─ 4 Preview ")
                 } else {
                     String::from("─ 4 ")
                 }
@@ -990,9 +996,55 @@ fn render_bottom_header(
         frame.render_widget(Paragraph::new(line), layout.ref_toggle_rect);
     }
 
+    if layout.edit_mode_toggle_rect.width > 0 {
+        let label = edit_mode_toggle_label(
+            app.preview_edit_mode,
+            layout.edit_mode_toggle_rect.width,
+        );
+        let (fg, bg, bold) = if app.preview_edit_mode {
+            (Color::Black, Color::Cyan, true)
+        } else {
+            (Color::White, Color::DarkGray, false)
+        };
+        let needed_w = soft_pill_width(label, true, badge_icons);
+        if !label.is_empty() && layout.edit_mode_toggle_rect.width >= needed_w {
+            let pill_rect = Rect {
+                x: layout.edit_mode_toggle_rect.x,
+                y: layout.edit_mode_toggle_rect.y,
+                width: needed_w,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(soft_pill_spans(
+                    label,
+                    fg,
+                    bg,
+                    bold,
+                    true,
+                    badge_icons,
+                ))),
+                pill_rect,
+            );
+        } else {
+            let mut style = Style::default().fg(fg).bg(bg);
+            if bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    take_cols(label, usize::from(layout.edit_mode_toggle_rect.width)),
+                    style,
+                ))),
+                layout.edit_mode_toggle_rect,
+            );
+        }
+    }
+
     // Surface ACTIVE / SWAP / PLACE or PREVIEW: <name> soft pill in any remaining gap.
     if let Some((badge_label, fg, bg)) = active_header_badge_spec(app) {
-        let badge_start_x = if layout.ref_toggle_rect.width > 0 {
+        let badge_start_x = if layout.edit_mode_toggle_rect.width > 0 {
+            layout.edit_mode_toggle_rect.right()
+        } else if layout.ref_toggle_rect.width > 0 {
             layout.ref_toggle_rect.right()
         } else if layout.mock_next_rect.width > 0 {
             layout.mock_next_rect.right()
@@ -1117,7 +1169,9 @@ fn bottom_header_fits_badge(
         .line_action_rects
         .first()
         .map_or(layout.bottom_header.right().saturating_sub(1), |(_, r)| r.x);
-    let badge_start_x = if layout.ref_toggle_rect.width > 0 {
+    let badge_start_x = if layout.edit_mode_toggle_rect.width > 0 {
+        layout.edit_mode_toggle_rect.right()
+    } else if layout.ref_toggle_rect.width > 0 {
         layout.ref_toggle_rect.right()
     } else if layout.mock_next_rect.width > 0 {
         layout.mock_next_rect.right()
@@ -1199,7 +1253,7 @@ fn interaction_header_badge_spec(app: &WorkbenchApp) -> Option<(String, Color, C
 /// Renders the 1-row `·`-delimited Footer shortcut bar.
 pub fn render_footer(frame: &mut Frame<'_>, app: &WorkbenchApp, area: Rect) {
     let mut text = String::from(
-        "1-4 Focus \u{00b7} hjkl Move \u{00b7} / Search \u{00b7} v Ref \u{00b7} F4 Themes \u{00b7} F6/I/E \u{00b7} F7 Host \u{00b7} , Settings \u{00b7} ? Help \u{00b7} Ctrl+S Save \u{00b7} q Quit",
+        "1-4 Focus \u{00b7} hjkl Move \u{00b7} / Search \u{00b7} e Edit \u{00b7} v Ref \u{00b7} F4 Themes \u{00b7} F6/I/E \u{00b7} F7 Host \u{00b7} , Settings \u{00b7} ? Help \u{00b7} Ctrl+S \u{00b7} q Quit",
     );
     if let Some(msg) = &app.status_message {
         text = format!("{msg} \u{00b7} {text}");

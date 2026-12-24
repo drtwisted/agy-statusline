@@ -1136,6 +1136,10 @@ pub struct WorkbenchApp {
     pub interaction: InteractionState,
     /// Session-only read-only Reference preview toggle inside `[4]` (default `false`, never persisted).
     pub show_preview_reference: bool,
+    /// Session-only Live Preview Edit mode toggle inside `[4]` (default `true`, never persisted).
+    /// When `true`, `[4]` renders clickable expanding `flex_spacer` guides and dimmed hidden-widget /
+    /// explicit-separator chips; when `false`, `[4]` renders exact In-Use terminal output.
+    pub preview_edit_mode: bool,
     /// Suppresses automatic `Title Ref` staging on `[Themes]` until tab switch or `apply_mode` change.
     pub themes_auto_ref_suppressed: bool,
     /// Hit-testable spans for the top single-line Window Title preview bar.
@@ -1221,6 +1225,7 @@ impl WorkbenchApp {
             cli_config_override: None,
             interaction: InteractionState::default(),
             show_preview_reference: false,
+            preview_edit_mode: true,
             themes_auto_ref_suppressed: false,
             title_bar_spans: Vec::new(),
             title_strip_rect: None,
@@ -2040,6 +2045,22 @@ impl WorkbenchApp {
         }
     }
 
+    /// Toggles `[4] Live Preview` between Edit mode (default) and In-Use mode, refreshing
+    /// previews immediately without mutating `self.config`.
+    pub fn toggle_preview_edit_mode(&mut self) {
+        self.preview_edit_mode = !self.preview_edit_mode;
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+        self.refresh_previews(width);
+        self.status_message = Some(if self.preview_edit_mode {
+            "Preview mode: Edit (flex guides & hidden chips)".to_owned()
+        } else {
+            "Preview mode: In Use (exact terminal output)".to_owned()
+        });
+    }
+
     /// Switches the active workbench tab, auto-reverting any staged `[Themes]` preview when
     /// leaving [`WorkbenchTab::Themes`].
     pub fn set_tab(&mut self, tab: WorkbenchTab) {
@@ -2151,6 +2172,9 @@ impl WorkbenchApp {
         let ctx = self.mock_scenario.build_context();
         let width = usize::from(preview_width.max(1));
         let opts = self.render_options.clone().with_terminal_width(width);
+        let status_edit_mode = self.preview_edit_mode
+            && matches!(self.preview_dock_mode(), PreviewDockMode::StatusLine { .. });
+        let status_opts = opts.clone().with_edit_mode(status_edit_mode);
         let cfg = effective_preview_config_ref(
             &self.config,
             self.active_tab,
@@ -2159,7 +2183,9 @@ impl WorkbenchApp {
             &self.welcome,
             &self.themes,
         );
-        self.last_rendered_status = self.render_engine.render_status_line(cfg, &ctx, &opts);
+        self.last_rendered_status = self
+            .render_engine
+            .render_status_line(cfg, &ctx, &status_opts);
         self.last_rendered_title = self.render_engine.render_title(cfg, &ctx, &opts);
     }
 

@@ -125,6 +125,8 @@ pub struct WorkbenchLayout {
     pub mock_next_rect: Rect,
     /// Clickable session-only read-only Reference toggle pill rect inside `bottom_header`.
     pub ref_toggle_rect: Rect,
+    /// Clickable session-only Edit / In-Use toggle pill rect inside `bottom_header` (`StatusLine` mode only).
+    pub edit_mode_toggle_rect: Rect,
     /// Clickable bottom line management buttons (`+Line`, `-Line`, `Clone`, `Clear`).
     pub line_action_rects: Vec<(LineAction, Rect)>,
     /// Inner content area of `bottom_bar` where primary and optional reference rows appear.
@@ -343,8 +345,14 @@ impl WorkbenchLayout {
             PreviewDockMode::StatusLine { .. } => compute_line_action_rects(bottom_header),
             PreviewDockMode::WindowTitle { .. } => Vec::new(),
         };
-        let (mock_has_prefix, mock_prev_rect, mock_badge_rect, mock_next_rect, ref_toggle_rect) =
-            compute_bottom_mock_and_ref_rects(bottom_header, &line_action_rects, preview_mode);
+        let (
+            mock_has_prefix,
+            mock_prev_rect,
+            mock_badge_rect,
+            mock_next_rect,
+            ref_toggle_rect,
+            edit_mode_toggle_rect,
+        ) = compute_bottom_mock_and_ref_rects(bottom_header, &line_action_rects, preview_mode);
 
         Self {
             area,
@@ -366,6 +374,7 @@ impl WorkbenchLayout {
             mock_badge_rect,
             mock_next_rect,
             ref_toggle_rect,
+            edit_mode_toggle_rect,
             line_action_rects,
             preview_inner,
             title_preview_rect,
@@ -406,6 +415,12 @@ impl WorkbenchLayout {
         rect_contains(self.ref_toggle_rect, col, row)
     }
 
+    /// Hit-tests `edit_mode_toggle_rect` at `(col, row)`.
+    #[must_use]
+    pub fn hit_test_edit_mode_toggle(&self, col: u16, row: u16) -> bool {
+        rect_contains(self.edit_mode_toggle_rect, col, row)
+    }
+
     /// Hit-tests `line_action_rects` at `(col, row)`.
     #[must_use]
     pub fn hit_test_line_action(&self, col: u16, row: u16) -> Option<LineAction> {
@@ -425,6 +440,8 @@ impl WorkbenchLayout {
             .map_or(self.bottom_header.right().saturating_sub(1), |(_, r)| r.x);
         let fallback_end = if self.ref_toggle_rect.width > 0 {
             self.ref_toggle_rect.x
+        } else if self.edit_mode_toggle_rect.width > 0 {
+            self.edit_mode_toggle_rect.x
         } else {
             first_btn_x
         };
@@ -677,20 +694,44 @@ const fn ref_toggle_full_label(mode: PreviewDockMode) -> &'static str {
     }
 }
 
+/// Returns the raw (unpadded) Edit / In-Use toggle label matching `edit_mode` and allocated `width`.
+#[must_use]
+pub(crate) const fn edit_mode_toggle_label(edit_mode: bool, width: u16) -> &'static str {
+    if width >= 10 {
+        if edit_mode {
+            "\u{25cf} Edit"
+        } else {
+            "\u{25cb} In Use"
+        }
+    } else if width >= 6 {
+        if edit_mode {
+            "\u{25cf} Ed"
+        } else {
+            "\u{25cb} In"
+        }
+    } else if width >= 2 {
+        if edit_mode { "Ed" } else { "In" }
+    } else {
+        ""
+    }
+}
+
 fn compute_bottom_mock_and_ref_rects(
     header: Rect,
     line_action_rects: &[(LineAction, Rect)],
     preview_mode: PreviewDockMode,
-) -> (bool, Rect, Rect, Rect, Rect) {
+) -> (bool, Rect, Rect, Rect, Rect, Rect) {
     let left_x = header.x.saturating_add(1);
     let first_btn_x = line_action_rects
         .first()
         .map_or(header.right().saturating_sub(1), |(_, r)| r.x);
     let avail = first_btn_x.saturating_sub(left_x);
 
-    let (full_title_w, med_title_w): (u16, u16) = match preview_mode {
-        PreviewDockMode::StatusLine { .. } => (23, 17),
-        PreviewDockMode::WindowTitle { .. } => (18, 10),
+    let is_status_line = matches!(preview_mode, PreviewDockMode::StatusLine { .. });
+    let (full_title_w, med_title_w, compact_title_w): (u16, u16, u16) = if is_status_line {
+        (23, 17, 12)
+    } else {
+        (18, 10, 10)
     };
     let full_ref_w = soft_pill_width(
         ref_toggle_full_label(preview_mode),
@@ -699,35 +740,92 @@ fn compute_bottom_mock_and_ref_rects(
     );
     let med_ref_w = 6u16;
     let narrow_ref_w = 2u16;
+    let full_edit_w = 10u16; // soft_pill_width("○ In Use") == 10; fits both "● Edit" (8) and "○ In Use" (10)
+    let med_edit_w = 6u16; // soft_pill_width("● Ed" / "○ In") == 6
+    let narrow_edit_w = 2u16; // "Ed" / "In"
     let full_mock_w = 22u16; // "Mock: " (6) + "‹" (1) + 14 (capped 12-col badge) + "›" (1)
     let compact_mock_w = 14u16; // "‹" (1) + up to 12 + "›" (1)
+    let mini_mock_w = 11u16; // "‹" (1) + 9-col capped badge + "›" (1)
 
-    let (title_w, use_full_mock, ref_w): (u16, bool, u16) =
-        if avail >= full_title_w + full_mock_w + full_ref_w + 2 {
-            (full_title_w, true, full_ref_w)
-        } else if avail >= full_title_w + full_mock_w + med_ref_w + 2 {
-            (full_title_w, true, med_ref_w)
-        } else if avail >= med_title_w + full_mock_w + full_ref_w + 2 {
-            (med_title_w, true, full_ref_w)
-        } else if avail >= med_title_w + compact_mock_w + full_ref_w + 2 {
-            (med_title_w, false, full_ref_w)
-        } else if avail >= full_title_w + compact_mock_w + med_ref_w + 2 {
-            (full_title_w, false, med_ref_w)
-        } else if avail >= med_title_w + compact_mock_w + med_ref_w + 2 {
-            (med_title_w, false, med_ref_w)
-        } else if avail >= 4 + compact_mock_w + med_ref_w + 2 {
-            (4, false, med_ref_w)
-        } else if avail >= 4 + 3 + narrow_ref_w + 2 {
-            (4, false, narrow_ref_w)
+    let (title_w, use_full_mock, ref_w, edit_w): (u16, bool, u16, u16) = if is_status_line {
+        if avail >= full_title_w + full_mock_w + full_ref_w + full_edit_w + 3 {
+            (full_title_w, true, full_ref_w, full_edit_w)
+        } else if avail >= full_title_w + full_mock_w + med_ref_w + full_edit_w + 3 {
+            (full_title_w, true, med_ref_w, full_edit_w)
+        } else if avail >= med_title_w + full_mock_w + full_ref_w + full_edit_w + 3 {
+            (med_title_w, true, full_ref_w, full_edit_w)
+        } else if avail >= med_title_w + compact_mock_w + full_ref_w + full_edit_w + 3 {
+            (med_title_w, false, full_ref_w, full_edit_w)
+        } else if avail >= med_title_w + compact_mock_w + med_ref_w + full_edit_w + 3 {
+            (med_title_w, false, med_ref_w, full_edit_w)
+        } else if avail >= med_title_w + compact_mock_w + med_ref_w + med_edit_w + 3 {
+            (med_title_w, false, med_ref_w, med_edit_w)
+        } else if avail >= compact_title_w + mini_mock_w + med_ref_w + med_edit_w + 3 {
+            (compact_title_w, false, med_ref_w, med_edit_w)
+        } else if avail >= 4 + 3 + med_ref_w + med_edit_w + 3 {
+            (4, false, med_ref_w, med_edit_w)
+        } else if avail >= 4 + 3 + narrow_ref_w + narrow_edit_w + 3 {
+            (4, false, narrow_ref_w, narrow_edit_w)
         } else {
-            (avail.min(4), false, 0)
-        };
+            (avail.min(4), false, 0, 0)
+        }
+    } else if avail >= full_title_w + full_mock_w + full_ref_w + 2 {
+        (full_title_w, true, full_ref_w, 0)
+    } else if avail >= full_title_w + full_mock_w + med_ref_w + 2 {
+        (full_title_w, true, med_ref_w, 0)
+    } else if avail >= med_title_w + full_mock_w + full_ref_w + 2 {
+        (med_title_w, true, full_ref_w, 0)
+    } else if avail >= med_title_w + compact_mock_w + full_ref_w + 2 {
+        (med_title_w, false, full_ref_w, 0)
+    } else if avail >= full_title_w + compact_mock_w + med_ref_w + 2 {
+        (full_title_w, false, med_ref_w, 0)
+    } else if avail >= med_title_w + compact_mock_w + med_ref_w + 2 {
+        (med_title_w, false, med_ref_w, 0)
+    } else if avail >= 4 + compact_mock_w + med_ref_w + 2 {
+        (4, false, med_ref_w, 0)
+    } else if avail >= 4 + 3 + narrow_ref_w + 2 {
+        (4, false, narrow_ref_w, 0)
+    } else {
+        (avail.min(4), false, 0, 0)
+    };
 
     let mock_x = left_x.saturating_add(title_w);
-    let reserved_after_mock = if ref_w > 0 { ref_w + 2 } else { 0 };
+    let reserved_after_mock = match (ref_w > 0, edit_w > 0) {
+        (true, true) => ref_w + edit_w + 3,
+        (true, false) => ref_w + 2,
+        (false, true) => edit_w + 2,
+        (false, false) => 0,
+    };
     let mock_avail = avail
         .saturating_sub(title_w)
         .saturating_sub(reserved_after_mock);
+
+    let place_trailing_pills = |next_right: u16| -> (Rect, Rect) {
+        let mut cursor = next_right;
+        let ref_rect = if ref_w > 0 {
+            let r = Rect {
+                x: cursor.saturating_add(1),
+                y: header.y,
+                width: ref_w,
+                height: 1,
+            };
+            cursor = r.right();
+            r
+        } else {
+            Rect::default()
+        };
+        let edit_rect = if edit_w > 0 {
+            Rect {
+                x: cursor.saturating_add(1),
+                y: header.y,
+                width: edit_w,
+                height: 1,
+            }
+        } else {
+            Rect::default()
+        };
+        (ref_rect, edit_rect)
+    };
 
     if use_full_mock && mock_avail >= full_mock_w {
         let prev = Rect {
@@ -748,17 +846,8 @@ fn compute_bottom_mock_and_ref_rects(
             width: 1,
             height: 1,
         };
-        let ref_rect = if ref_w > 0 {
-            Rect {
-                x: next.right().saturating_add(1),
-                y: header.y,
-                width: ref_w,
-                height: 1,
-            }
-        } else {
-            Rect::default()
-        };
-        (true, prev, badge, next, ref_rect)
+        let (ref_rect, edit_rect) = place_trailing_pills(next.right());
+        (true, prev, badge, next, ref_rect, edit_rect)
     } else if mock_avail >= 3 {
         let badge_w = mock_avail.saturating_sub(2).min(14);
         let prev = Rect {
@@ -779,20 +868,12 @@ fn compute_bottom_mock_and_ref_rects(
             width: 1,
             height: 1,
         };
-        let ref_rect = if ref_w > 0 {
-            Rect {
-                x: next.right().saturating_add(1),
-                y: header.y,
-                width: ref_w,
-                height: 1,
-            }
-        } else {
-            Rect::default()
-        };
-        (false, prev, badge, next, ref_rect)
+        let (ref_rect, edit_rect) = place_trailing_pills(next.right());
+        (false, prev, badge, next, ref_rect, edit_rect)
     } else {
         (
             false,
+            Rect::default(),
             Rect::default(),
             Rect::default(),
             Rect::default(),
@@ -1019,18 +1100,31 @@ mod tests {
                             }
                         }
 
-                        // Title + mock + ref toggle + line action rects never overlap and stay inside bottom_header.
+                        // Title + mock + ref toggle + edit toggle + line action rects never overlap and stay inside bottom_header.
                         assert!(layout.ref_toggle_rect.width > 0);
                         assert!(layout.hit_test_ref_toggle(
                             layout.ref_toggle_rect.x,
                             layout.ref_toggle_rect.y
                         ));
+                        if matches!(preview_mode, PreviewDockMode::StatusLine { .. }) {
+                            assert!(
+                                layout.edit_mode_toggle_rect.width > 0,
+                                "edit_mode_toggle_rect must be allocated in StatusLine mode at {w}x{h}"
+                            );
+                            assert!(layout.hit_test_edit_mode_toggle(
+                                layout.edit_mode_toggle_rect.x,
+                                layout.edit_mode_toggle_rect.y
+                            ));
+                        } else {
+                            assert_eq!(layout.edit_mode_toggle_rect.width, 0);
+                        }
                         let mut header_rects = vec![
                             layout.bottom_header_title_rect(),
                             layout.mock_prev_rect,
                             layout.mock_badge_rect,
                             layout.mock_next_rect,
                             layout.ref_toggle_rect,
+                            layout.edit_mode_toggle_rect,
                         ];
                         if let Some(prefix_rect) = layout.bottom_header_mock_prefix_rect() {
                             header_rects.push(prefix_rect);

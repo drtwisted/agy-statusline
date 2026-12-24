@@ -5,7 +5,7 @@ use crossterm::event::{
 };
 
 use crate::tui::app::{
-    TextCapture, TransferDialogMode, WorkbenchApp, WorkbenchSection, WorkbenchTab,
+    PreviewDockMode, TextCapture, TransferDialogMode, WorkbenchApp, WorkbenchSection, WorkbenchTab,
 };
 use crate::tui::color_picker::{
     ColorPickerTab, TruecolorFocus, map_hue_slider_click, map_sl_canvas_click,
@@ -190,6 +190,11 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
         }
         KeyCode::Char('m') => app.next_mock_scenario(),
         KeyCode::Char('M') => app.prev_mock_scenario(),
+        KeyCode::Char('e') => {
+            if matches!(app.preview_dock_mode(), PreviewDockMode::StatusLine { .. }) {
+                app.toggle_preview_edit_mode();
+            }
+        }
         KeyCode::Char('v') => app.toggle_preview_reference(),
         KeyCode::Char(',') => app.open_settings(),
         KeyCode::Char('i') => {
@@ -571,6 +576,11 @@ fn handle_left_click(app: &mut WorkbenchApp, col: u16, row: u16) {
     }
     if layout.hit_test_ref_toggle(col, row) {
         app.toggle_preview_reference();
+        app.focus_section(WorkbenchSection::BottomBar);
+        return;
+    }
+    if layout.hit_test_edit_mode_toggle(col, row) {
+        app.toggle_preview_edit_mode();
         app.focus_section(WorkbenchSection::BottomBar);
         return;
     }
