@@ -11,7 +11,7 @@ use agy_statusline::config::{
 use agy_statusline::render::RenderOptions;
 use agy_statusline::tui::settings::{SettingsRow, build_settings_rows};
 use agy_statusline::tui::{
-    GlobalColorSlot, LayoutMode, TextCapture, TuiIcons, WorkbenchApp, WorkbenchPrefs,
+    GlobalColorSlot, LayoutMode, TuiIcons, WorkbenchApp, WorkbenchPrefs,
     run_headless_events,
 };
 use crossterm::event::{
@@ -444,30 +444,31 @@ fn settings_inline_text_capture_suppresses_hotkeys_and_esc_keeps_settings_open()
     let mut app = default_app();
     let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(','))]);
 
-    // Move to GlobalDefaultSeparator and enter inline text capture.
+    // Move to GlobalDefaultSeparator and activate Symbol Picker (`Enter`) then Custom input (`c`).
     let mut events = navigate_to_row_events(1, row_index(&SettingsRow::GlobalDefaultSeparator));
     events.push(key(KeyCode::Enter));
     let _ = run_headless_events(&mut app, 120, 35, &events);
-    assert_eq!(app.text_capture, TextCapture::SettingsDefaultSeparator);
+    assert!(app.symbol_picker.open);
 
-    // Typing literal h, j, k, l, 1, 2, 3, 4, ',', q must insert into text_buffer without quitting or closing.
-    let mut char_events = Vec::new();
+    // Enter custom input mode and type literal h, j, k, l, 1, 2, 3, 4, ',', q — must not quit or close Settings.
+    let mut char_events = vec![key(KeyCode::Char('c'))];
     for ch in ['h', 'j', 'k', 'l', '1', '2', '3', '4', ',', 'q'] {
         char_events.push(key(KeyCode::Char(ch)));
     }
     let _ = run_headless_events(&mut app, 120, 35, &char_events);
     assert!(app.settings.open);
+    assert!(app.symbol_picker.open);
     assert!(!app.should_quit);
-    assert_eq!(app.text_buffer, " | hjkl1234,q");
+    assert!(app.symbol_picker.custom_buffer.ends_with("hjkl1234,q"));
 
-    // Esc cancels text capture WITHOUT closing Settings.
-    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Esc)]);
-    assert_eq!(app.text_capture, TextCapture::None);
+    // First Esc exits custom input; second Esc closes Symbol Picker WITHOUT closing Settings.
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Esc), key(KeyCode::Esc)]);
+    assert!(!app.symbol_picker.open);
     assert!(app.settings.open);
     assert_eq!(app.config.globals.default_separator.as_deref(), Some(" | "));
 
-    // Re-enter capture, clear with Backspaces, type " => ", and Enter commits.
-    let mut commit_events = vec![key(KeyCode::Enter)];
+    // Re-open Symbol Picker, enter custom mode, clear with Backspaces, type " => ", commit & Apply.
+    let mut commit_events = vec![key(KeyCode::Enter), key(KeyCode::Char('c'))];
     for _ in 0..3 {
         commit_events.push(key(KeyCode::Backspace));
     }
@@ -475,8 +476,9 @@ fn settings_inline_text_capture_suppresses_hotkeys_and_esc_keeps_settings_open()
         commit_events.push(key(KeyCode::Char(ch)));
     }
     commit_events.push(key(KeyCode::Enter));
+    commit_events.push(key(KeyCode::Enter));
     let _ = run_headless_events(&mut app, 120, 35, &commit_events);
-    assert_eq!(app.text_capture, TextCapture::None);
+    assert!(!app.symbol_picker.open);
     assert!(app.settings.open);
     assert_eq!(
         app.config.globals.default_separator.as_deref(),
@@ -797,4 +799,171 @@ fn option_a_settings_rounded_modal_and_all_seven_semantic_switches() {
     let nf_text = harness::buffer_text(&nf_buf);
     assert!(nf_text.contains(nf_icons.toggle_on));
     assert!(nf_text.contains(nf_icons.toggle_off));
+}
+
+#[test]
+fn settings_caps_cap_colors_center_mode_symbol_picker_undo_and_pua_free_parity() {
+    use agy_statusline::config::{CenterMode, NerdFontMode};
+    use agy_statusline::tui::symbol_picker::{CapSide, SymbolPickerTab};
+
+    let mut app = default_app();
+    app.config.globals.nerd_font = NerdFontMode::On;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char(','))]);
+    assert!(app.settings.open);
+
+    // 1. Default Separator: `l` still cycles presets without opening Symbol Picker.
+    app.settings.selected_row = row_index(&SettingsRow::GlobalDefaultSeparator);
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert!(!app.symbol_picker.open);
+    assert_eq!(app.config.globals.default_separator.as_deref(), Some(" · "));
+
+    // 2. Global Start Cap via Symbol Picker: opens on Caps tab, live-stages in [4], commits with undo,
+    // and Backspace clears back to None.
+    app.settings.selected_row = row_index(&SettingsRow::GlobalCap {
+        side: CapSide::Start,
+        label: "Start Cap",
+    });
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert!(app.symbol_picker.open);
+    assert_eq!(app.symbol_picker.active_tab, SymbolPickerTab::Caps);
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char('c')),
+            key(KeyCode::Char('(')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.globals.start_cap, None);
+    assert!(app.last_rendered_status.lines[0].plain.contains('('));
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert!(!app.symbol_picker.open);
+    assert_eq!(app.config.globals.start_cap.as_deref(), Some("("));
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Backspace)]);
+    assert_eq!(app.config.globals.start_cap, None);
+    assert!(app.undo());
+    assert_eq!(app.config.globals.start_cap.as_deref(), Some("("));
+
+    // 3. Global End Cap via Symbol Picker + Delete clear.
+    app.settings.selected_row = row_index(&SettingsRow::GlobalCap {
+        side: CapSide::End,
+        label: "End Cap",
+    });
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Char('c')),
+            key(KeyCode::Char(')')),
+            key(KeyCode::Enter),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.globals.end_cap.as_deref(), Some(")"));
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Delete)]);
+    assert_eq!(app.config.globals.end_cap, None);
+
+    // 4. Center Mode stepper (`Off -> Literal -> Mirror -> Off`) via l/h/+/-/Enter + undo/redo.
+    app.settings.selected_row = row_index(&SettingsRow::GlobalCenterMode);
+    assert_eq!(app.config.globals.center_mode, CenterMode::Off);
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('l'))]);
+    assert_eq!(app.config.globals.center_mode, CenterMode::Literal);
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('+'))]);
+    assert_eq!(app.config.globals.center_mode, CenterMode::Mirror);
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('-'))]);
+    assert_eq!(app.config.globals.center_mode, CenterMode::Literal);
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('h'))]);
+    assert_eq!(app.config.globals.center_mode, CenterMode::Off);
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(app.config.globals.center_mode, CenterMode::Literal);
+    assert!(app.undo());
+    assert_eq!(app.config.globals.center_mode, CenterMode::Off);
+    assert!(app.redo());
+    assert_eq!(app.config.globals.center_mode, CenterMode::Literal);
+
+    // 5. Global Start Cap Color & End Cap Color: Visual Color Picker + `( × )` clear click + undo.
+    for slot in [GlobalColorSlot::StartCapFg, GlobalColorSlot::EndCapFg] {
+        let idx = row_index(&SettingsRow::GlobalColorRow { slot });
+        app.settings.selected_row = idx;
+        let _ = run_headless_events(
+            &mut app,
+            160,
+            45,
+            &[
+                key(KeyCode::Enter),
+                key(KeyCode::Right),
+                key(KeyCode::Enter),
+            ],
+        );
+        let _ = run_headless_events(&mut app, 160, 45, &[]);
+        let clear_rect = app
+            .settings
+            .color_clear_rects
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .expect("global cap color clear rect")
+            .1;
+        let _ = run_headless_events(
+            &mut app,
+            160,
+            45,
+            &[mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                clear_rect.x + 1,
+                clear_rect.y,
+            )],
+        );
+        match slot {
+            GlobalColorSlot::StartCapFg => {
+                assert_eq!(app.config.globals.start_cap_fg, None);
+                assert!(app.undo());
+                assert!(app.config.globals.start_cap_fg.is_some());
+            }
+            GlobalColorSlot::EndCapFg => {
+                assert_eq!(app.config.globals.end_cap_fg, None);
+                assert!(app.undo());
+                assert!(app.config.globals.end_cap_fg.is_some());
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // 6. Responsive viewports & Nerd Font Off PUA-free parity with stored PUA caps/separator.
+    let sizes: &[(u16, u16)] = &[
+        (160, 45),
+        (120, 35),
+        (80, 24),
+        (60, 20),
+        (40, 16),
+        (40, 12),
+    ];
+    for &(w, h) in sizes {
+        for nf in [NerdFontMode::On, NerdFontMode::Off] {
+            let mut vp_app = default_app();
+            vp_app.config.globals.nerd_font = nf;
+            vp_app.config.globals.start_cap = Some("\u{e0b6}".to_owned());
+            vp_app.config.globals.end_cap = Some("\u{e0b4}".to_owned());
+            vp_app.config.globals.default_separator = Some("\u{e0b1}".to_owned());
+            vp_app.open_settings();
+            vp_app.settings.selected_row = row_index(&SettingsRow::GlobalCenterMode);
+            let buf = run_headless_events(&mut vp_app, w, h, &[]);
+            let text = harness::buffer_text(&buf);
+            assert!(
+                !text.contains("[Pick]") && !text.contains("[× Close]"),
+                "zero square-bracket chrome in Settings at {w}x{h}"
+            );
+            if nf == NerdFontMode::Off {
+                assert!(
+                    !text
+                        .chars()
+                        .any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}')),
+                    "zero BMP PUA codepoints in Settings under NerdFontMode::Off at {w}x{h}"
+                );
+            }
+        }
+    }
 }

@@ -193,7 +193,7 @@ fn inspector_edits_options_colors_e7_hide_rules_and_v2_slots_with_undo() {
         rows.iter()
             .filter(|r| matches!(r, InspectorRow::ColorRow { .. }))
             .count(),
-        2
+        4
     );
     app.inspector.selected_row = fg_row;
     let _ = run_headless_events(
@@ -1697,4 +1697,345 @@ fn option_a_rounded_gallery_and_semantic_inspector_controls_with_colors() {
     let nf_buf = run_headless_events(&mut app, 160, 45, &[]);
     let nf_text = harness::buffer_text(&nf_buf);
     assert!(nf_text.contains(nf_icons.toggle_on) || nf_text.contains(nf_icons.toggle_off));
+}
+
+#[test]
+fn inspector_preview_borderless_margins_and_compaction_across_viewports() {
+    use agy_statusline::config::NerdFontMode;
+    use agy_statusline::tui::symbol_picker::CapSide;
+
+    let sizes: &[(u16, u16)] = &[
+        (160, 45),
+        (120, 35),
+        (80, 24),
+        (60, 20),
+        (40, 16),
+        (40, 12),
+    ];
+
+    for &(w, h) in sizes {
+        for nf in [NerdFontMode::On, NerdFontMode::Off] {
+            let mut app = default_app();
+            app.config.globals.nerd_font = nf;
+            // Store PUA caps on the widget to prove NerdFontMode::Off emits zero PUA codepoints.
+            app.config.lines[0].widgets[0].start_cap = Some("\u{e0b6}".to_owned());
+            app.config.lines[0].widgets[0].end_cap = Some("\u{e0b4}".to_owned());
+            app.config.lines[0].widgets[0].separator = Some("\u{e0b1}".to_owned());
+            app.inspector.inspect_bar_widget(0, 0);
+            let rows = build_inspector_rows(&app);
+            let start_cap_idx = rows
+                .iter()
+                .position(|r| {
+                    matches!(
+                        r,
+                        InspectorRow::CommonCap {
+                            side: CapSide::Start,
+                            ..
+                        }
+                    )
+                })
+                .expect("Start Cap row");
+            app.inspector.selected_row = start_cap_idx;
+            app.inspector_overlay_open = w < 100;
+
+            let buf = run_headless_events(&mut app, w, h, &[]);
+            let layout = app.last_layout.as_ref().expect("layout");
+            let insp_rect = layout.inspector_pane.expect("inspector pane");
+            let inner_x = insp_rect.x + 1;
+            let inner_y = insp_rect.y + 1;
+            let inner_w = insp_rect.width.saturating_sub(2);
+            let inner_h = insp_rect.height.saturating_sub(2);
+
+            let row_str = |y: u16| -> String {
+                (inner_x..inner_x + inner_w)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect()
+            };
+
+            if inner_h >= 10 {
+                // Row 0: header, Row 1: blank, Row 2: 2-col inset preview, Row 3: blank.
+                assert!(
+                    row_str(inner_y).contains("Placed:"),
+                    "header missing at {w}x{h}"
+                );
+                assert!(
+                    row_str(inner_y + 1).trim().is_empty(),
+                    "expected blank top margin at {w}x{h}, got {:?}",
+                    row_str(inner_y + 1)
+                );
+                let preview_row = row_str(inner_y + 2);
+                if inner_w >= 8 {
+                    assert!(
+                        preview_row.starts_with("  "),
+                        "expected 2-col left inset at {w}x{h}, got {:?}",
+                        preview_row
+                    );
+                }
+                assert!(
+                    row_str(inner_y + 3).trim().is_empty(),
+                    "expected blank bottom margin at {w}x{h}, got {:?}",
+                    row_str(inner_y + 3)
+                );
+                assert!(
+                    app.inspector
+                        .row_rects
+                        .iter()
+                        .all(|(_, r)| r.y >= inner_y + 4),
+                    "row_rects must start below 4-row padded preview at {w}x{h}"
+                );
+            } else if inner_h >= 6 {
+                assert!(
+                    app.inspector
+                        .row_rects
+                        .iter()
+                        .all(|(_, r)| r.y >= inner_y + 3),
+                    "row_rects must start below 3-row compacted preview at {w}x{h}"
+                );
+            }
+
+            let full_text = harness::buffer_text(&buf);
+            assert!(
+                !full_text.contains("[Pick]") && !full_text.contains("[×]"),
+                "no legacy square-bracket chrome at {w}x{h}"
+            );
+            if nf == NerdFontMode::Off {
+                assert!(
+                    !full_text
+                        .chars()
+                        .any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}')),
+                    "zero BMP PUA codepoints allowed under NerdFontMode::Off at {w}x{h}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn inspector_symbol_picker_caps_separator_cap_colors_live_preview_and_undo() {
+    use agy_statusline::config::NerdFontMode;
+    use agy_statusline::tui::symbol_picker::{CapSide, SymbolPickerTab};
+
+    let mut app = default_app();
+    app.config.globals.nerd_font = NerdFontMode::On;
+    app.inspector.inspect_bar_widget(0, 0);
+    let rows = build_inspector_rows(&app);
+
+    let find_row = |pred: &dyn Fn(&InspectorRow) -> bool| -> usize {
+        rows.iter().position(pred).expect("expected InspectorRow")
+    };
+
+    let icon_row = find_row(&|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }));
+    let start_cap_row = find_row(&|r| {
+        matches!(
+            r,
+            InspectorRow::CommonCap {
+                side: CapSide::Start,
+                ..
+            }
+        )
+    });
+    let end_cap_row = find_row(&|r| {
+        matches!(
+            r,
+            InspectorRow::CommonCap {
+                side: CapSide::End,
+                ..
+            }
+        )
+    });
+    let sep_row = find_row(&|r| matches!(r, InspectorRow::CommonSeparator));
+    let start_cap_fg_row = find_row(&|r| {
+        matches!(
+            r,
+            InspectorRow::ColorRow {
+                slot: ColorSlot::StartCapFg,
+                ..
+            }
+        )
+    });
+    let end_cap_fg_row = find_row(&|r| {
+        matches!(
+            r,
+            InspectorRow::ColorRow {
+                slot: ColorSlot::EndCapFg,
+                ..
+            }
+        )
+    });
+
+    // 1. Fast preset stepping (`l`) on OptionGlyph does NOT open Symbol Picker.
+    app.inspector.selected_row = icon_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3')), key(KeyCode::Char('l'))]);
+    assert!(!app.symbol_picker.open);
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&serde_json::json!(""))
+    );
+
+    // 2. Activating OptionGlyph (`Enter`) opens Symbol Picker on NerdFont tab; commit & undo.
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert!(app.symbol_picker.open);
+    assert_eq!(app.symbol_picker.active_tab, SymbolPickerTab::NerdFont);
+    // Stage a custom symbol -> live preview updates WITHOUT mutating config.
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char('c')),
+            key(KeyCode::Char('!')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&serde_json::json!(""))
+    );
+    assert!(app.last_rendered_status.lines[0].plain.contains("! "));
+    // Confirm commits to config as a single undoable edit.
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert!(!app.symbol_picker.open);
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&serde_json::json!("!"))
+    );
+    assert!(app.undo());
+    assert_eq!(
+        app.config.lines[0].widgets[0].options.get("icon"),
+        Some(&serde_json::json!(""))
+    );
+
+    // 3. Start Cap via Symbol Picker: opens on Caps tab, stages live in both Inspector & [4],
+    // commits, and Backspace clears back to None (inherit global).
+    app.inspector.selected_row = start_cap_row;
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert!(app.symbol_picker.open);
+    assert_eq!(app.symbol_picker.active_tab, SymbolPickerTab::Caps);
+    let staged_buf = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Char('c')),
+            key(KeyCode::Char('(')),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(app.config.lines[0].widgets[0].start_cap, None);
+    assert!(app.last_rendered_status.lines[0].plain.contains('('));
+    let insp_rect = app
+        .last_layout
+        .as_ref()
+        .and_then(|l| l.inspector_pane)
+        .expect("inspector pane");
+    let mut staged_insp = String::new();
+    for y in insp_rect.y..insp_rect.bottom() {
+        for x in insp_rect.x..insp_rect.right() {
+            staged_insp.push_str(staged_buf[(x, y)].symbol());
+        }
+    }
+    assert!(staged_insp.contains('('));
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Enter)]);
+    assert_eq!(
+        app.config.lines[0].widgets[0].start_cap.as_deref(),
+        Some("(")
+    );
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Backspace)]);
+    assert_eq!(app.config.lines[0].widgets[0].start_cap, None);
+    assert!(app.undo());
+    assert_eq!(
+        app.config.lines[0].widgets[0].start_cap.as_deref(),
+        Some("(")
+    );
+
+    // 4. End Cap & Separator open Symbol Picker on Caps tab and clear via Delete.
+    app.inspector.selected_row = end_cap_row;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Char('c')),
+            key(KeyCode::Char(')')),
+            key(KeyCode::Enter),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(
+        app.config.lines[0].widgets[0].end_cap.as_deref(),
+        Some(")")
+    );
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Delete)]);
+    assert_eq!(app.config.lines[0].widgets[0].end_cap, None);
+
+    app.inspector.selected_row = sep_row;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Char('c')),
+            key(KeyCode::Char('/')),
+            key(KeyCode::Enter),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(
+        app.config.lines[0].widgets[0].separator.as_deref(),
+        Some("/")
+    );
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Backspace)]);
+    assert_eq!(app.config.lines[0].widgets[0].separator, None);
+
+    // 5. Start Cap Color & End Cap Color open Visual Color Picker and `( × )` clear rect aligns.
+    app.inspector.selected_row = start_cap_fg_row;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Right),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(app.config.lines[0].widgets[0].start_cap_fg.is_some());
+    let _ = run_headless_events(&mut app, 160, 45, &[]);
+    let clear_rect = app
+        .inspector
+        .color_clear_rects
+        .iter()
+        .find(|(idx, _)| *idx == start_cap_fg_row)
+        .expect("StartCapFg clear rect")
+        .1;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            clear_rect.x + 1,
+            clear_rect.y,
+        )],
+    );
+    assert_eq!(app.config.lines[0].widgets[0].start_cap_fg, None);
+    assert!(app.undo());
+    assert!(app.config.lines[0].widgets[0].start_cap_fg.is_some());
+
+    app.inspector.selected_row = end_cap_fg_row;
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            key(KeyCode::Enter),
+            key(KeyCode::Right),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(app.config.lines[0].widgets[0].end_cap_fg.is_some());
+    assert!(app.undo());
+    assert_eq!(app.config.lines[0].widgets[0].end_cap_fg, None);
 }
