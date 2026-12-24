@@ -21,9 +21,9 @@ use agy_statusline::tui::inspector::{
 use agy_statusline::tui::settings::{SettingsRow, build_settings_rows};
 use agy_statusline::tui::welcome::{WelcomeRow, build_welcome_rows};
 use agy_statusline::tui::{
-    ActiveDialog, ActiveItem, GlobalColorSlot, LayoutMode, ThemeApplyMode, ThemeFilterKind,
-    TransferDialogMode, TuiIcons, WorkbenchApp, WorkbenchLayout, WorkbenchPrefs, WorkbenchSection,
-    WorkbenchTab, render_workbench_frame, run_headless_events,
+    ActiveDialog, ActiveItem, GlobalColorSlot, LayoutMode, PreviewDockMode, ThemeApplyMode,
+    ThemeFilterKind, TransferDialogMode, TuiIcons, WorkbenchApp, WorkbenchLayout, WorkbenchPrefs,
+    WorkbenchSection, WorkbenchTab, render_workbench_frame, run_headless_events,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -1152,6 +1152,7 @@ fn assert_layout_non_overlapping(layout: &WorkbenchLayout, expected_mode: Layout
         layout.mock_prev_rect,
         layout.mock_badge_rect,
         layout.mock_next_rect,
+        layout.ref_toggle_rect,
     ];
     header_rects.extend(layout.line_action_rects.iter().map(|(_, r)| *r));
     for rect in &header_rects {
@@ -1167,10 +1168,24 @@ fn assert_layout_non_overlapping(layout: &WorkbenchLayout, expected_mode: Layout
         }
     }
 
+    match layout.preview_mode {
+        PreviewDockMode::StatusLine { .. } => {
+            assert!(layout.title_preview_rect.is_none());
+        }
+        PreviewDockMode::WindowTitle { .. } => {
+            assert!(layout.preview_line_rects.is_empty());
+            assert!(layout.line_action_rects.is_empty());
+        }
+    }
+
     let mut inner_rects = Vec::new();
     if let Some(title_rect) = layout.title_preview_rect {
         inner_rects.push(title_rect);
     }
+    if let Some(div_rect) = layout.ref_divider_rect {
+        inner_rects.push(div_rect);
+    }
+    inner_rects.extend(layout.ref_preview_rects.iter().copied());
     inner_rects.extend(layout.preview_line_rects.iter().copied());
     for rect in &inner_rects {
         assert!(rect_within(*rect, layout.preview_inner));
@@ -1245,14 +1260,28 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
                 assert!(!tab_text.contains("Medium Split (2-col)"));
                 assert!(!tab_text.contains("Narrow Overlay (2-col)"));
                 assert!(!tab_text.contains("Compact Overlay (1-col)"));
-                if h >= 16 || tab == WorkbenchTab::WindowTitle {
+                if tab == WorkbenchTab::WindowTitle {
+                    assert!(layout.title_preview_rect.is_some());
+                    assert!(layout.preview_line_rects.is_empty());
                     assert!(tab_text.contains("Title:"));
+                    assert!(tab_text.contains("4 Title") || tab_text.contains("4 "));
                 } else {
-                    assert!(!tab_text.contains("Title:"));
-                }
-                assert!(tab_text.contains("[4]"));
-                if w >= 60 {
-                    assert!(tab_text.contains("[4] Live Preview"));
+                    assert!(layout.title_preview_rect.is_none());
+                    assert!(!layout.preview_line_rects.is_empty());
+                    let bottom_lines = harness::buffer_lines(terminal.backend().buffer());
+                    let bottom_text: String = (layout.bottom_bar.y..layout.bottom_bar.bottom())
+                        .map(|y| bottom_lines[usize::from(y)].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    assert!(!bottom_text.contains("Title:"));
+                    if w >= 60 {
+                        assert!(
+                            bottom_text.contains("4 Live Preview")
+                                || bottom_text.contains("4 Preview")
+                        );
+                    } else {
+                        assert!(bottom_text.contains("4 "));
+                    }
                 }
             }
         }
@@ -1421,8 +1450,8 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
             .is_none()
     );
     let closed_text = harness::buffer_text(&closed_buf);
-    assert!(closed_text.contains("Title:"));
-    assert!(closed_text.contains("[4] Live Preview"));
+    assert!(!closed_text.contains("Title:"));
+    assert!(closed_text.contains("4 Live Preview"));
 
     let open_buf = run_headless_events(&mut narrow_app, 80, 24, &[key(KeyCode::Char('i'))]);
     assert!(narrow_app.inspector_overlay_open);
@@ -1431,8 +1460,8 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
     assert!(rect_within(insp_rect, open_layout.middle_area));
     let open_text = harness::buffer_text(&open_buf);
     assert!(open_text.contains("[3] Inspector Overlay"));
-    assert!(open_text.contains("Title:"));
-    assert!(open_text.contains("[4] Live Preview"));
+    assert!(!open_text.contains("Title:"));
+    assert!(open_text.contains("4 Live Preview"));
 
     let dismissed_buf = run_headless_events(&mut narrow_app, 80, 24, &[key(KeyCode::Esc)]);
     assert!(!narrow_app.inspector_overlay_open);
@@ -1446,8 +1475,8 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
     );
     let dismissed_text = harness::buffer_text(&dismissed_buf);
     assert!(!dismissed_text.contains("[3] Inspector Overlay"));
-    assert!(dismissed_text.contains("Title:"));
-    assert!(dismissed_text.contains("[4] Live Preview"));
+    assert!(!dismissed_text.contains("Title:"));
+    assert!(dismissed_text.contains("4 Live Preview"));
 }
 
 fn run_binary_piped_isolated(
@@ -2479,4 +2508,83 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
             .options
             .contains_key("icon")
     );
+}
+
+#[test]
+fn e2e_separated_live_preview_reference_toggle_and_themes_auto_reveal_matrix() {
+    let tmp = TempDirGuard::new("separated-preview-e2e");
+    let cfg_path = tmp.path().join("settings.json");
+    let env = isolated_env(tmp.path());
+
+    let mut cfg = Config::default();
+    WorkbenchPrefs {
+        welcome_dismissed: true,
+        ..WorkbenchPrefs::default()
+    }
+    .write_to_config(&mut cfg);
+    save_config(&cfg_path, &cfg, SaveOptions::default()).expect("seed config");
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(!app.welcome.open);
+    assert!(!app.show_preview_reference);
+
+    // Toggle Reference via 'v' on StatusLine -> renders Ref Title │ without populating title_bar_spans.
+    let sl_ref_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char('v'))]);
+    assert!(harness::buffer_text(&sl_ref_buf).contains("Ref Title │"));
+    assert!(app.title_bar_spans.is_empty());
+
+    // Switch to WindowTitle -> shows clickable Title: and dimmed Ref Bar │ ..., and click ref_toggle_rect to turn OFF.
+    let wt_ref_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Tab)]);
+    let wt_ref_text = harness::buffer_text(&wt_ref_buf);
+    assert!(wt_ref_text.contains("4 Title Preview"));
+    assert!(wt_ref_text.contains("Title:"));
+    assert!(wt_ref_text.contains("Ref Bar │"));
+    assert!(!app.title_bar_spans.is_empty());
+
+    let ref_btn = app.last_layout.as_ref().unwrap().ref_toggle_rect;
+    let wt_off_buf = run_headless_events(&mut app, 120, 35, &[click_rect_center(ref_btn)]);
+    assert!(!app.show_preview_reference);
+    assert!(!harness::buffer_text(&wt_off_buf).contains("Ref Bar │"));
+
+    // Verify non-overlapping geometry with Reference ON and OFF across all canonical viewports.
+    for (w, h, mode) in [
+        (160, 45, LayoutMode::WideSplit),
+        (120, 35, LayoutMode::MediumSplit),
+        (80, 24, LayoutMode::NarrowOverlay),
+        (60, 20, LayoutMode::CompactOverlay),
+        (40, 12, LayoutMode::CompactOverlay),
+    ] {
+        for tab in [WorkbenchTab::StatusLine, WorkbenchTab::WindowTitle] {
+            app.set_tab(tab);
+            for ref_on in [false, true] {
+                app.show_preview_reference = ref_on;
+                let _ = run_headless_events(&mut app, w, h, &[]);
+                assert_layout_non_overlapping(app.last_layout.as_ref().unwrap(), mode);
+            }
+        }
+    }
+
+    // Verify [Themes] auto-reveal on LinesAndTitle and automatic revert when leaving Themes.
+    app.show_preview_reference = false;
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::F(4))]);
+    let paired_idx = app
+        .themes
+        .catalog
+        .presets
+        .iter()
+        .position(|p| p.title.is_some())
+        .expect("paired title preset");
+    app.themes.selected_preset = paired_idx;
+    let lt_rect = app
+        .themes
+        .scope_rects
+        .iter()
+        .find(|(m, _)| *m == ThemeApplyMode::LinesAndTitle)
+        .unwrap()
+        .1;
+    let auto_buf = run_headless_events(&mut app, 120, 35, &[click_rect_center(lt_rect)]);
+    assert!(harness::buffer_text(&auto_buf).contains("● Title Ref (auto)"));
+    assert!(harness::buffer_text(&auto_buf).contains("Ref Title │"));
+    let left_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Tab)]);
+    assert!(!harness::buffer_text(&left_buf).contains("Ref Title │"));
 }

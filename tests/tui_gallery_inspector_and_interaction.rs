@@ -287,16 +287,21 @@ fn narrow_80x24_inspector_opens_as_overlay_preserving_title_and_bottom_and_dismi
     );
     assert!(!app.inspector_overlay_open);
     let closed_text = harness::buffer_text(&closed_buf);
-    assert!(closed_text.contains("Title:"));
-    assert!(closed_text.contains("[4] Live Preview"));
+    assert!(closed_text.contains("4 Live Preview"));
+    assert!(!closed_text.contains("Title:"));
 
-    // Select a Gallery widget with Enter -> overlay opens, Title & Bottom stay visible.
-    let open_buf = run_headless_events(&mut app, 80, 24, &[key(KeyCode::Enter)]);
+    // Select a Gallery widget with Enter -> overlay opens, Live Preview & Reference stay visible.
+    let open_buf = run_headless_events(
+        &mut app,
+        80,
+        24,
+        &[key(KeyCode::Char('v')), key(KeyCode::Enter)],
+    );
     assert!(app.inspector_overlay_open);
     let open_text = harness::buffer_text(&open_buf);
     assert!(open_text.contains("[3] Inspector Overlay"));
-    assert!(open_text.contains("Title:"));
-    assert!(open_text.contains("[4] Live Preview"));
+    assert!(open_text.contains("Ref Title │"));
+    assert!(open_text.contains("4 Live Preview"));
 
     // Dismiss with Tab.
     let after_tab = run_headless_events(&mut app, 80, 24, &[key(KeyCode::Tab)]);
@@ -1453,4 +1458,73 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
         Some(&json!("|"))
     );
     assert!(inspector_pane_text(&app, &sym_step_buf).contains("Symbol: < | >"));
+}
+
+#[test]
+fn readonly_reference_rows_ignore_clicks_and_hovers_across_status_line_and_window_title() {
+    let mut app = default_app();
+    // StatusLine with Reference ON: Ref Title │ row is read-only.
+    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('v'))]);
+    let ref_title_rect = app.last_layout.as_ref().unwrap().ref_preview_rects[0];
+    let tile_rect = app
+        .gallery
+        .tile_rects
+        .iter()
+        .find(|(id, _)| id == widget_ids::MEMORY)
+        .expect("memory tile")
+        .1;
+    let title_before = app.config.title.clone();
+
+    // Activate a Gallery tile, then hover and click inside Ref Title │ -> must NOT place or clear active.
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                tile_rect.x + 1,
+                tile_rect.y + 1,
+            ),
+            mouse(
+                MouseEventKind::Moved,
+                ref_title_rect.x + 12,
+                ref_title_rect.y,
+            ),
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                ref_title_rect.x + 12,
+                ref_title_rect.y,
+            ),
+        ],
+    );
+    assert_eq!(
+        app.interaction.active,
+        Some(ActiveItem::GalleryWidget {
+            widget_type: widget_ids::MEMORY.to_owned(),
+        })
+    );
+    assert_eq!(app.config.title, title_before);
+    assert!(app.title_bar_spans.is_empty());
+
+    // Switch to WindowTitle with Reference ON: Ref Bar │ row is read-only.
+    app.set_tab(WorkbenchTab::WindowTitle);
+    let _ = run_headless_events(&mut app, 160, 45, &[]);
+    let ref_bar_rect = app.last_layout.as_ref().unwrap().ref_preview_rects[0];
+    let lines_before = app.config.lines.clone();
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[
+            mouse(MouseEventKind::Moved, ref_bar_rect.x + 12, ref_bar_rect.y),
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                ref_bar_rect.x + 12,
+                ref_bar_rect.y,
+            ),
+        ],
+    );
+    assert_eq!(app.config.lines, lines_before);
+    assert!(app.interaction.is_active());
 }

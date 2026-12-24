@@ -66,8 +66,10 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert!(text.contains("[2] Status Line"));
         assert!(!text.contains("Wide Split (3-col)"));
         assert!(text.contains("[3] Property Inspector"));
-        assert!(text.contains("Title:"));
-        assert!(text.contains("[4] Live Preview"));
+        assert!(!text.contains("Title:"));
+        assert!(text.contains("4 Live Preview"));
+        assert!(layout.title_preview_rect.is_none());
+        assert!(layout.ref_preview_rects.is_empty());
     }
 
     // 120x35 -> MediumSplit (2-col, split inspector >= 38 cols)
@@ -102,8 +104,8 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         let text_closed = harness::buffer_text(terminal.backend().buffer());
         assert!(text_closed.contains("[2] Status Line"));
         assert!(!text_closed.contains("Narrow Overlay (2-col)"));
-        assert!(text_closed.contains("Title:"));
-        assert!(text_closed.contains("[4] Live Preview"));
+        assert!(!text_closed.contains("Title:"));
+        assert!(text_closed.contains("4 Live Preview") || text_closed.contains("4 Preview"));
 
         // Toggle overlay open with 'i', then dismiss with Esc.
         let open_buf = run_headless_events(
@@ -144,12 +146,12 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         let text = lines.join("\n");
         assert!(text.contains("[2] Status Line"));
         assert!(!text.contains("Compact Overlay (1-col)"));
-        assert!(text.contains("Title:"));
-        assert!(text.contains("[4] Live Preview"));
+        assert!(!text.contains("Title:"));
+        assert!(text.contains("4 Preview") || text.contains("4 Live Preview"));
         assert!(text.contains("[+L] [-L] [Cl] [X]"));
     }
 
-    // 40x12 -> CompactOverlay with adaptive Title: collapsed on Status Line, shown on Window Title
+    // 40x12 -> CompactOverlay with strict tab separation: Status Line only on Status Line, Title only on Window Title
     {
         app.set_tab(WorkbenchTab::StatusLine);
         let status_buf = run_headless_events(&mut app, 40, 12, &[]);
@@ -160,19 +162,21 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert!(status_layout.middle_area.height >= 3);
         let status_text = harness::buffer_text(&status_buf);
         assert!(!status_text.contains("Title:"));
-        assert!(status_text.contains("[4]"));
+        assert!(status_text.contains("4"));
 
         app.set_tab(WorkbenchTab::WindowTitle);
         let title_buf = run_headless_events(&mut app, 40, 12, &[]);
         let title_layout = app.last_layout.as_ref().expect("40x12 title layout");
         assert!(title_layout.title_preview_rect.is_some());
+        assert!(title_layout.preview_line_rects.is_empty());
+        assert!(title_layout.line_action_rects.is_empty());
         assert!(!app.title_bar_spans.is_empty());
         assert!(title_layout.middle_area.height >= 3);
         assert!(harness::buffer_text(&title_buf).contains("Title:"));
         app.set_tab(WorkbenchTab::StatusLine);
     }
 
-    // 40x16 -> Title: shown inside [4] even on Status Line and clickable via title_bar_spans
+    // 40x16 -> Status Line stays clean (no Title: by default); Window Title shows clickable Title:
     {
         let buf_16 = run_headless_events(&mut app, 40, 16, &[]);
         assert!(
@@ -180,13 +184,24 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
                 .as_ref()
                 .unwrap()
                 .title_preview_rect
+                .is_none()
+        );
+        assert!(!harness::buffer_text(&buf_16).contains("Title:"));
+
+        app.set_tab(WorkbenchTab::WindowTitle);
+        let title_buf_16 = run_headless_events(&mut app, 40, 16, &[]);
+        assert!(
+            app.last_layout
+                .as_ref()
+                .unwrap()
+                .title_preview_rect
                 .is_some()
         );
-        assert!(harness::buffer_text(&buf_16).contains("Title:"));
+        assert!(harness::buffer_text(&title_buf_16).contains("Title:"));
         let first_span = app
             .title_bar_spans
             .first()
-            .expect("title span at 40x16")
+            .expect("title span at 40x16 on WindowTitle")
             .clone();
         let _ = run_headless_events(
             &mut app,
@@ -201,6 +216,7 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         );
         assert!(app.interaction.is_active());
         app.interaction.clear_active();
+        app.set_tab(WorkbenchTab::StatusLine);
     }
 
     // 36x10 -> TooSmall resize guard
@@ -222,21 +238,25 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
 fn mock_scenario_switching_updates_title_and_bottom_previews_simultaneously() {
     let mut app = default_app();
 
-    // Initial render in Working scenario
-    let working_buf = run_headless_events(&mut app, 120, 35, &[]);
+    // Enable read-only Reference preview ('v') so Ref Title and Status Line render together.
+    let working_buf = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[Event::Key(KeyEvent::new(
+            KeyCode::Char('v'),
+            KeyModifiers::NONE,
+        ))],
+    );
     let working_lines = harness::buffer_lines(&working_buf);
-    let working_title_y = app
-        .last_layout
-        .as_ref()
-        .unwrap()
-        .title_preview_rect
-        .expect("title preview rect at 120x35")
-        .y;
-    let working_title = &working_lines[usize::from(working_title_y)];
+    let working_ref_y = app.last_layout.as_ref().unwrap().ref_preview_rects[0].y;
+    let working_title = &working_lines[usize::from(working_ref_y)];
     let working_bottom_y = app.last_layout.as_ref().unwrap().preview_line_rects[0].y;
     let working_bottom = &working_lines[usize::from(working_bottom_y)];
+    assert!(working_title.contains("Ref Title"));
     assert!(working_title.contains("WORKING"));
     assert!(working_bottom.contains("WORKING"));
+    assert!(app.title_bar_spans.is_empty());
 
     // Switch to HighContext ('m' advances Working -> ToolConfirm -> HighContext)
     let high_ctx_buf = run_headless_events(
@@ -250,19 +270,13 @@ fn mock_scenario_switching_updates_title_and_bottom_previews_simultaneously() {
     );
     assert_eq!(app.mock_scenario, MockScenario::HighContext);
     let high_lines = harness::buffer_lines(&high_ctx_buf);
-    let high_title_y = app
-        .last_layout
-        .as_ref()
-        .unwrap()
-        .title_preview_rect
-        .expect("title preview rect")
-        .y;
-    let high_title = &high_lines[usize::from(high_title_y)];
+    let high_ref_y = app.last_layout.as_ref().unwrap().ref_preview_rects[0].y;
+    let high_title = &high_lines[usize::from(high_ref_y)];
     let high_bottom =
         &high_lines[usize::from(app.last_layout.as_ref().unwrap().preview_line_rects[0].y)];
     assert_ne!(high_title, working_title);
     assert_ne!(high_bottom, working_bottom);
-    assert!(high_title.contains(&format!("Title: {}", app.last_rendered_title.text)));
+    assert!(high_title.contains(&app.last_rendered_title.text));
     assert!(high_bottom.contains(&app.last_rendered_status.lines[0].plain));
 
     // Switch to Error via mouse click on '>' (`mock_next_rect`) inside [4] Live Preview
@@ -280,14 +294,8 @@ fn mock_scenario_switching_updates_title_and_bottom_previews_simultaneously() {
     );
     assert_eq!(app.mock_scenario, MockScenario::Error);
     let err_lines = harness::buffer_lines(&err_buf);
-    let err_title_y = app
-        .last_layout
-        .as_ref()
-        .unwrap()
-        .title_preview_rect
-        .expect("title preview rect")
-        .y;
-    let err_title = &err_lines[usize::from(err_title_y)];
+    let err_ref_y = app.last_layout.as_ref().unwrap().ref_preview_rects[0].y;
+    let err_title = &err_lines[usize::from(err_ref_y)];
     let err_bottom =
         &err_lines[usize::from(app.last_layout.as_ref().unwrap().preview_line_rects[0].y)];
     assert!(err_title.contains("ERROR"));
@@ -490,7 +498,6 @@ fn degraded_config_displays_persistent_f8_banner_and_fallback_preview_without_mu
     for rendered in [buf, buf_after] {
         let text = harness::buffer_text(&rendered);
         assert!(text.contains("F8 RECOVERY"));
-        assert!(text.contains("Title:"));
         assert!(text.contains("WORKING"));
     }
     assert_eq!(app.active_tab, WorkbenchTab::Themes);
@@ -557,4 +564,127 @@ fn nerd_font_top_bar_tab_and_settings_hit_rects_align_with_rendered_icons() {
         })],
     );
     assert!(app.settings.open);
+}
+
+#[test]
+fn separated_preview_reference_toggle_readonly_isolation_and_themes_auto_reveal() {
+    use agy_statusline::tui::{PreviewDockMode, ThemeApplyMode};
+
+    let mut app = default_app();
+
+    // 1. Default Status Line tab shows Status Line only; clicking ref_toggle_rect turns Ref Title on.
+    let buf0 = run_headless_events(&mut app, 120, 35, &[]);
+    let text0 = harness::buffer_text(&buf0);
+    assert!(text0.contains("4 Live Preview"));
+    assert!(text0.contains("Title Ref"));
+    assert!(!text0.contains("Ref Title"));
+    let ref_btn = app.last_layout.as_ref().unwrap().ref_toggle_rect;
+    assert!(ref_btn.width > 0);
+
+    let buf1 = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: ref_btn.x,
+            row: ref_btn.y,
+            modifiers: KeyModifiers::NONE,
+        })],
+    );
+    assert!(app.show_preview_reference);
+    assert!(harness::buffer_text(&buf1).contains("Ref Title"));
+    let ref_row = app.last_layout.as_ref().unwrap().ref_preview_rects[0];
+    // Clicking the dimmed read-only Ref Title row must be a no-op.
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: ref_row.x + 12,
+            row: ref_row.y,
+            modifiers: KeyModifiers::NONE,
+        })],
+    );
+    assert!(!app.interaction.is_active());
+    assert!(app.title_bar_spans.is_empty());
+
+    // 2. Window Title tab shows clickable Title Preview + dimmed read-only Ref Bar while Ref is on.
+    app.set_tab(WorkbenchTab::WindowTitle);
+    let wt_on = run_headless_events(&mut app, 120, 35, &[]);
+    let wt_on_text = harness::buffer_text(&wt_on);
+    assert!(wt_on_text.contains("4 Title Preview"));
+    assert!(wt_on_text.contains("Ref Bar"));
+    assert!(app.last_layout.as_ref().unwrap().line_action_rects.is_empty());
+    let wt_ref_row = app.last_layout.as_ref().unwrap().ref_preview_rects[0];
+    let _ = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: wt_ref_row.x + 12,
+            row: wt_ref_row.y,
+            modifiers: KeyModifiers::NONE,
+        })],
+    );
+    assert!(!app.interaction.is_active());
+
+    // Pressing 'v' turns Ref OFF cleanly.
+    let wt_off = run_headless_events(
+        &mut app,
+        120,
+        35,
+        &[Event::Key(KeyEvent::new(
+            KeyCode::Char('v'),
+            KeyModifiers::NONE,
+        ))],
+    );
+    assert!(!app.show_preview_reference);
+    assert!(!harness::buffer_text(&wt_off).contains("Ref Bar"));
+
+    // 3. Themes auto-reveal on LinesAndTitle / Full for a preset with a paired title.
+    app.set_tab(WorkbenchTab::Themes);
+    let paired_idx = app
+        .themes
+        .catalog
+        .presets
+        .iter()
+        .position(|p| p.title.is_some())
+        .expect("built-in preset with paired title");
+    app.themes.selected_preset = paired_idx;
+    app.themes.apply_mode = ThemeApplyMode::LinesOnly;
+    let _ = run_headless_events(&mut app, 120, 35, &[]);
+    assert_eq!(
+        app.preview_dock_mode(),
+        PreviewDockMode::StatusLine {
+            show_title_ref: false,
+            auto_ref: false
+        }
+    );
+
+    app.themes.apply_mode = ThemeApplyMode::LinesAndTitle;
+    let auto_buf = run_headless_events(&mut app, 120, 35, &[]);
+    assert_eq!(
+        app.preview_dock_mode(),
+        PreviewDockMode::StatusLine {
+            show_title_ref: true,
+            auto_ref: true
+        }
+    );
+    let auto_text = harness::buffer_text(&auto_buf);
+    assert!(auto_text.contains("Title Ref (auto)"));
+    assert!(auto_text.contains("Ref Title"));
+
+    // Leaving Themes collapses auto-reveal back to manual OFF.
+    app.set_tab(WorkbenchTab::StatusLine);
+    let _ = run_headless_events(&mut app, 120, 35, &[]);
+    assert_eq!(
+        app.preview_dock_mode(),
+        PreviewDockMode::StatusLine {
+            show_title_ref: false,
+            auto_ref: false
+        }
+    );
 }

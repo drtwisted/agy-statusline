@@ -1269,3 +1269,101 @@ fn welcome_composes_starter_layout_and_color_live_and_commits_atomically() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn themes_auto_reveals_title_ref_on_title_affecting_scopes_and_reverts_cleanly() {
+    let dir = unique_temp_dir("themes-auto-ref");
+    let cfg_path = dir
+        .join(".config")
+        .join("agy-statusline")
+        .join("settings.json");
+    let env = isolated_env(&dir);
+
+    let mut cfg = Config::default();
+    WorkbenchPrefs {
+        welcome_dismissed: true,
+        ..WorkbenchPrefs::default()
+    }
+    .write_to_config(&mut cfg);
+    save_config(&cfg_path, &cfg, SaveOptions::default()).unwrap();
+
+    let mut app = WorkbenchApp::from_env(Some(&cfg_path), &env);
+    assert!(!app.welcome.open);
+    assert!(!app.show_preview_reference);
+
+    // Open [Themes] via F4 with default LinesOnly scope -> no Ref Title.
+    let f4_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
+    assert_eq!(app.themes.apply_mode, ThemeApplyMode::LinesOnly);
+    assert!(!harness::buffer_text(&f4_buf).contains("Ref Title │"));
+    assert!(harness::buffer_text(&f4_buf).contains("○ Title Ref"));
+
+    // Select a built-in preset with a paired title and switch scope to Lines + Title -> auto-reveals.
+    let paired_idx = app
+        .themes
+        .catalog
+        .presets
+        .iter()
+        .position(|p| p.title.is_some())
+        .expect("paired title preset");
+    app.themes.selected_preset = paired_idx;
+    let scope_lt = app
+        .themes
+        .scope_rects
+        .iter()
+        .find(|(m, _)| *m == ThemeApplyMode::LinesAndTitle)
+        .unwrap()
+        .1;
+    let auto_buf = run_headless_events(&mut app, 160, 45, &[click_rect_center(scope_lt)]);
+    let auto_text = harness::buffer_text(&auto_buf);
+    assert!(auto_text.contains("● Title Ref (auto)"));
+    assert!(auto_text.contains("Ref Title │"));
+    assert!(!app.show_preview_reference);
+
+    // Switching to a Color-only preset without paired title collapses auto-ref.
+    let color_idx = app
+        .themes
+        .catalog
+        .presets
+        .iter()
+        .position(|p| p.title.is_none())
+        .expect("color-only preset");
+    app.themes.selected_preset = color_idx;
+    let color_buf = run_headless_events(&mut app, 160, 45, &[]);
+    assert!(!harness::buffer_text(&color_buf).contains("Ref Title │"));
+
+    // Back to paired preset under Full scope -> auto-reveals again; clicking ref_toggle_rect suppresses it.
+    app.themes.selected_preset = paired_idx;
+    let scope_full = app
+        .themes
+        .scope_rects
+        .iter()
+        .find(|(m, _)| *m == ThemeApplyMode::Full)
+        .unwrap()
+        .1;
+    let full_buf = run_headless_events(&mut app, 160, 45, &[click_rect_center(scope_full)]);
+    assert!(harness::buffer_text(&full_buf).contains("● Title Ref (auto)"));
+
+    let ref_btn = app.last_layout.as_ref().unwrap().ref_toggle_rect;
+    let suppressed_buf = run_headless_events(&mut app, 160, 45, &[click_rect_center(ref_btn)]);
+    assert!(app.themes_auto_ref_suppressed);
+    assert!(!harness::buffer_text(&suppressed_buf).contains("Ref Title │"));
+
+    // Changing apply_mode resets suppression, and leaving Themes collapses back to manual OFF.
+    let scope_lt2 = app
+        .themes
+        .scope_rects
+        .iter()
+        .find(|(m, _)| *m == ThemeApplyMode::LinesAndTitle)
+        .unwrap()
+        .1;
+    let unsuppressed_buf =
+        run_headless_events(&mut app, 160, 45, &[click_rect_center(scope_lt2)]);
+    assert!(!app.themes_auto_ref_suppressed);
+    assert!(harness::buffer_text(&unsuppressed_buf).contains("● Title Ref (auto)"));
+
+    let left_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Tab)]);
+    assert_ne!(app.active_tab, WorkbenchTab::Themes);
+    assert!(!harness::buffer_text(&left_buf).contains("Ref Title │"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

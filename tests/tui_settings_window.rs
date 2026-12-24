@@ -105,7 +105,7 @@ fn settings_entry_dismissal_footer_hint_and_close_buttons() {
     let open_text = harness::buffer_text(&open_buf);
     assert!(open_text.contains("Settings"));
     assert!(open_text.contains("[Close]"));
-    assert!(open_text.contains("[4] Live Preview"));
+    assert!(open_text.contains("4 Live Preview"));
     let layout = app.last_layout.as_ref().expect("layout");
     assert!(app.settings.window_rect.bottom() <= layout.bottom_bar.y);
 
@@ -607,7 +607,7 @@ fn settings_renders_cleanly_across_all_responsive_breakpoints_and_resize_guard()
         let text = harness::buffer_text(&buf);
         assert!(text.contains("Settings"));
         assert!(text.contains("[Close]"));
-        assert!(text.contains("[4] Live Preview"));
+        assert!(text.contains("4 Live Preview") || text.contains("4 Preview"));
     }
 
     // Below 40x12 displays resize guard even when settings.open is true.
