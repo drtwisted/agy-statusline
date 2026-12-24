@@ -51,15 +51,15 @@ The layout engine SHALL compute non-overlapping workbench regions across four co
 - **THEN** rendering succeeds without panic and displays a clear minimum-size resize message instead of clipped or overlapping chrome
 
 ### Requirement: Live preview chrome, mock state switching, F8 degraded banner, and line controls
-The workbench chrome SHALL render a 1-row `[1]` navigation strip (`Status Line`, `Window Title`, `Themes`, `Host: agy`, `*`, `Settings`), clean `[2]`/`[3]` titles without breakpoint suffixes, a persistent `F8` degraded banner when `ConfigStatus::Degraded`, a consolidated `[4] Live Preview` dock (clickable `Mock: < Scenario >`, adaptive `Title:` row, live status lines, and `+Line`/`-Line`/`Clone`/`Clear`), and a Footer bar.
+The workbench chrome SHALL render a 1-row `1` rounded-pill navigation strip, clean `2`/`3` rounded pane titles without breakpoint suffixes, a persistent `F8` degraded banner when `ConfigStatus::Degraded`, a separated `4` Live Preview dock (clickable `Mock ‹ Scenario ›`, `v` Reference toggle, tab-isolated Status Line or Window Title preview plus dimmed read-only Reference when active, and line actions on Status Line preview tabs), and a `·`-delimited Footer bar.
 
 #### Scenario: Switching mock scenarios updates Top Title and Bottom Status Line previews simultaneously
-- **WHEN** the active mock scenario switches from `Working` to `HighContext` or `Error` via the `[4]` `Mock: < Scenario >` control or `m`/`M` and the workbench frame is rendered
-- **THEN** both the adaptive `Title:` preview row (when shown) and Bottom Live Status Line preview inside `[4]` re-render immediately against the newly selected `MockScenario`
+- **WHEN** the active mock scenario switches from `Working` to `HighContext` or `Error` via the `[4]` `Mock ‹ Scenario ›` control or `m`/`M` and the workbench frame is rendered
+- **THEN** both the active preview and any visible read-only Reference preview inside `[4]` re-render immediately against the newly selected `MockScenario`
 
 #### Scenario: Degraded config status displays a persistent F8 warning banner
 - **WHEN** the workbench loads a malformed configuration yielding `ConfigStatus::Degraded`
-- **THEN** a persistent `F8` recovery warning banner describing the degraded state renders below the 1-row `[1]` navigation bar alongside the fallback live preview
+- **THEN** a persistent `F8` recovery warning banner describing the degraded state renders below the 1-row `1` navigation bar alongside the fallback live preview
 
 #### Scenario: Bottom preview line management actions mutate status lines with undo support
 - **WHEN** the user invokes `+Line`, `Clone`, `Clear`, and `-Line` actions on the Bottom Status Line preview
