@@ -1,5 +1,30 @@
 //! Centralized 1-cell BMP Private Use Area Nerd Font icon table with deterministic UTF-8
 //! rounded fallbacks.
+//!
+//! Supplies all workbench TUI chrome glyphs consumed by [`crate::tui::style`] under the Option A
+//! rounded design system (authoritative spec:
+//! `openspec/specs/tui-rounded-design-system/spec.md`; full visual guide:
+//! `docs/tui-ux-guidelines.md`).
+//!
+//! # Glyph & Fallback Contract
+//!
+//! - **Nerd Font ON (`enabled == true`):** Every icon/cap glyph is strictly a single 1-cell BMP
+//!   Private Use Area scalar (`U+E000..=U+F8FF`), except the universal 1-cell geometric symbols
+//!   `swatch_dot` (`●`, `U+25CF`) and `tri_inherit` (`◐`, `U+25D0`).
+//! - **Nerd Font OFF (`enabled == false`):** Deterministic standard UTF-8 rounded baseline
+//!   fallbacks with **zero** BMP PUA (`U+E000..=U+F8FF`) codepoints across all fields and helpers.
+//!   Tab and settings prefixes collapse cleanly to `""` while pills and row prefixes preserve
+//!   exact column alignment with [`crate::tui::style`].
+//!
+//! # Public [`TuiIcons`] Entrypoints
+//!
+//! - [`TuiIcons::for_nerd_font`] — selects the Nerd Font BMP PUA or UTF-8 rounded fallback table
+//! - [`TuiIcons::tab_icon`] — bare glyph for a [`WorkbenchTab`] (`""` when disabled)
+//! - [`TuiIcons::tab_prefix`] — 2-column `"<glyph> "` tab prefix (`""` when disabled)
+//! - [`TuiIcons::settings_prefix`] — 2-column `"<glyph> "` Settings prefix (`""` when disabled)
+//! - [`TuiIcons::checkbox`] — multi-select check-circle glyph (`◉`/`○` or `U+F058`/`U+F10C`)
+//! - [`TuiIcons::toggle_switch`] — binary toggle switch glyph (`(─●)`/`(○─)` or `U+F205`/`U+F204`)
+//! - [`TuiIcons::row_prefix`] — 2-column active row pointer (`"<pointer> "` vs `"  "`)
 
 use crate::tui::app::WorkbenchTab;
 

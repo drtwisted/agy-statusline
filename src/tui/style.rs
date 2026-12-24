@@ -1,8 +1,50 @@
-//! Shared UTF-8 "Option A Full Rounded + Soft Pills" TUI design system primitives.
+//! Shared UTF-8 "Option A Full Rounded + Soft Pills" TUI design-system primitives.
 //!
-//! Centralizes rounded `BorderType::Rounded` containers, soft pill chips/tabs/badges (with
-//! optional 1-cell Nerd Font rounded pill caps `\u{e0b6}`/`\u{e0b4}`), color-coded semantic
-//! switches, check-circles, tri-state inherit indicators, section dividers, and `‹ ›` steppers.
+//! This module implements the normative visual-chrome primitives for the interactive workbench
+//! TUI (authoritative spec: `openspec/specs/tui-rounded-design-system/spec.md`; full visual guide:
+//! `docs/tui-ux-guidelines.md`), superseding legacy square-bracket (`[Label]`) phrasing retained
+//! as historical record in earlier specifications.
+//!
+//! # Core Design-System Principles
+//!
+//! - **Rounded containers:** Every frame uses `BorderType::Rounded` (`╭─╮╰─╯`) with zero
+//!   square-bracket chrome.
+//! - **Tight pills & `cap_bg` blending:** Solid pills render `<U+E0B6><label><U+E0B4>` (zero inner
+//!   spaces) when Nerd Font is enabled and `" <label> "` when disabled, always measuring
+//!   `display_width_plain(label) + 2`. Pills nested inside highlighted rows pass `cap_bg` so both
+//!   caps blend seamlessly into the row background.
+//! - **Selected action pill slots:** Focused buttons drop `( )` and render as tight bold
+//!   rounded-capped solid accent pills, using fixed `label + 4` slots in horizontal modal rows
+//!   (zero horizontal shift) and compact `label + 2` slots in list action rows; unselected buttons
+//!   remain `( <label> )`.
+//! - **Right-capped selected rows:** Active list rows fill `0..(width - 1)` with `Color::DarkGray`,
+//!   apply [`lift_selected_row_contrast`] (lifting `Color::DarkGray` foregrounds to `Color::Gray`
+//!   and stripping `Modifier::DIM`), preserve explicit nested backgrounds, and place `U+E0B4`
+//!   (`bg = Color::Reset`) at column `width - 1` when Nerd Font is enabled.
+//! - **Split-edge zero-jitter form rows:** Labels align flush-left (single trailing `:` stripped)
+//!   and controls align flush-right against a constant right edge (`width - 1` when Nerd Font is
+//!   enabled, else `width`). Unselected gaps `>= 3` draw dimmed `·` leaders; selected rows use
+//!   spaces.
+//! - **Semantic boolean & tri-state controls:** Binary switches (`(─●) On`/`(○─) Off` or Nerd Font
+//!   `U+F205`/`U+F204`), multi-select check-circles (`◉`/`○` or `U+F058`/`U+F10C`), and tri-state
+//!   overrides (`◐ Inherit`, `● On`, `○ Off`) convey state with distinct glyphs and color coding.
+//! - **Nerd Font Off PUA-free parity:** With `icons.enabled == false`, every primitive emits zero
+//!   BMP Private Use Area (`U+E000..=U+F8FF`) codepoints while preserving layout and hit-rect
+//!   widths via [`TuiIcons`].
+//!
+//! # Public Primitive Inventory (16)
+//!
+//! - **Rounded containers:** [`rounded_block`], [`rounded_block_plain`]
+//! - **Soft pills & width parity:** [`soft_pill_spans_on_bg`], [`soft_pill_spans`],
+//!   [`soft_pill_width`]
+//! - **Action buttons & slots:** [`selected_action_pill_spans`], [`action_button_slot_spans`],
+//!   [`action_pill_span`]
+//! - **Semantic boolean & tri-state controls:** [`semantic_switch_spans`],
+//!   [`semantic_check_circle_span`], [`semantic_tri_bool_span`]
+//! - **Selected-row highlighting & contrast:** [`lift_selected_row_contrast`],
+//!   [`selected_row_line`]
+//! - **Split-edge forms, dividers & steppers:** [`split_form_row_line`], [`section_divider_line`],
+//!   [`stepper_text`]
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
