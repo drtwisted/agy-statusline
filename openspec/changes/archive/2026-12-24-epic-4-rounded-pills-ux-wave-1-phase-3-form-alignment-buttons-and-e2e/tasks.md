@@ -1,0 +1,17 @@
+# Tasks
+
+## 1. Form Alignment, Right-Capped Rows, and Selected Action Buttons
+
+- [x] 1.1 Migrate `src/tui/inspector.rs` form rows and checklists (`OptionMultiSelectItem`, `HideConditionRow`) to `split_form_row_line`, update `format_compact_color_row` to accept row width and compute right-aligned `clear_offset` for `color_clear_rects`, migrate selected rows to `selected_row_line`, and render selected action rows (`+ Add to Line`, `+ Add to Title`, `+ Duplicate`, `× Remove`, `Reset label`) via `action_button_slot_spans` with `cap_bg = Some(Color::DarkGray)` and matching hit-rect widths; update/add unit tests in `src/tui/inspector.rs` and verify `cargo test --lib tui::inspector` passes.
+- [x] 1.2 Migrate `src/tui/settings.rs` preference/global/v2 rows to `split_form_row_line`, pass `inner.width` into `format_compact_color_row` for exact `color_clear_rects`, migrate selected rows to `selected_row_line`, and render selected action rows (`× Clear Default Separator`, `× Close`) via `action_button_slot_spans` with `cap_bg = Some(Color::DarkGray)`; update/add unit tests in `src/tui/settings.rs` and verify `cargo test --lib tui::settings` passes.
+- [x] 1.3 Migrate `src/tui/host_tab.rs` and `src/tui/welcome.rs` form rows to `split_form_row_line`, apply tight rounded caps with `cap_bg = selected.then_some(Color::DarkGray)` to Welcome's `Starter Preset` and `Starter Color` selector pills, migrate selected rows to `selected_row_line`, and render selected action rows (Host hook/doctor actions and Welcome `✓ Start Editing`) via `action_button_slot_spans`; update/add unit tests in `src/tui/host_tab.rs` and `src/tui/welcome.rs` and verify `cargo test --lib tui::host_tab && cargo test --lib tui::welcome` pass.
+- [x] 1.4 Migrate `src/tui/dialogs.rs` (`render_action_buttons_row` for QuitGuard/CorruptOverwrite/HostForceOverwrite, `ImportExport` safety confirm buttons and main rows `0..5` with split-edge alignment, tight-capped `Mode`/`Import Mode` pills with `cap_bg`, right-capped selected rows, and selected `Export`/`Import`/`Cancel` pills, plus `Help` tight-capped `× Close` button with updated hit rect) to `action_button_slot_spans` / `selected_action_pill_spans` / `selected_row_line` / `split_form_row_line`; update/add unit tests in `src/tui/dialogs.rs` and verify `cargo test --lib tui::dialogs` passes.
+
+## 2. Full Integration & End-to-End Verification
+
+- [x] 2.1 Update and expand `tests/tui_gallery_inspector_and_interaction.rs`, `tests/tui_settings_window.rs`, `tests/tui_welcome_themes_host_dialogs.rs`, and `tests/tui_e2e_workbench.rs` verifying flush-left labels without trailing `:`, flush-right controls and checklists with zero horizontal shift across selection, dimmed `·` leaders on unselected rows only, right-capped `U+E0B4` selected rows, tight rounded-capped selected action buttons, exact color-clear/stepper/button hit rects, and zero overlap across `160x45`, `120x35`, `80x24`, `60x20`, and `40x12` under both `NerdFontMode::On` and `NerdFontMode::Off`, then verify `cargo test` and `cargo clippy --all-targets -- -D warnings` pass cleanly.
+
+## Workflow follow-up
+
+- Independently verify Phase 3 via `apply-wave` Step 2 (`VERDICT: PASS`) before archiving.
+- Sync specs, archive `epic-4-rounded-pills-ux-wave-1-phase-3-form-alignment-buttons-and-e2e`, sync decisions, tick task `2.3` on `epic-4-rounded-pills-ux-wave-1-rounded-caps-and-highlights`, and then validate, sync specs, archive, and sync decisions for the completed parent Wave 1.
