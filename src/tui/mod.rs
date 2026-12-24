@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod chrome;
+pub mod color_picker;
 pub mod dialogs;
 pub mod gallery;
 pub mod host_tab;
@@ -44,6 +45,11 @@ pub use app::{
     LineAction, PendingImportConfirmation, PreviewDockMode, QuitGuardDialog, SettingsState,
     TextCapture, ThemeApplyMode, ThemeFilterKind, ThemesState, TransferDialogMode, WelcomeState,
     WorkbenchApp, WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
+};
+pub use color_picker::{
+    ASSUMED_DARK_BG_RGB, ASSUMED_LIGHT_FG_RGB, ColorPickerState, ColorPickerTab, ColorPickerTarget,
+    ContrastGrade, ContrastReadout, ContrastSource, Grid256Row, SwatchGroup, SwatchItem,
+    TruecolorFocus,
 };
 pub use gallery::GalleryState;
 pub use icons::TuiIcons;
