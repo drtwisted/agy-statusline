@@ -2,12 +2,13 @@
 
 use crate::config::{ColorLevel, ColorSpec, Config, GlobalConfig, NerdFontMode, WidgetInstance};
 use crate::ingest::RenderContext;
+use crate::render::caps::{degrade_separator_for_nerd_font_off, sanitize_symbol};
 use crate::render::color::{ColorEnv, ResolvedColorLevel, format_styled_text, resolve_color_level};
 use crate::render::nerd_font::detect_nerd_font_cached;
 use crate::render::style::{
     InheritedColors, ResolvedStyle, resolve_separator_style, resolve_span_style,
 };
-use crate::render::width::{display_width_plain, strip_ansi};
+use crate::render::width::display_width_plain;
 use crate::widgets::RenderedSegment;
 
 /// Pure, injectable rendering options controlling width resolution, color depth, and `~` paths.
@@ -439,6 +440,8 @@ pub struct SeparatorSlotContext<'a> {
     pub right_instance: &'a WidgetInstance,
     /// Resolved base style of the right content widget.
     pub right_style: ResolvedStyle,
+    /// Whether Nerd Font PUA glyphs are enabled for this render pass.
+    pub nerd_font: bool,
 }
 
 /// Resolved separator text and terminal style emitted between two adjacent content widgets.
@@ -475,13 +478,19 @@ pub trait SeparatorRenderer: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StandardSeparatorRenderer;
 
+fn format_separator_text(raw: &str, nerd_font: bool) -> Option<String> {
+    let text = if nerd_font {
+        sanitize_symbol(raw)
+    } else {
+        degrade_separator_for_nerd_font_off(raw)
+    };
+    if text.is_empty() { None } else { Some(text) }
+}
+
 impl SeparatorRenderer for StandardSeparatorRenderer {
     fn render_separator(&self, ctx: &SeparatorSlotContext<'_>) -> Option<ResolvedSeparator> {
         if let (Some(segment), Some(instance)) = (ctx.explicit_segment, ctx.explicit_instance) {
-            let text = segment.plain_text();
-            if text.is_empty() {
-                return None;
-            }
+            let text = format_separator_text(&segment.plain_text(), ctx.nerd_font)?;
             let style = segment.spans.first().map_or_else(
                 || resolve_separator_style(ctx.globals),
                 |span| resolve_span_style(span, instance, ctx.globals, InheritedColors::default()),
@@ -489,15 +498,16 @@ impl SeparatorRenderer for StandardSeparatorRenderer {
             return Some(ResolvedSeparator::new(text, style));
         }
 
-        let raw_default = ctx.globals.default_separator.as_deref()?;
-        let stripped = strip_ansi(raw_default);
-        let text: String = stripped
-            .chars()
-            .filter(|ch| !ch.is_ascii_control())
-            .collect();
-        if text.is_empty() {
-            return None;
+        if let Some(raw_override) = ctx.left_instance.separator.as_deref() {
+            let text = format_separator_text(raw_override, ctx.nerd_font)?;
+            return Some(ResolvedSeparator::new(
+                text,
+                resolve_separator_style(ctx.globals),
+            ));
         }
+
+        let raw_default = ctx.globals.default_separator.as_deref()?;
+        let text = format_separator_text(raw_default, ctx.nerd_font)?;
         Some(ResolvedSeparator::new(
             text,
             resolve_separator_style(ctx.globals),
@@ -510,6 +520,7 @@ mod tests {
     use super::*;
     use crate::config::BasicColor;
     use crate::ingest::{PayloadDecodeStatus, StdinPayload};
+    use crate::render::width::strip_ansi;
     use crate::widgets::OutputSpan;
 
     #[test]
@@ -706,6 +717,7 @@ mod tests {
             right_widget_index: 1,
             right_instance: &right,
             right_style: ResolvedStyle::NONE,
+            nerd_font: true,
         };
         let default_sep = StandardSeparatorRenderer
             .render_separator(&default_ctx)
@@ -726,5 +738,103 @@ mod tests {
             .expect("explicit separator");
         assert_eq!(explicit_sep.text, "::");
         assert!(explicit_sep.style.dim);
+    }
+
+    #[test]
+    fn standard_separator_renderer_enforces_precedence_and_nerd_font_off_degradation() {
+        let globals = GlobalConfig {
+            default_separator: Some(" \u{e0b9} ".to_owned()),
+            ..GlobalConfig::default()
+        };
+        let right = WidgetInstance::new("cwd");
+        let explicit_inst = WidgetInstance::new("separator");
+
+        // 1) left_instance.separator = Some("") suppresses globals.default_separator
+        let suppressed_left = WidgetInstance::new("agent_state").with_separator("");
+        let suppressed_ctx = SeparatorSlotContext {
+            line_index: 0,
+            globals: &globals,
+            explicit_widget_index: None,
+            explicit_instance: None,
+            explicit_segment: None,
+            left_widget_index: 0,
+            left_instance: &suppressed_left,
+            left_style: ResolvedStyle::NONE,
+            right_widget_index: 1,
+            right_instance: &right,
+            right_style: ResolvedStyle::NONE,
+            nerd_font: true,
+        };
+        assert_eq!(
+            StandardSeparatorRenderer.render_separator(&suppressed_ctx),
+            None
+        );
+
+        // 2) Explicit separator widget supersedes left_instance.separator = Some("")
+        let explicit_seg = RenderedSegment::separator(vec![OutputSpan::muted(" \u{e0b1} ")]);
+        let explicit_ctx = SeparatorSlotContext {
+            explicit_widget_index: Some(1),
+            explicit_instance: Some(&explicit_inst),
+            explicit_segment: Some(&explicit_seg),
+            right_widget_index: 2,
+            ..suppressed_ctx
+        };
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&explicit_ctx)
+                .expect("explicit nerd font on")
+                .text,
+            " \u{e0b1} "
+        );
+        let explicit_off = StandardSeparatorRenderer
+            .render_separator(&SeparatorSlotContext {
+                nerd_font: false,
+                ..explicit_ctx
+            })
+            .expect("explicit nerd font off");
+        assert_eq!(explicit_off.text, " │ ");
+
+        // 3) left_instance.separator overrides globals.default_separator and degrades when nerd_font == false
+        let custom_left =
+            WidgetInstance::new("agent_state").with_separator("\x1b[31m \u{e0b5} \x07");
+        let custom_on = StandardSeparatorRenderer
+            .render_separator(&SeparatorSlotContext {
+                left_instance: &custom_left,
+                nerd_font: true,
+                ..suppressed_ctx
+            })
+            .expect("custom override on");
+        assert_eq!(custom_on.text, " \u{e0b5} ");
+
+        let custom_off = StandardSeparatorRenderer
+            .render_separator(&SeparatorSlotContext {
+                left_instance: &custom_left,
+                nerd_font: false,
+                ..suppressed_ctx
+            })
+            .expect("custom override off");
+        assert_eq!(custom_off.text, " · ");
+
+        // 4) Unknown PUA in override degrades to None without falling back to default_separator
+        let unknown_pua_left = WidgetInstance::new("agent_state").with_separator("\u{f135}");
+        assert_eq!(
+            StandardSeparatorRenderer.render_separator(&SeparatorSlotContext {
+                left_instance: &unknown_pua_left,
+                nerd_font: false,
+                ..suppressed_ctx
+            }),
+            None
+        );
+
+        // 5) globals.default_separator degrades when nerd_font == false
+        let inherit_left = WidgetInstance::new("agent_state");
+        let default_off = StandardSeparatorRenderer
+            .render_separator(&SeparatorSlotContext {
+                left_instance: &inherit_left,
+                nerd_font: false,
+                ..suppressed_ctx
+            })
+            .expect("default degraded");
+        assert_eq!(default_off.text, " / ");
     }
 }
