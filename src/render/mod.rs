@@ -20,7 +20,8 @@ pub use caps::{
     degrade_cap_for_nerd_font_off, degrade_separator_for_nerd_font_off, is_inward_cutout_cap,
     is_solid_cap_glyph, mirror_cap_str, resolve_cap_fg, resolve_cap_for_slot,
     resolve_cap_for_slot_on_side, resolve_cap_style, resolve_cap_style_for_fg,
-    resolve_cap_style_for_symbol, resolve_cap_symbol, sanitize_symbol, thin_divider_for_solid_cap,
+    resolve_cap_style_for_symbol, resolve_cap_symbol, resolve_chained_boundary, sanitize_symbol,
+    thin_divider_for_solid_cap,
 };
 pub use color::{
     ANSI_RESET, ColorEnv, OSC8_CLOSE, ResolvedColorLevel, ansi256_to_rgb, detect_color_level,

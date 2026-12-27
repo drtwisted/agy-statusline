@@ -3,13 +3,13 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::config::{
-    BasicColor, CenterMode, ColorSpec, Config, GlobalConfig, HideCondition, MergeMode,
+    BasicColor, CapJoinMode, CenterMode, ColorSpec, Config, GlobalConfig, HideCondition, MergeMode,
     WidgetInstance, widget_ids,
 };
 use crate::ingest::RenderContext;
 use crate::render::caps::{
-    CapSide, ResolvedCap, resolve_cap_fg, resolve_cap_for_slot, resolve_cap_symbol,
-    sanitize_symbol,
+    CapSide, ResolvedCap, contains_solid_cap_glyph, resolve_cap_fg, resolve_cap_for_slot_on_side,
+    resolve_cap_symbol, resolve_chained_boundary, sanitize_symbol,
 };
 use crate::render::pipeline::{
     NoopPostProcessor, RenderOptions, RenderPostProcessor, RenderedLine, RenderedStatusLine,
@@ -18,8 +18,8 @@ use crate::render::pipeline::{
 };
 use crate::render::style::{
     EffectivePadding, InheritedColors, ResolvedStyle, SpanStyleContext, effective_merge_mode,
-    resolve_slot_padding, resolve_span_style_with_context, resolve_widget_base_style_with_context,
-    suppresses_separator,
+    is_capsule_mode_active, resolve_slot_padding, resolve_span_style_with_context,
+    resolve_widget_base_style_with_context, suppresses_separator,
 };
 use crate::render::width::{display_width_plain, grapheme_width};
 use crate::widgets::{
@@ -160,6 +160,11 @@ struct NormalizedContent<'a> {
     end_cap_fg: Option<ColorSpec>,
     trailing_cap: Option<ResolvedCap>,
     trailing_cap_width: usize,
+    chained_with_prev: bool,
+    chained_boundary_raw: Option<String>,
+    chained_right_bg: Option<ColorSpec>,
+    chained_boundary: Option<ResolvedCap>,
+    chained_boundary_width: usize,
     caps_stripped: bool,
     merged_with_prev: bool,
     truncated: bool,
@@ -172,6 +177,7 @@ impl NormalizedContent<'_> {
             + self.padding.total()
             + self.content_width
             + self.trailing_cap_width
+            + self.chained_boundary_width
     }
 
     fn has_leading_space(&self) -> bool {
@@ -182,12 +188,13 @@ impl NormalizedContent<'_> {
 
     fn has_trailing_space(&self) -> bool {
         self.trailing_cap.is_none()
+            && self.chained_boundary.is_none()
             && (self.padding.right > 0 || self.spans.last().is_some_and(|s| s.text.ends_with(' ')))
     }
 }
 
 enum NormalizedItem<'a> {
-    Content(NormalizedContent<'a>),
+    Content(Box<NormalizedContent<'a>>),
     Separator(ResolvedSeparator),
     FlexSpacer {
         widget_index: usize,
@@ -650,6 +657,113 @@ fn normalize_tokens<'a>(
         .filter_map(|(slot_idx, &pos)| tokens[pos].is_content().then_some(slot_idx))
         .collect();
 
+    // Pass 1: Group contiguous merged real-content slots into capsules, group adjacent capsules
+    // into chained runs when `cap_join == CapJoinMode::Chained`, and detect per-capsule solid
+    // caps so merged widgets share surface/alt activation and separators receive line-level
+    // capsule-mode isolation.
+    #[derive(Clone, Copy)]
+    struct SlotCapsuleMeta {
+        capsule_active: bool,
+        alt_surface: bool,
+        chained_with_prev: bool,
+        chained_with_next: bool,
+    }
+
+    #[derive(Clone, Copy)]
+    struct CapsuleRange {
+        start_c_idx: usize,
+        end_c_idx: usize,
+        chained_with_next: bool,
+    }
+
+    let mut slot_meta: Vec<SlotCapsuleMeta> = vec![
+        SlotCapsuleMeta {
+            capsule_active: false,
+            alt_surface: false,
+            chained_with_prev: false,
+            chained_with_next: false,
+        };
+        content_slots.len()
+    ];
+    let mut capsules: Vec<CapsuleRange> = Vec::new();
+    let mut any_capsule_has_solid_cap = false;
+    let is_chained_mode = config.globals.cap_join == CapJoinMode::Chained;
+
+    let mut c_idx = 0usize;
+    while c_idx < content_slots.len() {
+        let start_slot = content_slots[c_idx];
+        if !tokens[kept_positions[start_slot]].is_real_content() {
+            c_idx += 1;
+            continue;
+        }
+
+        let start_c_idx = c_idx;
+        let mut end_c_idx = c_idx;
+        while end_c_idx + 1 < content_slots.len() {
+            let next_slot = content_slots[end_c_idx + 1];
+            let prev_slot = content_slots[end_c_idx];
+            if next_slot == prev_slot + 1
+                && tokens[kept_positions[next_slot]].is_real_content()
+                && suppresses_separator(effective_merge_mode(
+                    tokens[kept_positions[next_slot]].instance,
+                ))
+            {
+                end_c_idx += 1;
+            } else {
+                break;
+            }
+        }
+
+        let first_inst = tokens[kept_positions[content_slots[start_c_idx]]].instance;
+        let last_inst = tokens[kept_positions[content_slots[end_c_idx]]].instance;
+        let raw_start = resolve_cap_symbol(first_inst, &config.globals, CapSide::Start);
+        let raw_end = resolve_cap_symbol(last_inst, &config.globals, CapSide::End);
+        let has_solid_cap = raw_start.as_deref().is_some_and(contains_solid_cap_glyph)
+            || raw_end.as_deref().is_some_and(contains_solid_cap_glyph);
+        if has_solid_cap {
+            any_capsule_has_solid_cap = true;
+        }
+        let capsule_active = is_capsule_mode_active(&config.globals, has_solid_cap);
+
+        let chained_with_prev = is_chained_mode
+            && capsules.last().is_some_and(|prev| {
+                content_slots[start_c_idx] == content_slots[prev.end_c_idx] + 1
+            });
+        if chained_with_prev && let Some(prev) = capsules.last_mut() {
+            prev.chained_with_next = true;
+            slot_meta[prev.end_c_idx].chained_with_next = true;
+        }
+
+        capsules.push(CapsuleRange {
+            start_c_idx,
+            end_c_idx,
+            chained_with_next: false,
+        });
+
+        for meta in &mut slot_meta[start_c_idx..=end_c_idx] {
+            meta.capsule_active = capsule_active;
+        }
+        slot_meta[start_c_idx].chained_with_prev = chained_with_prev;
+
+        c_idx = end_c_idx + 1;
+    }
+
+    if is_chained_mode {
+        let mut run_pos = 0usize;
+        for cap in &capsules {
+            if !slot_meta[cap.start_c_idx].chained_with_prev {
+                run_pos = 0;
+            }
+            let alt_surface = run_pos % 2 == 1;
+            for meta in &mut slot_meta[cap.start_c_idx..=cap.end_c_idx] {
+                meta.alt_surface = alt_surface;
+            }
+            run_pos += 1;
+        }
+    }
+
+    let line_capsule_mode = is_capsule_mode_active(&config.globals, any_capsule_has_solid_cap);
+
     let mut content_data: Vec<Option<NormalizedContent<'a>>> =
         (0..kept_positions.len()).map(|_| None).collect();
     let mut inherited = InheritedColors::default();
@@ -680,6 +794,11 @@ fn normalize_tokens<'a>(
                 end_cap_fg: None,
                 trailing_cap: None,
                 trailing_cap_width: 0,
+                chained_with_prev: false,
+                chained_boundary_raw: None,
+                chained_right_bg: None,
+                chained_boundary: None,
+                chained_boundary_width: 0,
                 caps_stripped: false,
                 merged_with_prev: false,
                 truncated: false,
@@ -713,8 +832,10 @@ fn normalize_tokens<'a>(
             left_merge,
             next_merges_into_this,
         );
+        let capsule_meta = slot_meta[c_idx];
         let style_ctx =
-            SpanStyleContext::new(&tok.instance.widget_type, tok.category, segment.severity);
+            SpanStyleContext::new(&tok.instance.widget_type, tok.category, segment.severity)
+                .with_capsule_surface(capsule_meta.capsule_active, capsule_meta.alt_surface);
         let base_style = resolve_widget_base_style_with_context(
             tok.instance,
             &config.globals,
@@ -751,13 +872,25 @@ fn normalize_tokens<'a>(
         let (raw_start_cap, start_cap_fg, leading_cap, leading_cap_width) = if !merged_with_prev {
             let raw = resolve_cap_symbol(tok.instance, &config.globals, CapSide::Start);
             let fg = resolve_cap_fg(tok.instance, &config.globals, CapSide::Start);
-            let resolved = raw.as_deref().and_then(|sym| {
-                resolve_cap_for_slot(sym, fg, &config.globals, base_style, false, nerd_font)
-            });
-            let width = resolved
-                .as_ref()
-                .map_or(0, |cap| display_width_plain(&cap.text));
-            (raw, fg, resolved, width)
+            if capsule_meta.chained_with_prev {
+                (raw, fg, None, 0)
+            } else {
+                let resolved = raw.as_deref().and_then(|sym| {
+                    resolve_cap_for_slot_on_side(
+                        sym,
+                        CapSide::Start,
+                        fg,
+                        &config.globals,
+                        base_style,
+                        false,
+                        nerd_font,
+                    )
+                });
+                let width = resolved
+                    .as_ref()
+                    .map_or(0, |cap| display_width_plain(&cap.text));
+                (raw, fg, resolved, width)
+            }
         } else {
             (None, None, None, 0)
         };
@@ -765,13 +898,25 @@ fn normalize_tokens<'a>(
         let (raw_end_cap, end_cap_fg, trailing_cap, trailing_cap_width) = if !merged_with_next {
             let raw = resolve_cap_symbol(tok.instance, &config.globals, CapSide::End);
             let fg = resolve_cap_fg(tok.instance, &config.globals, CapSide::End);
-            let resolved = raw.as_deref().and_then(|sym| {
-                resolve_cap_for_slot(sym, fg, &config.globals, base_style, false, nerd_font)
-            });
-            let width = resolved
-                .as_ref()
-                .map_or(0, |cap| display_width_plain(&cap.text));
-            (raw, fg, resolved, width)
+            if capsule_meta.chained_with_next {
+                (raw, fg, None, 0)
+            } else {
+                let resolved = raw.as_deref().and_then(|sym| {
+                    resolve_cap_for_slot_on_side(
+                        sym,
+                        CapSide::End,
+                        fg,
+                        &config.globals,
+                        base_style,
+                        false,
+                        nerd_font,
+                    )
+                });
+                let width = resolved
+                    .as_ref()
+                    .map_or(0, |cap| display_width_plain(&cap.text));
+                (raw, fg, resolved, width)
+            }
         } else {
             (None, None, None, 0)
         };
@@ -792,11 +937,58 @@ fn normalize_tokens<'a>(
             end_cap_fg,
             trailing_cap,
             trailing_cap_width,
+            chained_with_prev: capsule_meta.chained_with_prev,
+            chained_boundary_raw: None,
+            chained_right_bg: None,
+            chained_boundary: None,
+            chained_boundary_width: 0,
             caps_stripped: false,
             merged_with_prev,
             truncated: false,
             is_edit_ghost: false,
         });
+    }
+
+    // Pass 3: Resolve owned chained boundary transitions on the trailing widget of each non-final
+    // capsule in a chained run now that every capsule's resolved base_style.bg is known.
+    if is_chained_mode {
+        for pair in capsules.windows(2) {
+            let left_cap = pair[0];
+            let right_cap = pair[1];
+            if !left_cap.chained_with_next {
+                continue;
+            }
+            let left_slot = content_slots[left_cap.end_c_idx];
+            let right_slot = content_slots[right_cap.start_c_idx];
+            let Some((right_bg, right_raw_start)) = content_data[right_slot]
+                .as_ref()
+                .map(|c| (c.base_style.bg, c.raw_start_cap.clone()))
+            else {
+                continue;
+            };
+            let Some(left_content) = content_data[left_slot].as_mut() else {
+                continue;
+            };
+            let raw_boundary = left_content
+                .raw_end_cap
+                .clone()
+                .or(right_raw_start)
+                .unwrap_or_else(|| "\u{e0b0}".to_owned());
+            let resolved = resolve_chained_boundary(
+                &raw_boundary,
+                left_content.base_style,
+                right_bg,
+                &config.globals,
+                false,
+                nerd_font,
+            );
+            left_content.chained_boundary_width = resolved
+                .as_ref()
+                .map_or(0, |cap| display_width_plain(&cap.text));
+            left_content.chained_boundary = resolved;
+            left_content.chained_boundary_raw = Some(raw_boundary);
+            left_content.chained_right_bg = right_bg;
+        }
     }
 
     // Build ordered NormalizedItems and resolve inter-widget separators via SeparatorRenderer.
@@ -844,7 +1036,7 @@ fn normalize_tokens<'a>(
                         ResolvedStyle::NONE,
                     )));
                 }
-            } else if !content.merged_with_prev {
+            } else if !content.merged_with_prev && !content.chained_with_prev {
                 let (explicit_widget_index, explicit_instance, explicit_segment) =
                     match pending_explicit_sep {
                         Some(sep_pos) => match &tokens[sep_pos].kind {
@@ -871,7 +1063,7 @@ fn normalize_tokens<'a>(
                     right_instance: content.instance,
                     right_style: content.base_style,
                     nerd_font,
-                    capsule_mode: false,
+                    capsule_mode: line_capsule_mode,
                 };
 
                 if let Some(resolved_sep) = separator_renderer.render_separator(&slot_ctx)
@@ -892,7 +1084,7 @@ fn normalize_tokens<'a>(
             content.has_trailing_space(),
         ));
         content_and_sep_width += content.total_width();
-        items.push(NormalizedItem::Content(content));
+        items.push(NormalizedItem::Content(Box::new(content)));
     }
 
     NormalizedLine {
@@ -928,8 +1120,10 @@ fn truncate_overflowing_line(norm: &mut NormalizedLine<'_>, max_width: usize) {
 
         let current_total = content.total_width();
         let target_total = current_total.saturating_sub(excess);
-        let chrome_total =
-            content.padding.total() + content.leading_cap_width + content.trailing_cap_width;
+        let chrome_total = content.padding.total()
+            + content.leading_cap_width
+            + content.trailing_cap_width
+            + content.chained_boundary_width;
 
         let content_budget = if target_total <= chrome_total {
             content.padding = EffectivePadding::new(0, 0);
@@ -937,6 +1131,8 @@ fn truncate_overflowing_line(norm: &mut NormalizedLine<'_>, max_width: usize) {
             content.leading_cap_width = 0;
             content.trailing_cap = None;
             content.trailing_cap_width = 0;
+            content.chained_boundary = None;
+            content.chained_boundary_width = 0;
             content.caps_stripped = true;
             target_total
         } else {
@@ -1100,7 +1296,9 @@ fn apply_center_mode_caps(
                     continue;
                 }
                 seen_content = true;
-                if content.merged_with_prev {
+                let continues_unit = content.merged_with_prev
+                    || (globals.cap_join == CapJoinMode::Chained && content.chained_with_prev);
+                if continues_unit {
                     if let Some((_, last_idx, _)) = active_capsule.as_mut() {
                         *last_idx = idx;
                     } else {
@@ -1157,8 +1355,9 @@ fn apply_center_mode_caps(
         }
 
         let swapped_leading = last_end_cap.as_deref().and_then(|sym| {
-            resolve_cap_for_slot(
+            resolve_cap_for_slot_on_side(
                 sym,
+                CapSide::Start,
                 last_end_fg,
                 globals,
                 first_base_style,
@@ -1167,8 +1366,9 @@ fn apply_center_mode_caps(
             )
         });
         let swapped_trailing = first_start_cap.as_deref().and_then(|sym| {
-            resolve_cap_for_slot(
+            resolve_cap_for_slot_on_side(
                 sym,
+                CapSide::End,
                 first_start_fg,
                 globals,
                 last_base_style,
@@ -1188,6 +1388,28 @@ fn apply_center_mode_caps(
                 .as_ref()
                 .map_or(0, |c| display_width_plain(&c.text));
             last.trailing_cap = swapped_trailing;
+        }
+
+        if globals.cap_join == CapJoinMode::Chained {
+            for item in &mut items[first_idx..=last_idx] {
+                if let NormalizedItem::Content(content) = item
+                    && !content.caps_stripped
+                    && let Some(ref raw_boundary) = content.chained_boundary_raw
+                {
+                    let resolved = resolve_chained_boundary(
+                        raw_boundary,
+                        content.base_style,
+                        content.chained_right_bg,
+                        globals,
+                        mirror_glyphs,
+                        nerd_font,
+                    );
+                    content.chained_boundary_width = resolved
+                        .as_ref()
+                        .map_or(0, |cap| display_width_plain(&cap.text));
+                    content.chained_boundary = resolved;
+                }
+            }
         }
     }
 }
@@ -1285,6 +1507,7 @@ fn materialize_line(
                 }
             }
             NormalizedItem::Content(content) => {
+                let content = *content;
                 seen_content = true;
                 if let Some(cap) = content.leading_cap
                     && !cap.text.is_empty()
@@ -1332,6 +1555,17 @@ fn materialize_line(
                     styled_runs.push(StyledRun::from_style(
                         cap.text,
                         cap.style,
+                        None,
+                        Some(content.widget_index),
+                    ));
+                }
+
+                if let Some(boundary) = content.chained_boundary
+                    && !boundary.text.is_empty()
+                {
+                    styled_runs.push(StyledRun::from_style(
+                        boundary.text,
+                        boundary.style,
                         None,
                         Some(content.widget_index),
                     ));
@@ -2439,6 +2673,494 @@ mod tests {
                 rendered.lines[0].plain
             );
             assert!(!has_bmp_pua(&rendered.lines[0].plain));
+        }
+    }
+
+    fn test_surface_palette() -> crate::config::ThemePalette {
+        crate::config::ThemePalette {
+            fg: Some(ColorSpec::Basic(BasicColor::White)),
+            bg: Some(ColorSpec::Rgb {
+                r: 0x1e,
+                g: 0x1e,
+                b: 0x2e,
+            }),
+            surface: Some(ColorSpec::Rgb {
+                r: 0x31,
+                g: 0x32,
+                b: 0x44,
+            }),
+            surface_alt: Some(ColorSpec::Rgb {
+                r: 0x45,
+                g: 0x47,
+                b: 0x5a,
+            }),
+            muted: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
+            separator: Some(ColorSpec::Basic(BasicColor::Cyan)),
+            ..crate::config::ThemePalette::default()
+        }
+    }
+
+    #[test]
+    fn capsule_fill_modes_solid_pills_outline_caps_and_separator_isolation() {
+        use crate::config::CapsuleFillMode;
+        use crate::render::style::DEFAULT_CAPSULE_SURFACE_BG;
+
+        let registry = WidgetRegistry::with_builtins();
+        let ctx = RenderContext::default();
+        let palette = test_surface_palette();
+        let bar_bg = palette.bg.unwrap();
+        let surface = palette.surface.unwrap();
+
+        // 1) Solid pills under Auto + use_theme_bg=false: fills with palette.surface, separators stay bg=None
+        let mut cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![text_widget("A"), text_widget("B")],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        cfg.globals.default_padding = PaddingSpec::uniform(0);
+        cfg.globals.default_separator = Some(" ".to_owned());
+        cfg.globals.start_cap = Some("\u{e0b6}".to_owned());
+        cfg.globals.end_cap = Some("\u{e0b4}".to_owned());
+        cfg.globals.palette = Some(palette.clone());
+        cfg.globals.use_theme_bg = false;
+        cfg.globals.capsule_fill = CapsuleFillMode::Auto;
+
+        let opts_nf = RenderOptions::default().with_nerd_font(true);
+        let transparent_pills = render_status_line(&cfg, &ctx, &registry, &opts_nf);
+        let line = &transparent_pills.lines[0];
+        assert_eq!(line.plain, "\u{e0b6}A\u{e0b4} \u{e0b6}B\u{e0b4}");
+        let a_run = line.styled_runs.iter().find(|r| r.text == "A").unwrap();
+        assert_eq!(a_run.bg, Some(surface));
+        let sep_run = line.styled_runs.iter().find(|r| r.text == " ").unwrap();
+        assert_eq!(sep_run.bg, None);
+        assert_eq!(line.styled_runs[0].fg, Some(surface));
+        assert_eq!(line.styled_runs[0].bg, None);
+
+        // 2) Same solid pills with use_theme_bg=true and globals.bg override: body uses globals.bg,
+        //    separators & cap canvas stay strictly on palette.bg (no bleed!)
+        let override_bg = ColorSpec::Basic(BasicColor::Blue);
+        cfg.globals.use_theme_bg = true;
+        cfg.globals.bg = Some(override_bg);
+        let themed_pills = render_status_line(&cfg, &ctx, &registry, &opts_nf);
+        let t_line = &themed_pills.lines[0];
+        assert_eq!(
+            t_line
+                .styled_runs
+                .iter()
+                .find(|r| r.text == "A")
+                .unwrap()
+                .bg,
+            Some(override_bg)
+        );
+        assert_eq!(
+            t_line
+                .styled_runs
+                .iter()
+                .find(|r| r.text == " ")
+                .unwrap()
+                .bg,
+            Some(bar_bg)
+        );
+        assert_eq!(t_line.styled_runs[0].fg, Some(override_bg));
+        assert_eq!(t_line.styled_runs[0].bg, Some(bar_bg));
+
+        // 3) No palette fallback uses DEFAULT_CAPSULE_SURFACE_BG (Ansi256(237))
+        cfg.globals.palette = None;
+        cfg.globals.bg = None;
+        cfg.globals.use_theme_bg = false;
+        let fallback_pills = render_status_line(&cfg, &ctx, &registry, &opts_nf);
+        assert_eq!(
+            fallback_pills.lines[0]
+                .styled_runs
+                .iter()
+                .find(|r| r.text == "A")
+                .unwrap()
+                .bg,
+            Some(DEFAULT_CAPSULE_SURFACE_BG)
+        );
+        assert_eq!(
+            fallback_pills.lines[0]
+                .styled_runs
+                .iter()
+                .find(|r| r.text == " ")
+                .unwrap()
+                .bg,
+            None
+        );
+
+        // 4) Solid pills with capsule_fill: Off stay transparent
+        cfg.globals.capsule_fill = CapsuleFillMode::Off;
+        let off_pills = render_status_line(&cfg, &ctx, &registry, &opts_nf);
+        assert_eq!(
+            off_pills.lines[0]
+                .styled_runs
+                .iter()
+                .find(|r| r.text == "A")
+                .unwrap()
+                .bg,
+            None
+        );
+
+        // 5) Outline caps "(" / ")" stay transparent under Auto, fill under On
+        cfg.globals.palette = Some(palette);
+        cfg.globals.start_cap = Some("(".to_owned());
+        cfg.globals.end_cap = Some(")".to_owned());
+        cfg.globals.capsule_fill = CapsuleFillMode::Auto;
+        let outline_auto = render_status_line(&cfg, &ctx, &registry, &opts_nf);
+        assert_eq!(
+            outline_auto.lines[0]
+                .styled_runs
+                .iter()
+                .find(|r| r.text == "A")
+                .unwrap()
+                .bg,
+            None
+        );
+
+        cfg.globals.capsule_fill = CapsuleFillMode::On;
+        let outline_on = render_status_line(&cfg, &ctx, &registry, &opts_nf);
+        assert_eq!(
+            outline_on.lines[0]
+                .styled_runs
+                .iter()
+                .find(|r| r.text == "A")
+                .unwrap()
+                .bg,
+            Some(surface)
+        );
+        assert_eq!(
+            outline_on.lines[0]
+                .styled_runs
+                .iter()
+                .find(|r| r.text == " ")
+                .unwrap()
+                .bg,
+            None
+        );
+
+        // 6) Legacy non-capped layout (high-contrast pattern: globals.bg = Black) keeps separator bg = Black
+        let mut legacy = Config {
+            lines: vec![LineConfig {
+                widgets: vec![text_widget("A"), text_widget("B")],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        legacy.globals.default_padding = PaddingSpec::uniform(0);
+        legacy.globals.default_separator = Some("|".to_owned());
+        legacy.globals.bg = Some(ColorSpec::Basic(BasicColor::Black));
+        let legacy_rendered = render_status_line(&legacy, &ctx, &registry, &opts_nf);
+        assert!(
+            legacy_rendered.lines[0]
+                .styled_runs
+                .iter()
+                .all(|r| r.bg == Some(ColorSpec::Basic(BasicColor::Black)))
+        );
+    }
+
+    #[test]
+    fn single_symbol_cutout_ribbons_and_parallelograms_with_center_mode() {
+        let registry = WidgetRegistry::with_builtins();
+        let ctx = RenderContext::default();
+        let palette = test_surface_palette();
+        let bar_bg = palette.bg.unwrap();
+        let surface = palette.surface.unwrap();
+
+        for (glyph, mirrored) in [("\u{e0b0}", "\u{e0b2}"), ("\u{e0b8}", "\u{e0ba}")] {
+            let make_cfg = |mode: CenterMode| {
+                let mut cfg = Config {
+                    lines: vec![LineConfig {
+                        widgets: vec![
+                            text_widget("LEFT"),
+                            WidgetInstance::new(widget_ids::FLEX_SPACER),
+                            text_widget("RGT"),
+                        ],
+                        ..LineConfig::default()
+                    }],
+                    ..Config::default()
+                };
+                cfg.globals.default_padding = PaddingSpec::uniform(0);
+                cfg.globals.start_cap = Some(glyph.to_owned());
+                cfg.globals.end_cap = Some(glyph.to_owned());
+                cfg.globals.palette = Some(palette.clone());
+                cfg.globals.use_theme_bg = true;
+                cfg.globals.center_mode = mode;
+                cfg
+            };
+
+            let opts = RenderOptions::default()
+                .with_nerd_font(true)
+                .with_terminal_width(24);
+
+            // Off & Literal: left and right both have inward cutout leading cap and outward trailing cap
+            for mode in [CenterMode::Off, CenterMode::Literal] {
+                let rendered = render_status_line(&make_cfg(mode), &ctx, &registry, &opts);
+                let line = &rendered.lines[0];
+                assert_eq!(line.display_width, 24);
+                let left_runs: Vec<_> = line
+                    .styled_runs
+                    .iter()
+                    .filter(|r| r.widget_index == Some(0))
+                    .collect();
+                assert_eq!(left_runs[0].text, glyph);
+                assert_eq!(left_runs[0].fg, Some(bar_bg));
+                assert_eq!(left_runs[0].bg, Some(surface));
+                assert_eq!(left_runs[2].text, glyph);
+                assert_eq!(left_runs[2].fg, Some(surface));
+                assert_eq!(left_runs[2].bg, Some(bar_bg));
+
+                let right_runs: Vec<_> = line
+                    .styled_runs
+                    .iter()
+                    .filter(|r| r.widget_index == Some(2))
+                    .collect();
+                assert_eq!(right_runs[0].text, glyph);
+                assert_eq!(right_runs[0].fg, Some(bar_bg));
+                assert_eq!(right_runs[0].bg, Some(surface));
+                assert_eq!(right_runs[2].text, glyph);
+                assert_eq!(right_runs[2].fg, Some(surface));
+                assert_eq!(right_runs[2].bg, Some(bar_bg));
+            }
+
+            // Mirror: right half reflects glyph -> leading becomes outward, trailing becomes inward cutout!
+            let mirrored_res =
+                render_status_line(&make_cfg(CenterMode::Mirror), &ctx, &registry, &opts);
+            let m_line = &mirrored_res.lines[0];
+            assert_eq!(m_line.display_width, 24);
+            let right_runs: Vec<_> = m_line
+                .styled_runs
+                .iter()
+                .filter(|r| r.widget_index == Some(2))
+                .collect();
+            assert_eq!(right_runs[0].text, mirrored);
+            assert_eq!(right_runs[0].fg, Some(surface));
+            assert_eq!(right_runs[0].bg, Some(bar_bg));
+            assert_eq!(right_runs[2].text, mirrored);
+            assert_eq!(right_runs[2].fg, Some(bar_bg));
+            assert_eq!(right_runs[2].bg, Some(surface));
+        }
+    }
+
+    #[test]
+    fn chained_powerline_alternating_surfaces_equal_bg_merge_and_breakers() {
+        let registry = WidgetRegistry::with_builtins();
+        let ctx = RenderContext::default();
+        let palette = test_surface_palette();
+        let bar_bg = palette.bg.unwrap();
+        let surface = palette.surface.unwrap();
+        let surface_alt = palette.surface_alt.unwrap();
+        let sep_fg = palette.separator.unwrap();
+
+        // 1) Alternating surface -> surface_alt -> surface with outer caps and owned boundaries
+        let mut cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![text_widget("A"), text_widget("B"), text_widget("C")],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        cfg.globals.default_padding = PaddingSpec::uniform(0);
+        cfg.globals.default_separator = Some(" | ".to_owned());
+        cfg.globals.cap_join = CapJoinMode::Chained;
+        cfg.globals.start_cap = Some("\u{e0b6}".to_owned());
+        cfg.globals.end_cap = Some("\u{e0b0}".to_owned());
+        cfg.globals.palette = Some(palette.clone());
+        cfg.globals.use_theme_bg = true;
+
+        let opts_nf = RenderOptions::default().with_nerd_font(true);
+        let chained = render_status_line(&cfg, &ctx, &registry, &opts_nf);
+        let line = &chained.lines[0];
+        assert_eq!(line.plain, "\u{e0b6}A\u{e0b0}B\u{e0b0}C\u{e0b0}");
+        assert_eq!(line.display_width, 7);
+
+        // Verify alternating backgrounds and boundary transition colors + left ownership
+        let run_a = line.styled_runs.iter().find(|r| r.text == "A").unwrap();
+        let run_b = line.styled_runs.iter().find(|r| r.text == "B").unwrap();
+        let run_c = line.styled_runs.iter().find(|r| r.text == "C").unwrap();
+        assert_eq!(run_a.bg, Some(surface));
+        assert_eq!(run_b.bg, Some(surface_alt));
+        assert_eq!(run_c.bg, Some(surface));
+
+        let bnd_ab = &line.styled_runs[2];
+        assert_eq!(bnd_ab.text, "\u{e0b0}");
+        assert_eq!(bnd_ab.fg, Some(surface));
+        assert_eq!(bnd_ab.bg, Some(surface_alt));
+        assert_eq!(bnd_ab.widget_index, Some(0));
+
+        let bnd_bc = &line.styled_runs[4];
+        assert_eq!(bnd_bc.text, "\u{e0b0}");
+        assert_eq!(bnd_bc.fg, Some(surface_alt));
+        assert_eq!(bnd_bc.bg, Some(surface));
+        assert_eq!(bnd_bc.widget_index, Some(1));
+
+        let outer_end = &line.styled_runs[6];
+        assert_eq!(outer_end.text, "\u{e0b0}");
+        assert_eq!(outer_end.fg, Some(surface));
+        assert_eq!(outer_end.bg, Some(bar_bg));
+        assert_eq!(outer_end.widget_index, Some(2));
+
+        // Hit spans are strictly contiguous and monotonic: [0,3), [3,5), [5,7)
+        assert_eq!(
+            line.widget_spans
+                .iter()
+                .map(|s| (s.widget_index, s.start_col, s.end_col))
+                .collect::<Vec<_>>(),
+            vec![(0, 0, 3), (1, 3, 5), (2, 5, 7)]
+        );
+
+        // 2) Equal-bg neighbors emit thin divider on left.bg; MergeMode pair shares one surface
+        let mut pinned_a = text_widget("P1");
+        pinned_a.bg = Some(ColorSpec::Basic(BasicColor::Blue));
+        let mut pinned_b = text_widget("P2");
+        pinned_b.bg = Some(ColorSpec::Basic(BasicColor::Blue));
+        let m1 = text_widget("M1");
+        let mut m2 = text_widget("M2");
+        m2.merge = Some(MergeMode::MergeNoPadding);
+        let tail = text_widget("T");
+
+        cfg.lines[0].widgets = vec![pinned_a, pinned_b, sep_widget("::"), m1, m2, tail];
+        let mixed = render_status_line(&cfg, &ctx, &registry, &opts_nf);
+        let m_line = &mixed.lines[0];
+        // Run 1: P1 (Blue) \u{e0b1} P2 (Blue) \u{e0b0}
+        // Explicit sep: "::" (bg = bar_bg)
+        // Run 2 (restarts at surface!): [M1+M2] (surface) \u{e0b0} T (surface_alt) \u{e0b0}
+        assert_eq!(
+            m_line.plain,
+            "\u{e0b6}P1\u{e0b1}P2\u{e0b0}::\u{e0b6}M1M2\u{e0b0}T\u{e0b0}"
+        );
+        let thin = m_line
+            .styled_runs
+            .iter()
+            .find(|r| r.text == "\u{e0b1}")
+            .expect("thin divider");
+        assert_eq!(thin.fg, Some(sep_fg));
+        assert_eq!(thin.bg, Some(ColorSpec::Basic(BasicColor::Blue)));
+        assert_eq!(thin.widget_index, Some(0));
+
+        let m1_run = m_line.styled_runs.iter().find(|r| r.text == "M1").unwrap();
+        let m2_run = m_line.styled_runs.iter().find(|r| r.text == "M2").unwrap();
+        let t_run = m_line.styled_runs.iter().find(|r| r.text == "T").unwrap();
+        assert_eq!(m1_run.bg, Some(surface));
+        assert_eq!(m2_run.bg, Some(surface));
+        assert_eq!(t_run.bg, Some(surface_alt));
+
+        // Explicit separator stays isolated on outer_bar_bg
+        let exp_sep = m_line.styled_runs.iter().find(|r| r.text == "::").unwrap();
+        assert_eq!(exp_sep.bg, Some(bar_bg));
+        assert_eq!(exp_sep.widget_index, None);
+    }
+
+    #[test]
+    fn chained_powerline_center_mode_mirror_truncation_and_nerd_font_off_parity() {
+        let registry = WidgetRegistry::with_builtins();
+        let ctx = RenderContext::default();
+        let palette = test_surface_palette();
+        let bar_bg = palette.bg.unwrap();
+        let surface = palette.surface.unwrap();
+        let surface_alt = palette.surface_alt.unwrap();
+
+        let mut cfg = Config {
+            lines: vec![LineConfig {
+                widgets: vec![
+                    text_widget("L1"),
+                    text_widget("L2"),
+                    WidgetInstance::new(widget_ids::FLEX_SPACER),
+                    text_widget("R1"),
+                    text_widget("R2"),
+                ],
+                ..LineConfig::default()
+            }],
+            ..Config::default()
+        };
+        cfg.globals.default_padding = PaddingSpec::uniform(0);
+        cfg.globals.cap_join = CapJoinMode::Chained;
+        cfg.globals.start_cap = Some("\u{e0b6}".to_owned());
+        cfg.globals.end_cap = Some("\u{e0b0}".to_owned());
+        cfg.globals.palette = Some(palette);
+        cfg.globals.use_theme_bg = true;
+        cfg.globals.center_mode = CenterMode::Mirror;
+
+        // 1) Bounded Mirror: left run points right (U+E0B0), right run reflects left (U+E0B2) with inverted colors!
+        let mir_24 = render_status_line(
+            &cfg,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_nerd_font(true)
+                .with_terminal_width(24),
+        );
+        let line = &mir_24.lines[0];
+        assert_eq!(line.display_width, 24);
+        assert_eq!(
+            line.plain,
+            "\u{e0b6}L1\u{e0b0}L2\u{e0b0}          \u{e0b2}R1\u{e0b2}R2\u{e0b4}"
+        );
+        let right_lead = line
+            .styled_runs
+            .iter()
+            .find(|r| r.widget_index == Some(3) && r.text == "\u{e0b2}")
+            .expect("R1 mirrored outer leading cap");
+        assert_eq!(right_lead.fg, Some(surface));
+        assert_eq!(right_lead.bg, Some(bar_bg));
+
+        // Internal R1->R2 boundary: mirrored U+E0B2 with fg = R2.bg (surface_alt), bg = R1.bg (surface)
+        let r1_runs: Vec<_> = line
+            .styled_runs
+            .iter()
+            .filter(|r| r.widget_index == Some(3))
+            .collect();
+        let right_bnd = r1_runs.last().unwrap();
+        assert_eq!(right_bnd.text, "\u{e0b2}");
+        assert_eq!(right_bnd.fg, Some(surface_alt));
+        assert_eq!(right_bnd.bg, Some(surface));
+
+        let right_trail = line
+            .styled_runs
+            .iter()
+            .find(|r| r.widget_index == Some(4) && r.text == "\u{e0b4}")
+            .expect("R2 mirrored outer trailing cap");
+        assert_eq!(right_trail.fg, Some(surface_alt));
+        assert_eq!(right_trail.bg, Some(bar_bg));
+
+        // 2) Nerd Font Off parity: zero BMP PUA in plain & ansi, distinct-bg transitions drop to clean blocks
+        let nf_off = render_status_line(
+            &cfg,
+            &ctx,
+            &registry,
+            &RenderOptions::default()
+                .with_nerd_font(false)
+                .with_terminal_width(24),
+        );
+        assert_eq!(nf_off.lines[0].display_width, 24);
+        assert!(!has_bmp_pua(&nf_off.lines[0].plain));
+        assert!(!has_bmp_pua(&nf_off.lines[0].ansi));
+        assert!(nf_off.lines[0].plain.contains("L1L2"));
+        assert!(nf_off.lines[0].plain.contains("R1R2"));
+
+        // 3) Stage 2/3 truncation sweep across narrow widths: always display_width <= max_width
+        for w in 0..=20 {
+            let narrow = render_status_line(
+                &cfg,
+                &ctx,
+                &registry,
+                &RenderOptions::default()
+                    .with_nerd_font(true)
+                    .with_terminal_width(w),
+            );
+            assert!(
+                narrow.lines[0].display_width <= w,
+                "chained line overflowed width {w}: {} {:?}",
+                narrow.lines[0].display_width,
+                narrow.lines[0].plain
+            );
+            let mut prev_end = 0usize;
+            for span in &narrow.lines[0].widget_spans {
+                assert!(span.start_col >= prev_end);
+                assert!(span.end_col <= narrow.lines[0].display_width);
+                prev_end = span.end_col;
+            }
         }
     }
 }

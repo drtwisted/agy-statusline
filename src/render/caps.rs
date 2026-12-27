@@ -555,6 +555,98 @@ pub fn resolve_cap_for_slot_on_side(
     Some(ResolvedCap::new(text, style))
 }
 
+/// Resolves the single boundary transition run between two adjacent capsules in a
+/// `CapJoinMode::Chained` run.
+///
+/// - When `left_style.bg == right_bg`: emits the matching thin Powerline divider
+///   ([`thin_divider_for_solid_cap`], degraded via [`degrade_separator_for_nerd_font_off`] when
+///   `!nerd_font` with `"│"` fallback) styled with
+///   `fg = palette.separator.or(palette.muted).or(left_style.fg)` on `bg = left_style.bg`
+///   (`bold: false, dim: false`).
+/// - When `left_style.bg != right_bg`:
+///   - Under Nerd Font Off, solid PUA transition glyphs return `None` (clean adjacent color
+///     blocks, zero BMP PUA); non-PUA glyphs degrade via [`degrade_cap_for_nerd_font_off`].
+///   - For left-pointing solids (`is_inward_cutout_cap(&oriented, CapSide::End)`), emits
+///     `fg = right_bg, bg = left_style.bg`; otherwise emits `fg = left_style.bg, bg = right_bg`
+///     (`bold: false, dim: false`).
+#[must_use]
+pub fn resolve_chained_boundary(
+    raw_glyph: &str,
+    left_style: ResolvedStyle,
+    right_bg: Option<ColorSpec>,
+    globals: &GlobalConfig,
+    mirror_glyphs: bool,
+    nerd_font: bool,
+) -> Option<ResolvedCap> {
+    let sanitized = sanitize_symbol(raw_glyph);
+    let base = if sanitized.is_empty() {
+        "\u{e0b0}".to_owned()
+    } else {
+        sanitized
+    };
+    let oriented = if mirror_glyphs {
+        mirror_cap_str(&base)
+    } else {
+        base
+    };
+
+    if left_style.bg == right_bg {
+        let thin_raw = thin_divider_for_solid_cap(&oriented);
+        let text = if nerd_font {
+            thin_raw.to_owned()
+        } else {
+            let degraded = degrade_separator_for_nerd_font_off(thin_raw);
+            if degraded.is_empty() {
+                "│".to_owned()
+            } else {
+                degraded
+            }
+        };
+        let fg = globals
+            .palette
+            .as_ref()
+            .and_then(|palette| palette.separator.or(palette.muted))
+            .or(left_style.fg);
+        return Some(ResolvedCap::new(
+            text,
+            ResolvedStyle {
+                fg,
+                bg: left_style.bg,
+                bold: false,
+                dim: false,
+            },
+        ));
+    }
+
+    let text = if nerd_font {
+        oriented
+    } else if oriented.chars().any(is_solid_pua_cap) {
+        return None;
+    } else {
+        let degraded = degrade_cap_for_nerd_font_off(&oriented, false);
+        if degraded.is_empty() {
+            return None;
+        }
+        degraded
+    };
+
+    let (fg, bg) = if is_inward_cutout_cap(&text, CapSide::End) {
+        (right_bg, left_style.bg)
+    } else {
+        (left_style.bg, right_bg)
+    };
+
+    Some(ResolvedCap::new(
+        text,
+        ResolvedStyle {
+            fg,
+            bg,
+            bold: false,
+            dim: false,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1306,5 +1398,176 @@ mod tests {
                 }
             )
         );
+    }
+
+    #[test]
+    fn resolve_chained_boundary_handles_distinct_bg_mirror_equal_bg_and_nerd_font_off() {
+        let surface = ColorSpec::Rgb {
+            r: 0x31,
+            g: 0x32,
+            b: 0x44,
+        };
+        let surface_alt = ColorSpec::Rgb {
+            r: 0x45,
+            g: 0x47,
+            b: 0x5a,
+        };
+        let sep_fg = ColorSpec::Basic(BasicColor::BrightBlack);
+        let left_fg = ColorSpec::Basic(BasicColor::White);
+        let left_style = ResolvedStyle {
+            fg: Some(left_fg),
+            bg: Some(surface),
+            bold: true,
+            dim: true,
+        };
+
+        let mut globals = GlobalConfig {
+            palette: Some(ThemePalette {
+                separator: Some(sep_fg),
+                ..ThemePalette::default()
+            }),
+            ..GlobalConfig::default()
+        };
+
+        // Distinct bg, right-pointing solid U+E0B0: fg = left_bg, bg = right_bg
+        let right_arrow = resolve_chained_boundary(
+            "\u{e0b0}",
+            left_style,
+            Some(surface_alt),
+            &globals,
+            false,
+            true,
+        )
+        .expect("right-pointing chained boundary");
+        assert_eq!(
+            right_arrow,
+            ResolvedCap::new(
+                "\u{e0b0}",
+                ResolvedStyle {
+                    fg: Some(surface),
+                    bg: Some(surface_alt),
+                    bold: false,
+                    dim: false,
+                }
+            )
+        );
+
+        // Distinct bg, mirrored U+E0B0 -> U+E0B2 (left-pointing): inverted fg = right_bg, bg = left_bg
+        let mirrored_arrow = resolve_chained_boundary(
+            "\u{e0b0}",
+            left_style,
+            Some(surface_alt),
+            &globals,
+            true,
+            true,
+        )
+        .expect("mirrored left-pointing chained boundary");
+        assert_eq!(
+            mirrored_arrow,
+            ResolvedCap::new(
+                "\u{e0b2}",
+                ResolvedStyle {
+                    fg: Some(surface_alt),
+                    bg: Some(surface),
+                    bold: false,
+                    dim: false,
+                }
+            )
+        );
+
+        // Distinct bg under Nerd Font Off: solid PUA degrades to None (clean adjacent blocks)
+        assert_eq!(
+            resolve_chained_boundary(
+                "\u{e0b0}",
+                left_style,
+                Some(surface_alt),
+                &globals,
+                false,
+                false,
+            ),
+            None
+        );
+
+        // Distinct bg under Nerd Font Off: non-PUA solid half-block survives with directional styling
+        let half_block = resolve_chained_boundary(
+            "▐",
+            left_style,
+            Some(surface_alt),
+            &globals,
+            false,
+            false,
+        )
+        .expect("non-PUA half-block survives NF off");
+        assert_eq!(
+            half_block,
+            ResolvedCap::new(
+                "▐",
+                ResolvedStyle {
+                    fg: Some(surface_alt),
+                    bg: Some(surface),
+                    bold: false,
+                    dim: false,
+                }
+            )
+        );
+
+        // Equal bg: thin divider U+E0B1 (or U+E0B3 mirrored) styled with palette.separator on left_bg
+        let equal_nf_on = resolve_chained_boundary(
+            "\u{e0b0}",
+            left_style,
+            Some(surface),
+            &globals,
+            false,
+            true,
+        )
+        .expect("equal-bg thin divider");
+        assert_eq!(
+            equal_nf_on,
+            ResolvedCap::new(
+                "\u{e0b1}",
+                ResolvedStyle {
+                    fg: Some(sep_fg),
+                    bg: Some(surface),
+                    bold: false,
+                    dim: false,
+                }
+            )
+        );
+        let equal_mirrored = resolve_chained_boundary(
+            "\u{e0b0}",
+            left_style,
+            Some(surface),
+            &globals,
+            true,
+            true,
+        )
+        .expect("mirrored equal-bg thin divider");
+        assert_eq!(equal_mirrored.text, "\u{e0b3}");
+        assert_eq!(equal_mirrored.style.bg, Some(surface));
+
+        // Equal bg under Nerd Font Off: PUA-free thin divider ("│") with fallback to left_style.fg
+        globals.palette = None;
+        let equal_nf_off = resolve_chained_boundary(
+            "\u{e0b0}",
+            left_style,
+            Some(surface),
+            &globals,
+            false,
+            false,
+        )
+        .expect("equal-bg NF off divider");
+        assert_eq!(
+            equal_nf_off,
+            ResolvedCap::new(
+                "│",
+                ResolvedStyle {
+                    fg: Some(left_fg),
+                    bg: Some(surface),
+                    bold: false,
+                    dim: false,
+                }
+            )
+        );
+        assert!(!has_bmp_pua(&equal_nf_off.text));
     }
 }
