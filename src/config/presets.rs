@@ -843,7 +843,7 @@ fn builtin_powerline() -> Preset {
         id: "powerline".to_owned(),
         name: "Powerline".to_owned(),
         description:
-            "Single-line Powerline layout using universal Nerd Font icons and Powerline separators."
+            "Single-line chained Powerline layout using alternating surface transitions and directional arrows."
                 .to_owned(),
         tags: vec![
             "1-line".to_owned(),
@@ -869,7 +869,10 @@ fn builtin_powerline() -> Preset {
         }],
         title: Some(TitleConfig::default()),
         visual_globals: VisualGlobals {
-            default_separator: Some(" \u{e0b1} ".to_owned()),
+            default_padding: PaddingSpec::uniform(1),
+            default_separator: None,
+            end_cap: Some("\u{e0b0}".to_owned()),
+            cap_join: CapJoinMode::Chained,
             ..VisualGlobals::default()
         },
     }
@@ -917,7 +920,8 @@ fn builtin_kanagawa_powerline() -> Preset {
     preset.id = "kanagawa-powerline".to_owned();
     preset.name = "Kanagawa Powerline".to_owned();
     preset.description =
-        "Single-line Powerline layout paired with the dark Kanagawa Wave palette.".to_owned();
+        "Single-line chained Powerline layout paired with the dark Kanagawa Wave palette."
+            .to_owned();
     preset.tags = vec![
         "1-line".to_owned(),
         "compound".to_owned(),
@@ -949,23 +953,12 @@ fn builtin_tokyo_night_detailed() -> Preset {
     preset
 }
 
-fn with_pill_bg(mut preset: Preset, bg: ColorSpec) -> Preset {
-    for line in &mut preset.lines {
-        for widget in &mut line.widgets {
-            if widget.widget_type != widget_ids::FLEX_SPACER {
-                widget.bg = Some(bg);
-            }
-        }
-    }
-    preset
-}
-
 fn builtin_pilled() -> Preset {
-    let preset = Preset {
+    Preset {
         id: "pilled".to_owned(),
         name: "Pilled".to_owned(),
         description:
-            "Single-line rounded capsule layout with elevated neutral pill surfaces and auto-blended caps."
+            "Single-line rounded capsule layout with elevated surface-backed pills and auto-blended caps."
                 .to_owned(),
         tags: vec![
             "1-line".to_owned(),
@@ -997,8 +990,7 @@ fn builtin_pilled() -> Preset {
             end_cap: Some("\u{e0b4}".to_owned()),
             ..VisualGlobals::default()
         },
-    };
-    with_pill_bg(preset, ColorSpec::Ansi256(237))
+    }
 }
 
 fn builtin_catppuccin_compact() -> Preset {
@@ -1021,14 +1013,7 @@ fn builtin_catppuccin_compact() -> Preset {
 }
 
 fn builtin_catppuccin_pilled() -> Preset {
-    let mut preset = with_pill_bg(
-        builtin_pilled(),
-        ColorSpec::Rgb {
-            r: 0x31,
-            g: 0x32,
-            b: 0x44,
-        },
-    );
+    let mut preset = builtin_pilled();
     preset.id = "catppuccin-pilled".to_owned();
     preset.name = "Catppuccin Pilled".to_owned();
     preset.description =
@@ -1048,14 +1033,7 @@ fn builtin_catppuccin_pilled() -> Preset {
 }
 
 fn builtin_tokyo_night_pilled() -> Preset {
-    let mut preset = with_pill_bg(
-        builtin_pilled(),
-        ColorSpec::Rgb {
-            r: 0x29,
-            g: 0x2e,
-            b: 0x42,
-        },
-    );
+    let mut preset = builtin_pilled();
     preset.id = "tokyo-night-pilled".to_owned();
     preset.name = "Tokyo Night Pilled".to_owned();
     preset.description =
@@ -1075,18 +1053,11 @@ fn builtin_tokyo_night_pilled() -> Preset {
 }
 
 fn builtin_kanagawa_pilled() -> Preset {
-    let mut preset = with_pill_bg(
-        builtin_pilled(),
-        ColorSpec::Rgb {
-            r: 0x36,
-            g: 0x36,
-            b: 0x46,
-        },
-    );
+    let mut preset = builtin_pilled();
     preset.id = "kanagawa-pilled".to_owned();
     preset.name = "Kanagawa Pilled".to_owned();
     preset.description =
-        "Single-line rounded capsule layout with Kanagawa Wave accents on SumiInk4 pills."
+        "Single-line rounded capsule layout with Kanagawa Wave accents on elevated surface pills."
             .to_owned();
     preset.tags = vec![
         "1-line".to_owned(),
@@ -1102,14 +1073,7 @@ fn builtin_kanagawa_pilled() -> Preset {
 }
 
 fn builtin_center_pilled() -> Preset {
-    let mut preset = with_pill_bg(
-        builtin_pilled(),
-        ColorSpec::Rgb {
-            r: 0x31,
-            g: 0x32,
-            b: 0x44,
-        },
-    );
+    let mut preset = builtin_pilled();
     preset.id = "center-pilled".to_owned();
     preset.name = "Center Pilled".to_owned();
     preset.description =
@@ -1254,22 +1218,30 @@ mod tests {
         // Detailed preset is 2-line.
         assert_eq!(presets[3].lines.len(), 2);
 
-        // Powerline layout uses \u{e0b1} separator with zero hardcoded options.icon.
+        // Powerline layout uses chained \u{e0b0} transitions with zero hardcoded bg or options.icon.
         let powerline = &presets[4];
         assert_eq!(powerline.id, "powerline");
         assert_eq!(powerline.kind, ThemeKind::Layout);
         assert!(powerline.tags.iter().any(|t| t == "powerline"));
         assert!(powerline.tags.iter().any(|t| t == "nerd-font"));
+        assert_eq!(powerline.visual_globals.cap_join, CapJoinMode::Chained);
+        assert_eq!(powerline.visual_globals.start_cap, None);
+        assert_eq!(powerline.visual_globals.end_cap.as_deref(), Some("\u{e0b0}"));
         assert_eq!(
-            powerline.visual_globals.default_separator.as_deref(),
-            Some(" \u{e0b1} ")
+            powerline.visual_globals.default_padding,
+            PaddingSpec::uniform(1)
+        );
+        assert_eq!(powerline.visual_globals.default_separator, None);
+        assert_eq!(
+            powerline.visual_globals.capsule_fill,
+            CapsuleFillMode::Auto
         );
         assert!(
             powerline
                 .lines
                 .iter()
                 .flat_map(|l| l.widgets.iter())
-                .all(|w| !w.options.contains_key("icon"))
+                .all(|w| !w.options.contains_key("icon") && w.bg.is_none())
         );
 
         // Nerd-font layout preserves legacy ID, tag, separator, and explicit glyph options.
@@ -1289,8 +1261,8 @@ mod tests {
                 .any(|w| w.options.contains_key("icon"))
         );
 
-        // Pilled layout uses rounded caps, single-space separator, zero padding, neutral elevated
-        // pill surface, and zero hardcoded options.icon.
+        // Pilled layout uses rounded caps, single-space separator, zero padding, surface-backed
+        // capsule_fill: auto (zero hardcoded per-widget bg), and zero hardcoded options.icon.
         let pilled = &presets[6];
         assert_eq!(pilled.id, "pilled");
         assert_eq!(pilled.kind, ThemeKind::Layout);
@@ -1301,13 +1273,11 @@ mod tests {
         assert_eq!(pilled.visual_globals.default_separator.as_deref(), Some(" "));
         assert_eq!(pilled.visual_globals.default_padding, PaddingSpec::uniform(0));
         assert_eq!(pilled.visual_globals.center_mode, CenterMode::Off);
+        assert_eq!(pilled.visual_globals.capsule_fill, CapsuleFillMode::Auto);
+        assert_eq!(pilled.visual_globals.cap_join, CapJoinMode::Standalone);
         for widget in pilled.lines.iter().flat_map(|l| l.widgets.iter()) {
             assert!(!widget.options.contains_key("icon"));
-            if widget.widget_type == widget_ids::FLEX_SPACER {
-                assert_eq!(widget.bg, None);
-            } else {
-                assert_eq!(widget.bg, Some(ColorSpec::Ansi256(237)));
-            }
+            assert_eq!(widget.bg, None);
         }
 
         // High-contrast compound avoids dim styling and stays ASCII-safe.
@@ -1329,6 +1299,23 @@ mod tests {
         assert_eq!(kanagawa_pl.id, "kanagawa-powerline");
         assert_eq!(kanagawa_pl.kind, ThemeKind::Compound);
         assert_eq!(kanagawa_pl.lines, powerline.lines);
+        assert_eq!(kanagawa_pl.visual_globals.cap_join, CapJoinMode::Chained);
+        assert_eq!(
+            kanagawa_pl.visual_globals.end_cap.as_deref(),
+            Some("\u{e0b0}")
+        );
+        assert_eq!(
+            kanagawa_pl.visual_globals.default_padding,
+            PaddingSpec::uniform(1)
+        );
+        assert_eq!(kanagawa_pl.visual_globals.default_separator, None);
+        assert!(
+            kanagawa_pl
+                .lines
+                .iter()
+                .flat_map(|l| l.widgets.iter())
+                .all(|w| w.bg.is_none())
+        );
         assert_eq!(
             kanagawa_pl.visual_globals.palette,
             Some(palette_kanagawa_wave())
@@ -1352,16 +1339,11 @@ mod tests {
             Some(palette_catppuccin_mocha())
         );
 
-        // Four curated Compound pilled showcases.
+        // Four curated Compound pilled showcases (all surface-backed with widget.bg == None).
         let pilled_cases = [
             (
                 27,
                 "catppuccin-pilled",
-                ColorSpec::Rgb {
-                    r: 0x31,
-                    g: 0x32,
-                    b: 0x44,
-                },
                 palette_catppuccin_mocha(),
                 CenterMode::Off,
                 "\u{e0b6}",
@@ -1370,11 +1352,6 @@ mod tests {
             (
                 28,
                 "tokyo-night-pilled",
-                ColorSpec::Rgb {
-                    r: 0x29,
-                    g: 0x2e,
-                    b: 0x42,
-                },
                 palette_tokyo_night(),
                 CenterMode::Off,
                 "\u{e0b6}",
@@ -1383,11 +1360,6 @@ mod tests {
             (
                 29,
                 "kanagawa-pilled",
-                ColorSpec::Rgb {
-                    r: 0x36,
-                    g: 0x36,
-                    b: 0x46,
-                },
                 palette_kanagawa_wave(),
                 CenterMode::Off,
                 "\u{e0b6}",
@@ -1396,20 +1368,13 @@ mod tests {
             (
                 30,
                 "center-pilled",
-                ColorSpec::Rgb {
-                    r: 0x31,
-                    g: 0x32,
-                    b: 0x44,
-                },
                 palette_catppuccin_mocha(),
                 CenterMode::Mirror,
                 "\u{e0b6}",
                 "\u{e0b0}",
             ),
         ];
-        for (idx, expected_id, pill_bg, expected_palette, center_mode, start_cap, end_cap) in
-            pilled_cases
-        {
+        for (idx, expected_id, expected_palette, center_mode, start_cap, end_cap) in pilled_cases {
             let preset = &presets[idx];
             assert_eq!(preset.id, expected_id);
             assert_eq!(preset.kind, ThemeKind::Compound);
@@ -1418,6 +1383,8 @@ mod tests {
             assert_eq!(preset.visual_globals.end_cap.as_deref(), Some(end_cap));
             assert_eq!(preset.visual_globals.default_separator.as_deref(), Some(" "));
             assert_eq!(preset.visual_globals.default_padding, PaddingSpec::uniform(0));
+            assert_eq!(preset.visual_globals.capsule_fill, CapsuleFillMode::Auto);
+            assert_eq!(preset.visual_globals.cap_join, CapJoinMode::Standalone);
             assert_eq!(preset.visual_globals.palette, Some(expected_palette));
             assert!(preset.tags.iter().any(|t| t == "pilled"));
             assert!(preset.tags.iter().any(|t| t == "nerd-font"));
@@ -1426,11 +1393,7 @@ mod tests {
             }
             for widget in preset.lines.iter().flat_map(|l| l.widgets.iter()) {
                 assert!(!widget.options.contains_key("icon"));
-                if widget.widget_type == widget_ids::FLEX_SPACER {
-                    assert_eq!(widget.bg, None);
-                } else {
-                    assert_eq!(widget.bg, Some(pill_bg));
-                }
+                assert_eq!(widget.bg, None);
             }
         }
     }
@@ -1689,9 +1652,18 @@ mod tests {
             PresetApplyOptions::default(),
         );
         assert_eq!(after_powerline.config.lines, powerline.lines);
+        assert_eq!(after_powerline.config.globals.default_separator, None);
         assert_eq!(
-            after_powerline.config.globals.default_separator.as_deref(),
-            Some(" \u{e0b1} ")
+            after_powerline.config.globals.default_padding,
+            PaddingSpec::uniform(1)
+        );
+        assert_eq!(
+            after_powerline.config.globals.end_cap.as_deref(),
+            Some("\u{e0b0}")
+        );
+        assert_eq!(
+            after_powerline.config.globals.cap_join,
+            CapJoinMode::Chained
         );
         assert_eq!(
             after_powerline.config.globals.palette,
@@ -1703,7 +1675,7 @@ mod tests {
                 .lines
                 .iter()
                 .flat_map(|l| l.widgets.iter())
-                .all(|w| !w.options.contains_key("icon"))
+                .all(|w| !w.options.contains_key("icon") && w.bg.is_none())
         );
 
         let after_nerd_font = apply_preset(
@@ -2273,17 +2245,22 @@ mod tests {
                 .iter()
                 .find(|p| p.id == id)
                 .unwrap_or_else(|| panic!("missing preset {id}"));
+            assert!(
+                preset
+                    .lines
+                    .iter()
+                    .flat_map(|l| l.widgets.iter())
+                    .all(|w| w.bg.is_none()),
+                "preset '{id}' must not stamp hardcoded per-widget bg overrides"
+            );
             let palette = preset
                 .visual_globals
                 .palette
                 .as_ref()
                 .expect("compound pilled theme must carry palette");
-            let pill_bg = preset.lines[0]
-                .widgets
-                .iter()
-                .find(|w| w.widget_type != widget_ids::FLEX_SPACER)
-                .and_then(|w| w.bg)
-                .expect("content widget must define pill bg");
+            let pill_bg = palette
+                .surface
+                .expect("compound pilled theme palette must define surface");
 
             let fg = palette.fg.expect("palette fg");
             let fg_ratio = contrast_ratio(fg, pill_bg);
