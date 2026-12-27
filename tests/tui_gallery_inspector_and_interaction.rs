@@ -156,7 +156,7 @@ fn inspector_edits_options_colors_e7_hide_rules_and_v2_slots_with_undo() {
     );
     let text = harness::buffer_text(&buf);
     assert!(text.contains("Gradient (E4)"));
-    assert!(text.contains("Powerline (E8)"));
+    assert!(!text.contains("Powerline (E8)"));
     assert!(text.contains("Custom Command (D4)"));
 
     let rows = build_inspector_rows(&app);
