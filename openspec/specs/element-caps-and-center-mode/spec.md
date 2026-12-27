@@ -64,11 +64,11 @@ When `globals.center_mode` is `literal` or `mirror`, each surviving element (or 
 - **THEN** elements before the first `flex_spacer` (or all elements when no `flex_spacer` exists) stay Left (`S..E`) and elements after the last `flex_spacer` resolve as Right
 
 ### Requirement: Theme-wide and per-widget cap and separator override schema
-`GlobalConfig` and `VisualGlobals` SHALL support optional `start_cap`, `end_cap`, `start_cap_fg`, `end_cap_fg`, and `center_mode` (`off` default, `literal`, or `mirror`, also deserializing JSON booleans `false` as `off` and `true` as `literal`), and `WidgetInstance` SHALL support optional `start_cap`, `end_cap`, `separator`, `start_cap_fg`, and `end_cap_fg` overrides where omitted inherits global, `""` suppresses global, and non-empty overrides global under `schemaVersion: 1`.
+`GlobalConfig` and `VisualGlobals` SHALL support `start_cap`, `end_cap`, `start_cap_fg`, `end_cap_fg`, `center_mode` (`off`, `literal`, `mirror`, accepting booleans `false`/`true`), `capsule_fill` (`auto`, `on`, `off`), and `cap_join` (`standalone`, `chained`), and `WidgetInstance` SHALL support per-widget `start_cap`, `end_cap`, `separator`, `start_cap_fg`, and `end_cap_fg` overrides under `schemaVersion: 1`.
 
 #### Scenario: Round-tripping omitted, suppressed, and custom cap and separator overrides
-- **WHEN** a `schemaVersion: 1` config specifies global `start_cap`, `end_cap`, `center_mode: "literal"`, and widgets with omitted, `""`, and custom `start_cap`/`end_cap`/`separator` values
-- **THEN** serialization omits `None` keys, preserves explicit `""` suppression verbatim, deserializes legacy configs without these keys to defaults (`None` / `off`), and accepts JSON `"center_mode": true` as `literal`
+- **WHEN** a `schemaVersion: 1` config specifies global `start_cap`, `end_cap`, `center_mode: "literal"`, `capsule_fill: "on"`, `cap_join: "chained"`, and widgets with omitted, `""`, and custom `start_cap`/`end_cap`/`separator` values
+- **THEN** serialization omits `None` and default keys (`center_mode: off`, `capsule_fill: auto`, `cap_join: standalone`), preserves explicit `""` suppression verbatim, deserializes legacy configs without these keys to defaults (`None` / `off` / `auto` / `standalone`), and accepts JSON `"center_mode": true` as `literal`
 
 ### Requirement: Wave 1 three-phase atomic decomposition
 Wave 1 (`epic-5-themes-and-caps-wave-1-caps-and-center-mode`) SHALL decompose into three sequential, independently verifiable Tier 3 phase handoffs preserving the full wave prefix: `epic-5-themes-and-caps-wave-1-phase-1-caps-and-center-mode-schema`, `epic-5-themes-and-caps-wave-1-phase-2-cap-styling-and-nerd-font-fallback`, and `epic-5-themes-and-caps-wave-1-phase-3-layout-caps-separators-and-center-mode`.
