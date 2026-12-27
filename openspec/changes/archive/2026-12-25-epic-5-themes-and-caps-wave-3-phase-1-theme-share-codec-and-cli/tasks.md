@@ -1,0 +1,11 @@
+# Tasks
+
+## 1. Pure-Rust Theme Share Codec and Preset Persistence
+
+- [x] 1.1 Add `miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }` to `Cargo.toml` and implement `src/config/theme_share.rs` (re-exported in `src/config/mod.rs`) with `ShareableTheme` (`from_config` with `"custom-theme"`/`"Custom Theme"` defaults and `from_preset`), portable `.json` export stripping `_local`, in-tree RFC 4648 base64url + `agyt1z:` raw-deflate codec enforcing `64 KiB` encoded and `256 KiB` decompressed limits, auto-detecting decoder with `inspect_import_safety`, strict `validate_theme_id`, collision inspection, and atomic `save_theme_preset` into `<presets-dir>/<id>.json`; verify with `cargo test --lib config::theme_share`.
+- [x] 1.2 Add unit tests in `src/config/theme_share.rs` verifying `.json` and `agyt1z:` round-trips (including Wave 1 caps, cap color overrides, `center_mode`, per-widget overrides, and `ThemeKind::Color` line omission), `list_presets` loadability, oversized/zip-bomb/corrupt-base64url/corrupt-deflate rejections before JSON parsing, traversal/invalid ID rejections, `custom_command` warning detection, and collision/atomic-save behavior; verify `cargo test --lib config::theme_share` passes.
+
+## 2. CLI `theme export` and `theme import` Subcommands
+
+- [x] 2.1 Implement `src/cli/theme_cmd.rs` and wire `Command::Theme` (`theme export` and `theme import`) plus `"theme"` subcommand recognition in `src/cli/mod.rs` (`args_have_known_subcommand`), supporting active-config and `--preset <id>` export (`--format json|share`, `--output`), auto-detecting `theme import <source|->` (`agyt1z:` direct arg, `stdin`, or file), `--id`, `--force`, `--allow-custom-commands`, and `--apply` (`--apply-scope`, `--include-title`) preserving `_local`; verify with `cargo test --lib cli::theme_cmd`.
+- [x] 2.2 Add CLI integration tests covering `theme export` (active config defaults, custom metadata, `--preset`, `--format share|json`, `--output`, degraded config refusal), `theme import` (file, stdin, direct `agyt1z:`, collision refusal vs `--force`/`--id`, built-in override notice, `custom_command` blocking vs `--allow-custom-commands`, `--apply` preserving `_local`), and non-TTY invalid-flag exit code `2`; verify full `cargo test` and `cargo clippy --all-targets -- -D warnings` pass cleanly.
