@@ -15,6 +15,7 @@ use crate::tui::app::{
     LineAction, PreviewDockMode, WorkbenchApp, WorkbenchSection, WorkbenchTab,
 };
 use crate::tui::color_picker::render_color_picker_modal;
+use crate::tui::shape_picker::render_shape_picker_modal;
 use crate::tui::symbol_picker::render_symbol_picker_modal;
 use crate::tui::dialogs::render_active_dialog;
 use crate::tui::gallery::render_gallery;
@@ -58,6 +59,9 @@ pub fn render_chrome(frame: &mut Frame<'_>, app: &mut WorkbenchApp, layout: &Wor
     }
     if app.symbol_picker.open {
         render_symbol_picker_modal(frame, app, layout.area, layout.middle_area);
+    }
+    if app.shape_picker.open {
+        render_shape_picker_modal(frame, app, layout.area, layout.middle_area);
     }
     if app.dialogs.is_open() {
         render_active_dialog(frame, app, layout.area);

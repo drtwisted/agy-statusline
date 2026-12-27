@@ -11,8 +11,9 @@ use crate::cli::CliEnv;
 use crate::config::{
     ColorSpec, Config, ConfigDiagnostic, ConfigDiagnosticKind, ConfigStatus, DEGRADED_CONFIG_BADGE,
     ImportMode, ImportResult, LOCAL_METADATA_KEY, LineConfig, PresetApplyOptions, PresetApplyScope,
-    PresetCatalog, SaveError, SaveOptions, ThemePalette, WidgetInstance, builtin_presets,
-    list_presets, load_config, presets_dir_for_config, save_config,
+    PresetCatalog, SaveError, SaveOptions, ThemePalette, WidgetInstance, apply_cap_shape,
+    builtin_presets, detect_cap_shape, list_presets, load_config, presets_dir_for_config,
+    save_config,
 };
 use crate::host::{
     CommandEnv, HookKind, HostHooksInspection, HostReport, displaced_hooks_sidecar_path,
@@ -22,6 +23,7 @@ use crate::render::{
     RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, ResolvedColorLevel,
 };
 use crate::tui::color_picker::{ColorPickerState, ColorPickerTarget};
+use crate::tui::shape_picker::ShapePickerState;
 use crate::tui::symbol_picker::{CapSide, SymbolPickerState, SymbolPickerTarget};
 use crate::tui::theme_dialogs::{ThemeExportDialog, ThemeImportDialog};
 use crate::tui::gallery::GalleryState;
@@ -460,6 +462,10 @@ pub struct SettingsState {
     pub row_rects: Vec<(usize, Rect)>,
     /// Last rendered clickable `( × )` clear pill rectangles for global color rows.
     pub color_clear_rects: Vec<(GlobalColorSlot, Rect)>,
+    /// Hit rectangle for the `‹` previous-shape half of `GlobalCapShape`.
+    pub cap_shape_prev_rect: Rect,
+    /// Hit rectangle for the `›` next-shape half of `GlobalCapShape`.
+    pub cap_shape_next_rect: Rect,
     /// Cached row count from the most recent build.
     pub last_row_count: usize,
     /// Cached visible row capacity from the most recent draw.
@@ -476,6 +482,8 @@ impl Default for SettingsState {
             close_button_rect: Rect::default(),
             row_rects: Vec::new(),
             color_clear_rects: Vec::new(),
+            cap_shape_prev_rect: Rect::default(),
+            cap_shape_next_rect: Rect::default(),
             last_row_count: 0,
             last_visible_rows: 1,
         }
@@ -1137,6 +1145,8 @@ pub struct WorkbenchApp {
     pub color_picker: ColorPickerState,
     /// Shared Option A rounded Symbol Picker modal state and hit rects.
     pub symbol_picker: SymbolPickerState,
+    /// Option A rounded Element Shape Picker modal state and hit rects.
+    pub shape_picker: ShapePickerState,
     /// First-run Welcome startup window state and hit rects.
     pub welcome: WelcomeState,
     /// `[Themes]` tab state (`F4`) with non-destructive live preview.
@@ -1232,6 +1242,7 @@ impl WorkbenchApp {
             settings: SettingsState::default(),
             color_picker: ColorPickerState::default(),
             symbol_picker: SymbolPickerState::default(),
+            shape_picker: ShapePickerState::default(),
             welcome: WelcomeState::from_prefs(&prefs, welcome_open),
             themes: ThemesState {
                 catalog,
@@ -1621,6 +1632,77 @@ impl WorkbenchApp {
         self.refresh_previews(width);
     }
 
+    /// Opens the Option A rounded Element Shape Picker modal pre-selected on the detected shape
+    /// (defaulting to `"pill"` when custom) and stages a live preview immediately.
+    pub fn open_shape_picker(&mut self) {
+        if self.text_capture != TextCapture::None {
+            self.cancel_text_capture();
+        }
+        let detected = detect_cap_shape(&self.config.globals);
+        self.shape_picker.open(detected);
+        self.refresh_shape_picker_preview();
+    }
+
+    /// Rebuilds the ephemeral staged preview [`Config`] for the open Element Shape Picker modal
+    /// without mutating `self.config`, dirty state, or undo history.
+    pub fn refresh_shape_picker_preview(&mut self) {
+        if !self.shape_picker.open {
+            self.shape_picker.staged_preview = None;
+            return;
+        }
+        let mut preview_cfg = self.config.clone();
+        if let Some(recipe) = self.shape_picker.selected_recipe() {
+            apply_cap_shape(&mut preview_cfg.globals, recipe, self.shape_picker.keep_spacing);
+        }
+        self.shape_picker.staged_preview = Some(preview_cfg);
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+        self.refresh_previews(width);
+    }
+
+    /// Commits the highlighted [`CapShapeRecipe`] from the Element Shape Picker modal as a single
+    /// undoable `HistoryStack` mutation (or closes cleanly with zero undo entries if unchanged).
+    pub fn commit_shape_picker(&mut self) -> bool {
+        if !self.shape_picker.open {
+            return false;
+        }
+        let recipe = self.shape_picker.selected_recipe();
+        let keep_spacing = self.shape_picker.keep_spacing;
+        self.shape_picker.close();
+
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+
+        let changed = if let Some(recipe) = recipe {
+            self.mutate_config(|cfg| {
+                apply_cap_shape(&mut cfg.globals, recipe, keep_spacing);
+            })
+        } else {
+            false
+        };
+
+        self.refresh_previews(width);
+        changed
+    }
+
+    /// Cancels the Element Shape Picker modal and immediately restores `[4] Live Preview` without
+    /// modifying `self.config`, dirty state, or undo history.
+    pub fn cancel_shape_picker(&mut self) {
+        if !self.shape_picker.open {
+            return;
+        }
+        self.shape_picker.close();
+        let width = self
+            .last_layout
+            .as_ref()
+            .map_or(80, |l| l.preview_inner.width.max(1));
+        self.refresh_previews(width);
+    }
+
     /// Returns `(explicit_opposite, global_opposite, theme_opposite)` for WCAG 2.1 contrast
     /// evaluation of the currently open Visual Color Picker target.
     #[must_use]
@@ -1717,6 +1799,7 @@ impl WorkbenchApp {
             self.active_tab,
             &self.color_picker,
             &self.symbol_picker,
+            &self.shape_picker,
             &self.welcome,
             &self.themes,
         )
@@ -2216,6 +2299,7 @@ impl WorkbenchApp {
             self.active_tab,
             &self.color_picker,
             &self.symbol_picker,
+            &self.shape_picker,
             &self.welcome,
             &self.themes,
         );
@@ -2294,9 +2378,15 @@ fn effective_preview_config_ref<'a>(
     active_tab: WorkbenchTab,
     color_picker: &'a ColorPickerState,
     symbol_picker: &'a SymbolPickerState,
+    shape_picker: &'a ShapePickerState,
     welcome: &'a WelcomeState,
     themes: &'a ThemesState,
 ) -> &'a Config {
+    if shape_picker.open
+        && let Some(ref staged) = shape_picker.staged_preview
+    {
+        return staged;
+    }
     if symbol_picker.open
         && let Some(ref staged) = symbol_picker.staged_preview
     {
@@ -2764,6 +2854,56 @@ mod tests {
                 show_title_ref: true,
                 auto_ref: true,
             }
+        );
+    }
+
+    #[test]
+    fn shape_picker_stages_live_preview_commits_single_undo_and_cancels_cleanly() {
+        let mut app = test_app();
+        app.open_shape_picker();
+        assert!(app.shape_picker.open);
+        assert_eq!(app.history.undo_len(), 0);
+        assert!(!app.is_dirty());
+
+        // Jump to "pill" and refresh staged preview: effective_preview_config reflects "pill"
+        // while self.config remains untouched ("none").
+        assert!(app.shape_picker.jump_top());
+        app.refresh_shape_picker_preview();
+        assert_eq!(
+            detect_cap_shape(&app.effective_preview_config().globals).map(|r| r.id),
+            Some("pill")
+        );
+        assert_eq!(
+            detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("none")
+        );
+        assert!(!app.is_dirty());
+        assert_eq!(app.history.undo_len(), 0);
+
+        // Cancel restores preview to self.config with zero history entries.
+        app.cancel_shape_picker();
+        assert!(!app.shape_picker.open);
+        assert_eq!(
+            detect_cap_shape(&app.effective_preview_config().globals).map(|r| r.id),
+            Some("none")
+        );
+        assert_eq!(app.history.undo_len(), 0);
+
+        // Re-open, select "pill", commit -> 1 undoable edit reverted completely by undo().
+        app.open_shape_picker();
+        assert!(app.shape_picker.jump_top());
+        app.refresh_shape_picker_preview();
+        assert!(app.commit_shape_picker());
+        assert!(!app.shape_picker.open);
+        assert_eq!(
+            detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("pill")
+        );
+        assert_eq!(app.history.undo_len(), 1);
+        assert!(app.undo());
+        assert_eq!(
+            detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("none")
         );
     }
 }

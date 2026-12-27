@@ -16,6 +16,7 @@ pub mod interaction;
 pub mod layout;
 pub mod render_bridge;
 pub mod settings;
+pub mod shape_picker;
 pub mod style;
 pub mod symbol_picker;
 pub mod theme_dialogs;
@@ -64,6 +65,10 @@ pub use render_bridge::{
     rendered_status_line_to_ratatui_lines, styled_run_to_span,
 };
 pub use settings::SettingsRow;
+pub use shape_picker::{
+    ShapePickerFooterFocus, ShapePickerLayoutRects, ShapePickerRow, ShapePickerState,
+    build_shape_picker_rows, format_recipe_preview, render_shape_picker_modal,
+};
 pub use symbol_picker::{
     CapSide, SymbolEntry, SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerLayoutRects,
     SymbolPickerState, SymbolPickerTab, SymbolPickerTarget, render_symbol_picker_modal,

@@ -6,7 +6,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
-use crate::config::{CenterMode, ColorLevel, ColorSpec, Config, NerdFontMode, NumberFormatMode};
+use crate::config::{
+    CapJoinMode, CapsuleFillMode, CenterMode, ColorLevel, ColorSpec, Config, NerdFontMode,
+    NumberFormatMode, apply_cap_shape, builtin_cap_shapes, detect_cap_shape,
+};
 use crate::render::{ResolvedColorLevel, display_width_plain};
 use crate::tui::app::{GlobalColorSlot, SettingsState, TextCapture, WorkbenchApp, WorkbenchTab};
 use crate::tui::color_picker::ColorPickerTarget;
@@ -40,6 +43,14 @@ const NERD_FONT_MODES: &[NerdFontMode] = &[NerdFontMode::Auto, NerdFontMode::On,
 
 const CENTER_MODES: &[CenterMode] = &[CenterMode::Off, CenterMode::Literal, CenterMode::Mirror];
 
+const CAPSULE_FILL_MODES: &[CapsuleFillMode] = &[
+    CapsuleFillMode::Auto,
+    CapsuleFillMode::On,
+    CapsuleFillMode::Off,
+];
+
+const CAP_JOIN_MODES: &[CapJoinMode] = &[CapJoinMode::Standalone, CapJoinMode::Chained];
+
 /// Single row inside the flat scrollable Settings window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsRow {
@@ -65,6 +76,12 @@ pub enum SettingsRow {
     GlobalDefaultSeparator,
     /// Clears `config.globals.default_separator` back to `None`.
     GlobalDefaultSeparatorClear,
+    /// Curated global cap shape recipe stepper and Shape Picker modal trigger.
+    GlobalCapShape,
+    /// `config.globals.capsule_fill` selector (`Auto | On | Off`).
+    GlobalCapsuleFill,
+    /// `config.globals.cap_join` selector (`Standalone | Chained`).
+    GlobalCapJoin,
     /// `config.globals.start_cap` or `end_cap` Symbol Picker trigger.
     GlobalCap {
         /// Leading or trailing global cap side.
@@ -91,7 +108,7 @@ pub enum SettingsRow {
         /// Target global color slot.
         slot: GlobalColorSlot,
     },
-    /// Read-only v2 global extension placeholder (`E4` Gradient, `E8` Powerline).
+    /// Read-only v2 global extension placeholder (`E4` Gradient).
     V2GlobalSlot {
         /// Human-readable slot label.
         label: &'static str,
@@ -135,6 +152,9 @@ pub fn build_settings_rows() -> Vec<SettingsRow> {
         SettingsRow::GlobalPaddingRight,
         SettingsRow::GlobalDefaultSeparator,
         SettingsRow::GlobalDefaultSeparatorClear,
+        SettingsRow::GlobalCapShape,
+        SettingsRow::GlobalCapsuleFill,
+        SettingsRow::GlobalCapJoin,
         SettingsRow::GlobalCap {
             side: CapSide::Start,
             label: "Start Cap",
@@ -165,10 +185,6 @@ pub fn build_settings_rows() -> Vec<SettingsRow> {
         SettingsRow::SectionHeader("v2 Global Extension Slots (Read-only)".to_owned()),
         SettingsRow::V2GlobalSlot {
             label: "Gradient (E4)",
-            value: "Coming in v2 (read-only)",
-        },
-        SettingsRow::V2GlobalSlot {
-            label: "Powerline (E8)",
             value: "Coming in v2 (read-only)",
         },
         SettingsRow::ActionClose,
@@ -343,6 +359,55 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
         SettingsRow::GlobalDefaultSeparatorClear => app.mutate_config(|cfg| {
             cfg.globals.default_separator = None;
         }),
+        SettingsRow::GlobalCapShape => {
+            if delta == 0 {
+                app.open_shape_picker();
+                return false;
+            }
+            let recipes = builtin_cap_shapes();
+            let step = if delta < 0 { -1isize } else { 1isize };
+            let next_idx = match detect_cap_shape(&app.config.globals)
+                .and_then(|cur| recipes.iter().position(|r| r.id == cur.id))
+            {
+                Some(pos) => (pos as isize + step).rem_euclid(recipes.len() as isize) as usize,
+                None if step > 0 => 0,
+                None => recipes.len().saturating_sub(1),
+            };
+            let next_recipe = &recipes[next_idx];
+            let changed = app.mutate_config(|cfg| {
+                apply_cap_shape(&mut cfg.globals, next_recipe, false);
+            });
+            sync_staged_theme_preview_if_active(app, changed);
+            changed
+        }
+        SettingsRow::GlobalCapsuleFill => {
+            let step = if delta < 0 { -1isize } else { 1isize };
+            let changed = app.mutate_config(|cfg| {
+                let pos = CAPSULE_FILL_MODES
+                    .iter()
+                    .position(|&m| m == cfg.globals.capsule_fill)
+                    .unwrap_or(0);
+                let next = (pos as isize + step).rem_euclid(CAPSULE_FILL_MODES.len() as isize)
+                    as usize;
+                cfg.globals.capsule_fill = CAPSULE_FILL_MODES[next];
+            });
+            sync_staged_theme_preview_if_active(app, changed);
+            changed
+        }
+        SettingsRow::GlobalCapJoin => {
+            let step = if delta < 0 { -1isize } else { 1isize };
+            let changed = app.mutate_config(|cfg| {
+                let pos = CAP_JOIN_MODES
+                    .iter()
+                    .position(|&m| m == cfg.globals.cap_join)
+                    .unwrap_or(0);
+                let next =
+                    (pos as isize + step).rem_euclid(CAP_JOIN_MODES.len() as isize) as usize;
+                cfg.globals.cap_join = CAP_JOIN_MODES[next];
+            });
+            sync_staged_theme_preview_if_active(app, changed);
+            changed
+        }
         SettingsRow::GlobalCap { side, label } => {
             if delta != 0 {
                 return false;
@@ -499,14 +564,21 @@ pub fn handle_settings_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool
         .find(|(idx, _)| *idx == row_idx)
     {
         let rows = build_settings_rows();
-        if rows
-            .get(row_idx)
-            .is_some_and(SettingsRow::is_numeric_stepper)
-        {
-            let mid = rect.x + rect.width / 2;
-            if col < mid { -1 } else { 1 }
-        } else {
-            0
+        match rows.get(row_idx) {
+            Some(SettingsRow::GlobalCapShape) => {
+                if rect_contains(app.settings.cap_shape_prev_rect, col, row) {
+                    -1
+                } else if rect_contains(app.settings.cap_shape_next_rect, col, row) {
+                    1
+                } else {
+                    0
+                }
+            }
+            Some(r) if r.is_numeric_stepper() => {
+                let mid = rect.x + rect.width / 2;
+                if col < mid { -1 } else { 1 }
+            }
+            _ => 0,
         }
     } else {
         0
@@ -521,6 +593,8 @@ pub fn handle_settings_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool
 pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, middle_area: Rect) {
     app.settings.row_rects.clear();
     app.settings.color_clear_rects.clear();
+    app.settings.cap_shape_prev_rect = Rect::default();
+    app.settings.cap_shape_next_rect = Rect::default();
     app.settings.close_button_rect = Rect::default();
 
     if middle_area.width < 10 || middle_area.height < 4 {
@@ -648,6 +722,44 @@ pub fn render_settings_window(frame: &mut Frame<'_>, app: &mut WorkbenchApp, mid
                         },
                     ));
                 }
+            }
+            line
+        } else if matches!(row, SettingsRow::GlobalCapShape) {
+            let prefix = icons.row_prefix(selected);
+            let shape_name =
+                detect_cap_shape(&app.config.globals).map_or("Custom", |recipe| recipe.name);
+            let stepper = stepper_text(shape_name);
+            let stepper_w = u16::try_from(display_width_plain(&stepper)).unwrap_or(0);
+            let (line, control_start_col) = split_form_row_line(
+                prefix,
+                "Element Shape",
+                Style::default().fg(Color::Gray),
+                vec![Span::styled(
+                    stepper,
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )],
+                row_rect.width,
+                selected,
+                icons,
+            );
+            let control_x = row_rect.x.saturating_add(control_start_col);
+            if stepper_w >= 4 && control_x < row_rect.right() {
+                let visible_w = stepper_w.min(row_rect.right().saturating_sub(control_x));
+                let half_cap = 2u16.min(visible_w);
+                app.settings.cap_shape_prev_rect = Rect {
+                    x: control_x,
+                    y: row_y,
+                    width: half_cap,
+                    height: 1,
+                };
+                app.settings.cap_shape_next_rect = Rect {
+                    x: control_x.saturating_add(visible_w.saturating_sub(half_cap)),
+                    y: row_y,
+                    width: half_cap,
+                    height: 1,
+                };
             }
             line
         } else {
@@ -821,6 +933,45 @@ fn format_settings_row(
             ));
             Line::from(spans)
         }
+        SettingsRow::GlobalCapShape => {
+            let shape_name = detect_cap_shape(globals).map_or("Custom", |recipe| recipe.name);
+            split_form_row_line(
+                prefix,
+                "Element Shape",
+                key_style,
+                vec![Span::styled(stepper_text(shape_name), val_style)],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
+        SettingsRow::GlobalCapsuleFill => split_form_row_line(
+            prefix,
+            "Capsule Fill",
+            key_style,
+            vec![Span::styled(
+                stepper_text(format_capsule_fill_mode(globals.capsule_fill)),
+                val_style,
+            )],
+            row_w,
+            selected,
+            icons,
+        )
+        .0,
+        SettingsRow::GlobalCapJoin => split_form_row_line(
+            prefix,
+            "Cap Join",
+            key_style,
+            vec![Span::styled(
+                stepper_text(format_cap_join_mode(globals.cap_join)),
+                val_style,
+            )],
+            row_w,
+            selected,
+            icons,
+        )
+        .0,
         SettingsRow::GlobalCap { side, label } => {
             let raw = match side {
                 CapSide::Start => globals.start_cap.as_deref(),
@@ -1021,6 +1172,21 @@ const fn format_center_mode(mode: CenterMode) -> &'static str {
     }
 }
 
+const fn format_capsule_fill_mode(mode: CapsuleFillMode) -> &'static str {
+    match mode {
+        CapsuleFillMode::Auto => "Auto",
+        CapsuleFillMode::On => "On",
+        CapsuleFillMode::Off => "Off",
+    }
+}
+
+const fn format_cap_join_mode(mode: CapJoinMode) -> &'static str {
+    match mode {
+        CapJoinMode::Standalone => "Standalone",
+        CapJoinMode::Chained => "Chained",
+    }
+}
+
 const fn get_global_color(config: &Config, slot: GlobalColorSlot) -> Option<ColorSpec> {
     match slot {
         GlobalColorSlot::Fg => config.globals.fg,
@@ -1175,7 +1341,7 @@ mod tests {
         assert!(app.config.globals.minimalist);
         assert!(app.config.globals.inherit_colors);
 
-        // Read-only v2 global slots must not mutate config.
+        // Read-only v2 global slot (Gradient E4) must not mutate config; Powerline (E8) removed.
         let before = app.config.clone();
         assert!(!apply_settings_row(
             &mut app,
@@ -1185,15 +1351,115 @@ mod tests {
             }),
             0
         ));
-        assert!(!apply_settings_row(
-            &mut app,
-            row_index(&SettingsRow::V2GlobalSlot {
-                label: "Powerline (E8)",
-                value: "Coming in v2 (read-only)",
-            }),
-            0
-        ));
+        assert!(
+            !build_settings_rows().iter().any(|r| matches!(
+                r,
+                SettingsRow::V2GlobalSlot {
+                    label: "Powerline (E8)",
+                    ..
+                }
+            )),
+            "superseded Powerline (E8) placeholder must be removed from Settings"
+        );
         assert_eq!(app.config, before);
+    }
+
+    #[test]
+    fn settings_element_shape_capsule_fill_and_cap_join_controls_step_and_open_picker() {
+        let mut app = test_app();
+        app.open_settings();
+
+        let rows = build_settings_rows();
+        let shape_idx = row_index(&SettingsRow::GlobalCapShape);
+        let fill_idx = row_index(&SettingsRow::GlobalCapsuleFill);
+        let join_idx = row_index(&SettingsRow::GlobalCapJoin);
+        let start_cap_idx = row_index(&SettingsRow::GlobalCap {
+            side: CapSide::Start,
+            label: "Start Cap",
+        });
+        assert!(shape_idx < fill_idx && fill_idx < join_idx && join_idx < start_cap_idx);
+        assert_eq!(rows[shape_idx], SettingsRow::GlobalCapShape);
+
+        // Inline stepping GlobalCapShape forward from default ("none", last recipe) wraps to "pill".
+        assert!(apply_settings_row(&mut app, shape_idx, 1));
+        assert_eq!(
+            detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("pill")
+        );
+        // Undo reverts the single inline step completely.
+        assert!(app.undo());
+        assert_eq!(
+            detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("none")
+        );
+
+        // Capsule Fill cycles Auto -> On -> Off -> Auto with undo.
+        assert_eq!(app.config.globals.capsule_fill, CapsuleFillMode::Auto);
+        assert!(apply_settings_row(&mut app, fill_idx, 1));
+        assert_eq!(app.config.globals.capsule_fill, CapsuleFillMode::On);
+        assert!(apply_settings_row(&mut app, fill_idx, 1));
+        assert_eq!(app.config.globals.capsule_fill, CapsuleFillMode::Off);
+        assert!(app.undo());
+        assert_eq!(app.config.globals.capsule_fill, CapsuleFillMode::On);
+
+        // Cap Join cycles Standalone -> Chained -> Standalone with undo.
+        assert_eq!(app.config.globals.cap_join, CapJoinMode::Standalone);
+        assert!(apply_settings_row(&mut app, join_idx, 1));
+        assert_eq!(app.config.globals.cap_join, CapJoinMode::Chained);
+        assert!(app.undo());
+        assert_eq!(app.config.globals.cap_join, CapJoinMode::Standalone);
+
+        // Activating GlobalCapShape (delta == 0) opens Shape Picker modal without mutating config.
+        let before = app.config.clone();
+        assert!(!apply_settings_row(&mut app, shape_idx, 0));
+        assert!(app.shape_picker.open);
+        assert_eq!(app.config, before);
+        app.cancel_shape_picker();
+        assert!(!app.shape_picker.open);
+
+        // Render and verify mouse clicks on ‹ / › stepper halves vs row label.
+        let backend = TestBackend::new(80, 35);
+        let mut terminal = Terminal::new(backend).expect("create TestBackend");
+        app.settings.selected_row = shape_idx;
+        app.settings.ensure_visible(25, rows.len());
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_settings_window(frame, &mut app, area);
+            })
+            .expect("draw settings with shape controls");
+
+        assert!(app.settings.cap_shape_prev_rect.width > 0);
+        assert!(app.settings.cap_shape_next_rect.width > 0);
+
+        // Clicking › steps forward to "pill".
+        let next_r = app.settings.cap_shape_next_rect;
+        assert!(handle_settings_click(&mut app, next_r.x, next_r.y));
+        assert!(!app.shape_picker.open);
+        assert_eq!(
+            detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("pill")
+        );
+
+        // Clicking ‹ steps backward back to "none".
+        let prev_r = app.settings.cap_shape_prev_rect;
+        assert!(handle_settings_click(&mut app, prev_r.x, prev_r.y));
+        assert!(!app.shape_picker.open);
+        assert_eq!(
+            detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("none")
+        );
+
+        // Clicking row label body opens Shape Picker modal.
+        let row_r = app
+            .settings
+            .row_rects
+            .iter()
+            .find(|(idx, _)| *idx == shape_idx)
+            .expect("shape row rect")
+            .1;
+        assert!(handle_settings_click(&mut app, row_r.x + 2, row_r.y));
+        assert!(app.shape_picker.open);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::tui::app::{
 use crate::tui::color_picker::{
     ColorPickerTab, TruecolorFocus, map_hue_slider_click, map_sl_canvas_click,
 };
+use crate::tui::shape_picker::ShapePickerFooterFocus;
 use crate::tui::symbol_picker::{
     CapSide, SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerTab, SymbolPickerTarget,
 };
@@ -86,6 +87,11 @@ pub fn handle_key_event(app: &mut WorkbenchApp, key: KeyEvent) {
 
     if app.symbol_picker.open {
         handle_symbol_picker_key(app, key, ctrl, alt);
+        return;
+    }
+
+    if app.shape_picker.open {
+        handle_shape_picker_key(app, key.code);
         return;
     }
 
@@ -481,6 +487,11 @@ pub fn handle_mouse_event(app: &mut WorkbenchApp, mouse: MouseEvent) {
 
     if app.symbol_picker.open {
         handle_symbol_picker_mouse(app, mouse);
+        return;
+    }
+
+    if app.shape_picker.open {
+        handle_shape_picker_mouse(app, mouse);
         return;
     }
 
@@ -1224,6 +1235,114 @@ fn handle_symbol_picker_mouse(app: &mut WorkbenchApp, mouse: MouseEvent) {
     }
 }
 
+fn handle_shape_picker_key(app: &mut WorkbenchApp, code: KeyCode) {
+    match code {
+        KeyCode::Esc => app.cancel_shape_picker(),
+        KeyCode::Enter => match app.shape_picker.footer_focus {
+            ShapePickerFooterFocus::List | ShapePickerFooterFocus::Apply => {
+                app.commit_shape_picker();
+            }
+            ShapePickerFooterFocus::Cancel => app.cancel_shape_picker(),
+        },
+        KeyCode::Char('s') => {
+            app.shape_picker.toggle_keep_spacing();
+            app.refresh_shape_picker_preview();
+        }
+        KeyCode::Char(' ') => match app.shape_picker.footer_focus {
+            ShapePickerFooterFocus::List => {
+                app.shape_picker.toggle_keep_spacing();
+                app.refresh_shape_picker_preview();
+            }
+            ShapePickerFooterFocus::Apply => {
+                app.commit_shape_picker();
+            }
+            ShapePickerFooterFocus::Cancel => app.cancel_shape_picker(),
+        },
+        KeyCode::Up | KeyCode::Char('k') => {
+            if app.shape_picker.footer_focus != ShapePickerFooterFocus::List {
+                app.shape_picker.footer_focus = ShapePickerFooterFocus::List;
+            } else if app.shape_picker.move_selection(-1) {
+                app.refresh_shape_picker_preview();
+            }
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if app.shape_picker.footer_focus == ShapePickerFooterFocus::List
+                && app.shape_picker.move_selection(1)
+            {
+                app.refresh_shape_picker_preview();
+            }
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            if app.shape_picker.jump_top() {
+                app.refresh_shape_picker_preview();
+            }
+        }
+        KeyCode::End | KeyCode::Char('G') => {
+            if app.shape_picker.jump_bottom() {
+                app.refresh_shape_picker_preview();
+            }
+        }
+        KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
+            app.shape_picker.footer_focus = app.shape_picker.footer_focus.step_footer(1);
+        }
+        KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => {
+            app.shape_picker.footer_focus = app.shape_picker.footer_focus.step_footer(-1);
+        }
+        _ => {}
+    }
+}
+
+fn handle_shape_picker_mouse(app: &mut WorkbenchApp, mouse: MouseEvent) {
+    let col = mouse.column;
+    let row = mouse.row;
+    app.interaction.pointer_pos = Some((col, row));
+
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            if app.shape_picker.move_selection(-1) {
+                app.refresh_shape_picker_preview();
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if app.shape_picker.move_selection(1) {
+                app.refresh_shape_picker_preview();
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            let rects = app.shape_picker.layout_rects.clone();
+
+            if !rect_contains(rects.window_rect, col, row)
+                || rect_contains(rects.close_button_rect, col, row)
+                || rect_contains(rects.cancel_rect, col, row)
+            {
+                app.cancel_shape_picker();
+                return;
+            }
+            if rect_contains(rects.apply_rect, col, row) {
+                app.commit_shape_picker();
+                return;
+            }
+            if rect_contains(rects.keep_spacing_rect, col, row) {
+                app.shape_picker.toggle_keep_spacing();
+                app.refresh_shape_picker_preview();
+                return;
+            }
+            if let Some(row_idx) = rects.hit_test_row(col, row) {
+                let double_click = app.shape_picker.last_clicked_row == Some(row_idx);
+                if app.shape_picker.select_row(row_idx) {
+                    app.refresh_shape_picker_preview();
+                }
+                if double_click {
+                    app.commit_shape_picker();
+                } else {
+                    app.shape_picker.last_clicked_row = Some(row_idx);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn handle_welcome_key(app: &mut WorkbenchApp, code: KeyCode) {
     match code {
         KeyCode::Esc => dismiss_welcome(app),
@@ -1296,6 +1415,9 @@ const fn settings_row_supports_stepper(row: Option<&SettingsRow>) -> bool {
                 | SettingsRow::GlobalPaddingLeft
                 | SettingsRow::GlobalPaddingRight
                 | SettingsRow::GlobalDefaultSeparator
+                | SettingsRow::GlobalCapShape
+                | SettingsRow::GlobalCapsuleFill
+                | SettingsRow::GlobalCapJoin
                 | SettingsRow::GlobalCenterMode
                 | SettingsRow::GlobalColorLevel
                 | SettingsRow::GlobalNumberFormatMode
@@ -1806,5 +1928,101 @@ mod tests {
         assert!(!app.color_picker.open);
         assert_eq!(app.config.globals.fg, None);
         assert_eq!(app.history.undo_len(), undo_before_inherit + 1);
+    }
+
+    #[test]
+    fn shape_picker_keyboard_and_mouse_routing_preview_apply_undo_and_cancel() {
+        let mut app = test_app();
+        app.config.globals.default_padding = crate::config::PaddingSpec::new(2, 3);
+        app.config.globals.default_separator = Some(" :: ".to_owned());
+        app.mark_saved();
+        app.open_settings();
+        app.open_shape_picker();
+        assert!(app.shape_picker.open);
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).expect("TestBackend");
+        terminal
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw open shape picker");
+
+        // Navigate up from "none" (bottom) or jump top to "pill" -> live preview updates without mutating config.
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        assert_eq!(
+            app.shape_picker.selected_recipe().map(|r| r.id),
+            Some("pill")
+        );
+        assert_eq!(
+            crate::config::detect_cap_shape(&app.effective_preview_config().globals).map(|r| r.id),
+            Some("pill")
+        );
+        assert_eq!(
+            crate::config::detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("none")
+        );
+        assert!(!app.is_dirty());
+        assert_eq!(app.history.undo_len(), 0);
+
+        // Toggle Keep Spacing via 's' -> staged preview preserves custom spacing.
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert!(app.shape_picker.keep_spacing);
+        assert_eq!(
+            app.effective_preview_config().globals.default_padding,
+            crate::config::PaddingSpec::new(2, 3)
+        );
+        assert_eq!(
+            app.effective_preview_config()
+                .globals
+                .default_separator
+                .as_deref(),
+            Some(" :: ")
+        );
+
+        // Click ( Apply ) -> commits single undoable edit.
+        terminal
+            .draw(|f| render_workbench_frame(f, &mut app))
+            .expect("draw before apply click");
+        let apply_rect = app.shape_picker.layout_rects.apply_rect;
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: apply_rect.x + 1,
+                row: apply_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(!app.shape_picker.open);
+        assert_eq!(
+            crate::config::detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("pill")
+        );
+        assert_eq!(
+            app.config.globals.default_padding,
+            crate::config::PaddingSpec::new(2, 3)
+        );
+        assert_eq!(app.history.undo_len(), 1);
+
+        // Ctrl+Z reverts the entire recipe commit in one step.
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL),
+        );
+        assert_eq!(
+            crate::config::detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("none")
+        );
+
+        // Open again, move to "powerline", and cancel with Esc -> zero history added.
+        let undo_before_cancel = app.history.undo_len();
+        app.open_shape_picker();
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!app.shape_picker.open);
+        assert_eq!(app.history.undo_len(), undo_before_cancel);
+        assert_eq!(
+            crate::config::detect_cap_shape(&app.config.globals).map(|r| r.id),
+            Some("none")
+        );
     }
 }
