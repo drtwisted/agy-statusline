@@ -1,0 +1,14 @@
+# Tasks
+
+## 1. Layout Engine Capsule Surfaces, Cutout Caps, and Chained Powerline Integration
+
+- [x] 1.1 Wire per-capsule solid-cap detection (`contains_solid_cap_glyph`), `is_capsule_mode_active`, `SpanStyleContext::with_capsule_surface`, line-level `SeparatorSlotContext.capsule_mode`, and side-aware `resolve_cap_for_slot_on_side` into `src/render/layout.rs`, preserving legacy `high-contrast` and transparent outline-cap behavior under `capsule_fill: auto` (`cargo test --lib render::layout`).
+- [x] 1.2 Implement `CapJoinMode::Chained` contiguous run grouping (broken by `FlexSpacer`, `EditGhost`, or explicit `separator` widgets), alternating `surface`/`surface_alt` per capsule (shared across `MergeMode` outer capsules), inner separator/cap suppression, owned boundary transition runs (solid `fg = left.bg, bg = right.bg` or directional inverse for left-pointing solids when distinct; thin divider on `left.bg` when equal; PUA-free Nerd Font Off fallback), and Stage 3 cap/boundary stripping in `src/render/layout.rs` (plus any pure boundary helper in `src/render/caps.rs` if needed) (`cargo test --lib render::layout --lib render::caps`).
+- [x] 1.3 Update `apply_center_mode_caps` in `src/render/layout.rs` to use `resolve_cap_for_slot_on_side` for post-swap/post-mirror inward cutout evaluation and to handle whole chained runs on the right half (swapping/mirroring outer run caps and reflecting internal chained transitions under `CenterMode::Mirror`), verifying `WidgetHitSpan` monotonicity and `display_width <= max_width` (`cargo test --lib render::layout`).
+- [x] 1.4 Update any existing layout tests affected by intentional `capsule_fill: auto` solid-cap fill semantics and add comprehensive unit and integration tests in `src/render/layout.rs` and `tests/render_multiline_layout.rs` covering standalone solid pills (transparent & `use_theme_bg`), single-symbol cutout ribbons/parallelograms, `capsule_fill: off/auto/on`, chained alternating runs, equal-bg thin dividers, `MergeMode` inside chained runs, `center_mode: literal/mirror`, `edit_mode` ghost/flex boundaries, narrow-terminal Stage 2/3 truncation, `WidgetHitSpan` monotonicity, and Nerd Font Off PUA-free output (`cargo test --test render_multiline_layout --test render_engine_integration`).
+- [x] 1.5 Run full workspace verification (`cargo test`, `cargo clippy --all-targets -- -D warnings`, and `openspec validate --specs --strict --report findings`) and confirm zero errors or warnings.
+
+## Workflow follow-up
+
+- Run independent Step 2 verification and strict decision validation (`decisions.py validate --change epic-6-element-shapes-wave-1-phase-3-chained-powerline-and-center-mode --strict`).
+- Sync Phase 3 specs, archive Phase 3, sync Phase 3 decisions, tick task `2.3` in parent Wave 1, then validate, sync specs, archive, and sync decisions for `epic-6-element-shapes-wave-1-surface-and-shape-engine`.
