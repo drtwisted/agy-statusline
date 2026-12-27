@@ -3,6 +3,7 @@
 //! Piped execution paths (`statusLine` and `--title`) MUST NEVER initialize interactive
 //! terminal modes, alternate screens, or mouse capture.
 
+pub mod caps_cmd;
 pub mod doctor;
 pub mod host_cmd;
 pub mod piped;
@@ -33,6 +34,7 @@ use crate::render::{
     ColorEnv, NERD_FONT_ENV_KEY, RenderOptions, detect_nerd_font_cached, parse_nerd_font_env,
 };
 
+use self::caps_cmd::CapsArgs;
 use self::doctor::DoctorArgs;
 use self::host_cmd::{InstallArgs, UninstallArgs};
 use self::piped::{DEFAULT_PIPED_DEADLINE, PipedMode, run_piped_borrowed, run_piped_owned};
@@ -95,6 +97,8 @@ pub enum Command {
     Preview(PreviewArgs),
     /// Export or import standalone shareable themes (`.json` or `agyt1z:` share strings).
     Theme(ThemeArgs),
+    /// List, inspect, apply, customize, or clear element cap shape recipes.
+    Caps(CapsArgs),
     /// Run strictly read-only diagnostics across host settings, config, environment, and render timing.
     Doctor(DoctorArgs),
 }
@@ -761,6 +765,7 @@ fn dispatch_subcommand<R: Read, W: Write, E: Write>(
         Command::Theme(args) => {
             theme_cmd::run_theme(&args, cli_config, env, stdin, stdout, stderr)
         }
+        Command::Caps(args) => caps_cmd::run_caps(&args, cli_config, env, stdout, stderr),
         Command::Doctor(args) => doctor::run_doctor(&args, cli_config, env, stdout, stderr),
     }
 }
@@ -786,7 +791,7 @@ fn args_have_known_subcommand(args: &[OsString]) -> bool {
         }
         return matches!(
             s,
-            "install" | "uninstall" | "export" | "import" | "preview" | "theme" | "doctor"
+            "install" | "uninstall" | "export" | "import" | "preview" | "theme" | "caps" | "doctor"
         );
     }
     false
@@ -1250,6 +1255,8 @@ mod tests {
                 "--payload",
                 "/tmp/p.json",
             ],
+            vec!["agy-statusline", "caps", "--unknown-flag"],
+            vec!["agy-statusline", "caps", "set", "--single", "x", "--start", "y"],
             vec!["agy-statusline", "doctor", "--unknown-flag"],
         ] {
             let mut stdout = Vec::new();
