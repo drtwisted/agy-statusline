@@ -469,6 +469,16 @@ fn save_and_load_preserves_palette_use_theme_bg_and_nerd_font_atomically() {
             g: 0x34,
             b: 0x40,
         }),
+        surface: Some(ColorSpec::Rgb {
+            r: 0x3b,
+            g: 0x42,
+            b: 0x52,
+        }),
+        surface_alt: Some(ColorSpec::Rgb {
+            r: 0x43,
+            g: 0x4c,
+            b: 0x5e,
+        }),
         muted: Some(ColorSpec::Ansi256(243)),
         separator: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
         info: Some(ColorSpec::Basic(BasicColor::Cyan)),

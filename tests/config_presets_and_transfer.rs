@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agy_statusline::config::{
-    BasicColor, CURRENT_SCHEMA_VERSION, ColorLevel, ColorSpec, Config, HideCondition, ImportMode,
-    ImportSafetyWarning, LOCAL_METADATA_KEY, LineConfig, MigrationError, NerdFontMode,
-    NumberFormatConfig, NumberFormatMode, PaddingSpec, Preset, PresetApplyOptions,
-    PresetApplyScope, PresetNotice, PresetSource, ThemeKind, ThemePalette, TitleConfig,
-    TransferError, VisualGlobals, WidgetInstance, apply_preset, builtin_presets, export_portable,
-    import_config, inspect_import_safety, list_presets, presets_dir_for_config, widget_ids,
+    BasicColor, CURRENT_SCHEMA_VERSION, CapJoinMode, CapsuleFillMode, CenterMode, ColorLevel,
+    ColorSpec, Config, HideCondition, ImportMode, ImportSafetyWarning, LOCAL_METADATA_KEY,
+    LineConfig, MigrationError, NerdFontMode, NumberFormatConfig, NumberFormatMode, PaddingSpec,
+    Preset, PresetApplyOptions, PresetApplyScope, PresetNotice, PresetSource, ShareableTheme,
+    ThemeExportOptions, ThemeKind, ThemePalette, TitleConfig, TransferError, VisualGlobals,
+    WidgetInstance, apply_preset, builtin_presets, decode_theme, encode_theme_share,
+    export_portable, export_theme_json, import_config, inspect_import_safety, list_presets,
+    presets_dir_for_config, save_theme_preset, widget_ids,
 };
 use agy_statusline::widgets::WidgetCategory;
 use serde_json::{Value, json};
@@ -698,6 +700,16 @@ fn orthogonal_layout_and_color_preset_composition_preserves_user_preferences() {
             g: 0x1b,
             b: 0x26,
         }),
+        surface: Some(ColorSpec::Rgb {
+            r: 0x29,
+            g: 0x2e,
+            b: 0x42,
+        }),
+        surface_alt: Some(ColorSpec::Rgb {
+            r: 0x36,
+            g: 0x3c,
+            b: 0x56,
+        }),
         muted: Some(ColorSpec::Ansi256(245)),
         separator: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
         info: Some(ColorSpec::Basic(BasicColor::Cyan)),
@@ -806,6 +818,64 @@ fn orthogonal_layout_and_color_preset_composition_preserves_user_preferences() {
         &layout_res.notices[0],
         PresetNotice::TitlePreserved { preset_id, .. } if preset_id == "detailed"
     ));
+
+    // Orthogonal Layout + Color composition for capsule_fill, cap_join, surface, and surface_alt.
+    let mut shaped_layout = detailed;
+    shaped_layout.id = "shaped-layout".to_owned();
+    shaped_layout.visual_globals.start_cap = Some("\u{e0b0}".to_owned());
+    shaped_layout.visual_globals.end_cap = Some("\u{e0b0}".to_owned());
+    shaped_layout.visual_globals.center_mode = CenterMode::Mirror;
+    shaped_layout.visual_globals.capsule_fill = CapsuleFillMode::On;
+    shaped_layout.visual_globals.cap_join = CapJoinMode::Chained;
+
+    let mut shaped_color = color_preset;
+    shaped_color.visual_globals.capsule_fill = CapsuleFillMode::Off;
+    shaped_color.visual_globals.cap_join = CapJoinMode::Standalone;
+
+    let after_shaped_layout = apply_preset(&custom, &shaped_layout, PresetApplyOptions::default());
+    let shaped_both = apply_preset(
+        &after_shaped_layout.config,
+        &shaped_color,
+        PresetApplyOptions::default(),
+    );
+    assert_eq!(
+        shaped_both.config.globals.capsule_fill,
+        CapsuleFillMode::On
+    );
+    assert_eq!(shaped_both.config.globals.cap_join, CapJoinMode::Chained);
+    assert_eq!(
+        shaped_both.config.globals.center_mode,
+        CenterMode::Mirror
+    );
+    assert_eq!(
+        shaped_both
+            .config
+            .globals
+            .palette
+            .as_ref()
+            .and_then(|p| p.surface),
+        Some(ColorSpec::Rgb {
+            r: 0x29,
+            g: 0x2e,
+            b: 0x42,
+        })
+    );
+    assert_eq!(
+        shaped_both
+            .config
+            .globals
+            .palette
+            .as_ref()
+            .and_then(|p| p.surface_alt),
+        Some(ColorSpec::Rgb {
+            r: 0x36,
+            g: 0x3c,
+            b: 0x56,
+        })
+    );
+    assert!(shaped_both.config.globals.use_theme_bg);
+    assert_eq!(shaped_both.config.globals.nerd_font, NerdFontMode::On);
+    assert_eq!(shaped_both.config.globals.color_level, ColorLevel::Truecolor);
 }
 
 #[test]
@@ -939,4 +1009,111 @@ fn portable_export_and_import_preserve_palette_use_theme_bg_and_nerd_font() {
     assert_eq!(merged.config.globals.palette, None);
     assert!(merged.config.globals.use_theme_bg);
     assert_eq!(merged.config.globals.nerd_font, NerdFontMode::On);
+}
+
+#[test]
+fn shareable_theme_round_trips_capsule_fill_cap_join_and_surfaces_in_json_and_share_string() {
+    let mut cfg = Config::default();
+    cfg.extra
+        .insert(LOCAL_METADATA_KEY.to_owned(), json!({ "host": "local" }));
+    cfg.globals.start_cap = Some("\u{e0b0}".to_owned());
+    cfg.globals.end_cap = Some("\u{e0b0}".to_owned());
+    cfg.globals.center_mode = CenterMode::Mirror;
+    cfg.globals.capsule_fill = CapsuleFillMode::On;
+    cfg.globals.cap_join = CapJoinMode::Chained;
+    cfg.globals.start_cap_fg = Some(ColorSpec::Basic(BasicColor::BrightBlue));
+    cfg.globals.end_cap_fg = Some(ColorSpec::Basic(BasicColor::BrightCyan));
+    cfg.globals.palette = Some(ThemePalette {
+        fg: Some(ColorSpec::Rgb {
+            r: 0xdc,
+            g: 0xd7,
+            b: 0xba,
+        }),
+        bg: Some(ColorSpec::Rgb {
+            r: 0x1f,
+            g: 0x1f,
+            b: 0x28,
+        }),
+        surface: Some(ColorSpec::Rgb {
+            r: 0x2a,
+            g: 0x2a,
+            b: 0x37,
+        }),
+        surface_alt: Some(ColorSpec::Rgb {
+            r: 0x36,
+            g: 0x36,
+            b: 0x46,
+        }),
+        ..ThemePalette::default()
+    });
+
+    // Compound theme round-trip (.json + agyt1z: + list_presets).
+    let compound = ShareableTheme::from_config(
+        &cfg,
+        &ThemeExportOptions {
+            id: Some("chained-kanagawa".to_owned()),
+            name: Some("Chained Kanagawa".to_owned()),
+            description: Some("Chained powerline surfaces".to_owned()),
+            tags: vec!["chained".to_owned()],
+            kind: ThemeKind::Compound,
+            include_title: true,
+        },
+    );
+    let json_text = export_theme_json(&compound).expect("export compound json");
+    let raw_json: Value = serde_json::from_str(&json_text).unwrap();
+    assert!(raw_json.get(LOCAL_METADATA_KEY).is_none());
+    assert!(raw_json.get("source").is_none());
+    assert_eq!(raw_json["visual_globals"]["capsule_fill"], json!("on"));
+    assert_eq!(raw_json["visual_globals"]["cap_join"], json!("chained"));
+    assert_eq!(
+        raw_json["visual_globals"]["palette"]["surface"],
+        json!("#2a2a37")
+    );
+    assert_eq!(
+        raw_json["visual_globals"]["palette"]["surface_alt"],
+        json!("#363646")
+    );
+
+    assert_eq!(decode_theme(&json_text).unwrap().theme, compound);
+    let token = encode_theme_share(&compound).expect("encode compound share");
+    assert_eq!(decode_theme(&token).unwrap().theme, compound);
+
+    let temp = TempDirGuard::new("share_surfaces_list_presets");
+    save_theme_preset(temp.path(), &compound, false).expect("save preset");
+    let catalog = list_presets(Some(temp.path()));
+    assert!(catalog.diagnostics.is_empty());
+    let loaded = catalog.get("chained-kanagawa").expect("loaded preset");
+    assert_eq!(loaded.visual_globals, compound.visual_globals);
+    assert_eq!(loaded.lines, compound.lines);
+    assert_eq!(loaded.title, compound.title);
+
+    // Color theme omits lines/title while preserving surface & surface_alt.
+    let color_only = ShareableTheme::from_config(
+        &cfg,
+        &ThemeExportOptions {
+            id: Some("surface-colors".to_owned()),
+            name: Some("Surface Colors".to_owned()),
+            kind: ThemeKind::Color,
+            include_title: true,
+            ..Default::default()
+        },
+    );
+    let color_json = export_theme_json(&color_only).expect("export color json");
+    let color_val: Value = serde_json::from_str(&color_json).unwrap();
+    assert!(color_val.get("lines").is_none());
+    assert!(color_val.get("title").is_none());
+    assert_eq!(
+        color_val["visual_globals"]["palette"]["surface"],
+        json!("#2a2a37")
+    );
+    assert_eq!(
+        color_val["visual_globals"]["palette"]["surface_alt"],
+        json!("#363646")
+    );
+    assert_eq!(
+        decode_theme(&encode_theme_share(&color_only).unwrap())
+            .unwrap()
+            .theme,
+        color_only
+    );
 }

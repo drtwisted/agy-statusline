@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agy_statusline::config::{
-    BasicColor, CURRENT_SCHEMA_VERSION, ColorLevel, ColorSpec, Config, HideCondition, MergeMode,
-    NerdFontMode, NumberFormatConfig, NumberFormatMode, PaddingSpec, ThemePalette, widget_ids,
+    BasicColor, CURRENT_SCHEMA_VERSION, CapJoinMode, CapsuleFillMode, CenterMode, ColorLevel,
+    ColorSpec, Config, HideCondition, MergeMode, NerdFontMode, NumberFormatConfig,
+    NumberFormatMode, PaddingSpec, ThemePalette, widget_ids,
 };
 use agy_statusline::widgets::WidgetCategory;
 use serde_json::json;
@@ -198,6 +199,16 @@ fn theme_palette_use_theme_bg_and_nerd_font_round_trip_and_reject_invalid_colors
             g: 0x1b,
             b: 0x26,
         }),
+        surface: Some(ColorSpec::Rgb {
+            r: 0x29,
+            g: 0x2e,
+            b: 0x42,
+        }),
+        surface_alt: Some(ColorSpec::Rgb {
+            r: 0x36,
+            g: 0x3c,
+            b: 0x56,
+        }),
         muted: Some(ColorSpec::Ansi256(244)),
         separator: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
         info: Some(ColorSpec::Basic(BasicColor::BrightBlue)),
@@ -246,4 +257,77 @@ fn theme_palette_use_theme_bg_and_nerd_font_round_trip_and_reject_invalid_colors
         }
     });
     assert!(serde_json::from_value::<Config>(invalid_json).is_err());
+}
+
+#[test]
+fn capsule_fill_cap_join_and_surface_tokens_round_trip_under_schema_v1() {
+    let legacy_v1: Config = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "lines": [{ "widgets": [{ "type": "cwd" }] }],
+        "globals": {
+            "palette": {
+                "fg": "#dcd7ba",
+                "bg": "#1f1f28"
+            }
+        }
+    }))
+    .expect("legacy v1 config without capsule shape fields should deserialize");
+    assert_eq!(legacy_v1.globals.capsule_fill, CapsuleFillMode::Auto);
+    assert_eq!(legacy_v1.globals.cap_join, CapJoinMode::Standalone);
+    let legacy_palette = legacy_v1.globals.palette.as_ref().unwrap();
+    assert_eq!(legacy_palette.surface, None);
+    assert_eq!(legacy_palette.surface_alt, None);
+
+    let default_val = serde_json::to_value(Config::default()).unwrap();
+    assert!(default_val["globals"].get("capsule_fill").is_none());
+    assert!(default_val["globals"].get("cap_join").is_none());
+
+    let mut cfg = Config::default();
+    cfg.globals.start_cap = Some("\u{e0b6}".to_owned());
+    cfg.globals.end_cap = Some("\u{e0b4}".to_owned());
+    cfg.globals.center_mode = CenterMode::Literal;
+    cfg.globals.capsule_fill = CapsuleFillMode::On;
+    cfg.globals.cap_join = CapJoinMode::Chained;
+    cfg.globals.palette = Some(ThemePalette {
+        bg: Some(ColorSpec::Rgb {
+            r: 0x1f,
+            g: 0x1f,
+            b: 0x28,
+        }),
+        surface: Some(ColorSpec::Rgb {
+            r: 0x2a,
+            g: 0x2a,
+            b: 0x37,
+        }),
+        surface_alt: Some(ColorSpec::Rgb {
+            r: 0x36,
+            g: 0x36,
+            b: 0x46,
+        }),
+        ..ThemePalette::default()
+    });
+    cfg.lines[0].widgets[0].start_cap = Some(String::new());
+    cfg.lines[0].widgets[0].end_cap = Some("\u{e0b0}".to_owned());
+    cfg.lines[0].widgets[0].separator = Some(String::new());
+
+    let serialized = serde_json::to_value(&cfg).expect("serialize shape config");
+    assert_eq!(serialized["schemaVersion"], json!(1));
+    assert_eq!(serialized["globals"]["center_mode"], json!("literal"));
+    assert_eq!(serialized["globals"]["capsule_fill"], json!("on"));
+    assert_eq!(serialized["globals"]["cap_join"], json!("chained"));
+    assert_eq!(serialized["globals"]["palette"]["surface"], json!("#2a2a37"));
+    assert_eq!(
+        serialized["globals"]["palette"]["surface_alt"],
+        json!("#363646")
+    );
+    assert_eq!(serialized["lines"][0]["widgets"][0]["start_cap"], json!(""));
+    assert_eq!(
+        serialized["lines"][0]["widgets"][0]["end_cap"],
+        json!("\u{e0b0}")
+    );
+    assert_eq!(serialized["lines"][0]["widgets"][0]["separator"], json!(""));
+
+    let round_tripped: Config =
+        serde_json::from_value(serialized).expect("deserialize shape config");
+    assert_eq!(round_tripped, cfg);
 }
