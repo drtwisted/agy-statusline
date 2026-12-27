@@ -198,7 +198,7 @@ pub enum InspectorRow {
     TitleSeparator,
     /// `config.title.max_length` editable numeric field.
     TitleMaxLength,
-    /// Read-only v2 extension slot (`E4` Gradient, `E8` Powerline, `D4` Custom Command).
+    /// Read-only v2 extension slot (`E4` Gradient, `D4` Custom Command).
     V2ExtensionSlot {
         label: &'static str,
         value: &'static str,
@@ -589,10 +589,6 @@ pub fn build_inspector_rows(app: &WorkbenchApp) -> Vec<InspectorRow> {
 fn push_v2_slots(rows: &mut Vec<InspectorRow>) {
     rows.push(InspectorRow::V2ExtensionSlot {
         label: "Gradient (E4)",
-        value: "(v2 slot · read-only)",
-    });
-    rows.push(InspectorRow::V2ExtensionSlot {
-        label: "Powerline (E8)",
         value: "(v2 slot · read-only)",
     });
     rows.push(InspectorRow::V2ExtensionSlot {
@@ -2621,7 +2617,7 @@ mod tests {
         app.inspector.inspect_bar_widget(0, 3);
         let rows = build_inspector_rows(&app);
 
-        // Must contain v2 read-only slots.
+        // Must contain remaining v2 read-only slots and omit superseded Powerline (E8).
         assert!(rows.iter().any(|r| matches!(
             r,
             InspectorRow::V2ExtensionSlot {
@@ -2629,13 +2625,16 @@ mod tests {
                 ..
             }
         )));
-        assert!(rows.iter().any(|r| matches!(
-            r,
-            InspectorRow::V2ExtensionSlot {
-                label: "Powerline (E8)",
-                ..
-            }
-        )));
+        assert!(
+            !rows.iter().any(|r| matches!(
+                r,
+                InspectorRow::V2ExtensionSlot {
+                    label: "Powerline (E8)",
+                    ..
+                }
+            )),
+            "superseded Powerline (E8) placeholder must be removed from Inspector"
+        );
         assert!(rows.iter().any(|r| matches!(
             r,
             InspectorRow::V2ExtensionSlot {

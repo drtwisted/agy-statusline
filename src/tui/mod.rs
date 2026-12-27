@@ -70,8 +70,9 @@ pub use shape_picker::{
     build_shape_picker_rows, format_recipe_preview, render_shape_picker_modal,
 };
 pub use symbol_picker::{
-    CapSide, SymbolEntry, SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerLayoutRects,
-    SymbolPickerState, SymbolPickerTab, SymbolPickerTarget, render_symbol_picker_modal,
+    CapSide, SymbolApplyMode, SymbolEntry, SymbolPickerFooterFocus, SymbolPickerInputMode,
+    SymbolPickerLayoutRects, SymbolPickerState, SymbolPickerTab, SymbolPickerTarget,
+    apply_global_cap_with_mode, render_symbol_picker_modal,
 };
 pub use theme_dialogs::{
     PendingThemeSafetyConfirmation, ThemeExportDialog, ThemeExportSource, ThemeImportDialog,

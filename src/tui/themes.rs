@@ -1005,6 +1005,32 @@ fn append_palette_details(
     push_labeled_palette_swatch(&mut row2, "Warn", palette.warning, swatch_bg, icons, level);
     push_labeled_palette_swatch(&mut row2, "Crit", palette.critical, swatch_bg, icons, level);
     lines.push(Line::from(row2));
+
+    if palette.surface.is_some() || palette.surface_alt.is_some() {
+        let mut row3 = Vec::new();
+        if palette.surface.is_some() {
+            push_labeled_palette_swatch(
+                &mut row3,
+                "Surface",
+                palette.surface,
+                None,
+                icons,
+                level,
+            );
+        }
+        if palette.surface_alt.is_some() {
+            let alt_label = if width >= 26 { "Surface Alt" } else { "Alt" };
+            push_labeled_palette_swatch(
+                &mut row3,
+                alt_label,
+                palette.surface_alt,
+                None,
+                icons,
+                level,
+            );
+        }
+        lines.push(Line::from(row3));
+    }
 }
 
 /// Renders detailed metadata and `PresetDiagnostic` warnings in the `[3]` side pane when split.
@@ -1390,6 +1416,114 @@ mod tests {
             .collect::<String>();
         assert!(!off_text.contains('\u{e0b6}'));
         assert!(!off_text.contains('\u{e0b4}'));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn themes_details_renders_surface_and_surface_alt_swatches_with_nf_off_parity() {
+        use crate::config::NerdFontMode;
+        use crate::tui::symbol_picker::contains_bmp_pua;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let dir = temp_dir("surface-swatches");
+        let mut app = test_app_with_dir(&dir);
+        app.set_tab(WorkbenchTab::Themes);
+
+        for preset_id in ["kanagawa-wave", "catppuccin-pilled", "kanagawa-powerline"] {
+            let idx = app
+                .themes
+                .catalog
+                .presets
+                .iter()
+                .position(|p| p.id == preset_id)
+                .unwrap_or_else(|| panic!("expected built-in preset {preset_id}"));
+            app.themes.selected_preset = idx;
+            let pal = app.themes.catalog.presets[idx]
+                .visual_globals
+                .palette
+                .as_ref()
+                .expect("preset palette");
+            let expected_surface =
+                color_spec_to_ratatui(pal.surface.expect("palette.surface"), app.resolved_color_level())
+                    .expect("surface color");
+            let expected_surface_alt = color_spec_to_ratatui(
+                pal.surface_alt.expect("palette.surface_alt"),
+                app.resolved_color_level(),
+            )
+            .expect("surface_alt color");
+
+            for nf_mode in [NerdFontMode::On, NerdFontMode::Off] {
+                app.config.globals.nerd_font = nf_mode;
+                let area = Rect::new(0, 0, 48, 22);
+                let mut term =
+                    Terminal::new(TestBackend::new(area.width, area.height)).expect("term");
+                term.draw(|f| render_themes_details(f, &app, area))
+                    .expect("draw details");
+                let buf = term.backend().buffer();
+                let text: String = (0..area.height)
+                    .map(|y| {
+                        (0..area.width)
+                            .map(|x| buf[(x, y)].symbol())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+
+                assert!(
+                    text.contains("Surface: \u{25cf}"),
+                    "{preset_id} ({nf_mode:?}) missing Surface swatch:\n{text}"
+                );
+                assert!(
+                    text.contains("Surface Alt: \u{25cf}"),
+                    "{preset_id} ({nf_mode:?}) missing Surface Alt swatch:\n{text}"
+                );
+                if nf_mode == NerdFontMode::Off {
+                    assert!(
+                        !contains_bmp_pua(&text),
+                        "BMP PUA leaked in Themes details under NerdFontMode::Off"
+                    );
+                }
+
+                // Verify swatch dots actually carry the palette surface and surface_alt colors.
+                let has_surface_dot = (0..area.height).any(|y| {
+                    (0..area.width)
+                        .any(|x| buf[(x, y)].symbol() == "\u{25cf}" && buf[(x, y)].fg == expected_surface)
+                });
+                let has_surface_alt_dot = (0..area.height).any(|y| {
+                    (0..area.width).any(|x| {
+                        buf[(x, y)].symbol() == "\u{25cf}" && buf[(x, y)].fg == expected_surface_alt
+                    })
+                });
+                assert!(has_surface_dot, "{preset_id}: missing colored surface dot");
+                assert!(
+                    has_surface_alt_dot,
+                    "{preset_id}: missing colored surface_alt dot"
+                );
+            }
+        }
+
+        // Narrow detail pane (< 26 cols) compacts "Surface Alt" to "Alt" cleanly without PUA.
+        app.config.globals.nerd_font = NerdFontMode::Off;
+        let narrow_area = Rect::new(0, 0, 22, 22);
+        let mut narrow_term =
+            Terminal::new(TestBackend::new(narrow_area.width, narrow_area.height)).expect("term");
+        narrow_term
+            .draw(|f| render_themes_details(f, &app, narrow_area))
+            .expect("draw narrow details");
+        let narrow_buf = narrow_term.backend().buffer();
+        let narrow_text: String = (0..narrow_area.height)
+            .map(|y| {
+                (0..narrow_area.width)
+                    .map(|x| narrow_buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(narrow_text.contains("Surface: \u{25cf}"));
+        assert!(narrow_text.contains("Alt: \u{25cf}"));
+        assert!(!contains_bmp_pua(&narrow_text));
 
         let _ = fs::remove_dir_all(&dir);
     }

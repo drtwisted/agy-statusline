@@ -7,8 +7,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
-use crate::config::Config;
-use crate::render::{display_width_plain, truncate_to_width};
+use crate::config::{CapJoinMode, Config, GlobalConfig};
+use crate::render::{display_width_plain, mirror_cap_str, truncate_to_width};
 use crate::tui::app::WorkbenchApp;
 use crate::tui::color_picker::compute_picker_modal_rect;
 use crate::tui::icons::TuiIcons;
@@ -24,6 +24,135 @@ pub enum CapSide {
     Start,
     /// Trailing (`end_cap`) cap glyph.
     End,
+}
+
+/// How a single chosen glyph in the Symbol Picker is applied to `GlobalCap` targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SymbolApplyMode {
+    /// Apply only to the opened edge (`start_cap` or `end_cap`).
+    #[default]
+    ThisEdge,
+    /// Apply `(sym, mirror_cap_str(sym))` (or reversed for `CapSide::End`) with `Standalone` join.
+    MirrorPair,
+    /// Apply `(sym, sym)` with `Standalone` join.
+    CutoutBoth,
+    /// Set `start_cap = None`, `end_cap = Some(sym)`, and `cap_join = CapJoinMode::Chained`.
+    Chained,
+}
+
+impl SymbolApplyMode {
+    /// Ordered apply modes rendered in the Symbol Picker toggle bar.
+    pub const ALL: [Self; 4] = [
+        Self::ThisEdge,
+        Self::MirrorPair,
+        Self::CutoutBoth,
+        Self::Chained,
+    ];
+
+    /// Full pill label used when horizontal space permits.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ThisEdge => "This Edge",
+            Self::MirrorPair => "Mirror Pair",
+            Self::CutoutBoth => "Cutout Both",
+            Self::Chained => "Chained",
+        }
+    }
+
+    /// Compact pill label used on narrow viewports (`< 56` cols).
+    #[must_use]
+    pub const fn compact_label(self) -> &'static str {
+        match self {
+            Self::ThisEdge => "Edge",
+            Self::MirrorPair => "Mirror",
+            Self::CutoutBoth => "Cutout",
+            Self::Chained => "Chain",
+        }
+    }
+
+    /// Cycles forward through [`Self::ALL`].
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::ThisEdge => Self::MirrorPair,
+            Self::MirrorPair => Self::CutoutBoth,
+            Self::CutoutBoth => Self::Chained,
+            Self::Chained => Self::ThisEdge,
+        }
+    }
+
+    /// Cycles backward through [`Self::ALL`].
+    #[must_use]
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::ThisEdge => Self::Chained,
+            Self::MirrorPair => Self::ThisEdge,
+            Self::CutoutBoth => Self::MirrorPair,
+            Self::Chained => Self::CutoutBoth,
+        }
+    }
+}
+
+/// Applies a staged global cap value onto `globals` according to `side` and `mode`.
+///
+/// Shared by both `WorkbenchApp::effective_preview_config()` and `apply_symbol_picker()` so
+/// live staged previews and committed single-undo edits can never diverge.
+pub fn apply_global_cap_with_mode(
+    globals: &mut GlobalConfig,
+    side: CapSide,
+    staged: Option<String>,
+    mode: SymbolApplyMode,
+) {
+    match mode {
+        SymbolApplyMode::ThisEdge => match side {
+            CapSide::Start => globals.start_cap = staged,
+            CapSide::End => globals.end_cap = staged,
+        },
+        SymbolApplyMode::MirrorPair => match staged {
+            Some(sym) if !sym.is_empty() => {
+                let mirrored = mirror_cap_str(&sym);
+                match side {
+                    CapSide::Start => {
+                        globals.start_cap = Some(sym);
+                        globals.end_cap = Some(mirrored);
+                    }
+                    CapSide::End => {
+                        globals.start_cap = Some(mirrored);
+                        globals.end_cap = Some(sym);
+                    }
+                }
+                globals.cap_join = CapJoinMode::Standalone;
+            }
+            _ => {
+                globals.start_cap = None;
+                globals.end_cap = None;
+            }
+        },
+        SymbolApplyMode::CutoutBoth => match staged {
+            Some(sym) if !sym.is_empty() => {
+                globals.start_cap = Some(sym.clone());
+                globals.end_cap = Some(sym);
+                globals.cap_join = CapJoinMode::Standalone;
+            }
+            _ => {
+                globals.start_cap = None;
+                globals.end_cap = None;
+            }
+        },
+        SymbolApplyMode::Chained => match staged {
+            Some(sym) if !sym.is_empty() => {
+                globals.start_cap = None;
+                globals.end_cap = Some(sym);
+                globals.cap_join = CapJoinMode::Chained;
+            }
+            _ => {
+                globals.start_cap = None;
+                globals.end_cap = None;
+                globals.cap_join = CapJoinMode::Standalone;
+            }
+        },
+    }
 }
 
 /// Target symbol field currently being edited by the Symbol Picker modal.
@@ -1147,6 +1276,8 @@ pub struct SymbolPickerLayoutRects {
     pub close_button_rect: Rect,
     /// Hit rectangles for visible tab pills `(SymbolPickerTab, Rect)`.
     pub tab_rects: Vec<(SymbolPickerTab, Rect)>,
+    /// Hit rectangles for `GlobalCap` Apply Mode pills `(SymbolApplyMode, Rect)`.
+    pub apply_mode_rects: Vec<(SymbolApplyMode, Rect)>,
     /// Hit rectangle for the `/` search input field.
     pub search_bar_rect: Rect,
     /// Hit rectangle for the `c` custom symbol input field.
@@ -1169,6 +1300,7 @@ impl SymbolPickerLayoutRects {
         self.window_rect = Rect::default();
         self.close_button_rect = Rect::default();
         self.tab_rects.clear();
+        self.apply_mode_rects.clear();
         self.search_bar_rect = Rect::default();
         self.custom_input_rect = Rect::default();
         self.grid_cell_rects.clear();
@@ -1186,6 +1318,8 @@ pub struct SymbolPickerState {
     pub open: bool,
     /// Target symbol field currently being edited, if open.
     pub target: Option<SymbolPickerTarget>,
+    /// Apply mode used when `target` is [`SymbolPickerTarget::GlobalCap`].
+    pub apply_mode: SymbolApplyMode,
     /// Active symbol category tab.
     pub active_tab: SymbolPickerTab,
     /// Current modal input mode (`Browse`, `Search`, or `Custom`).
@@ -1221,6 +1355,7 @@ impl Default for SymbolPickerState {
         Self {
             open: false,
             target: None,
+            apply_mode: SymbolApplyMode::ThisEdge,
             active_tab: SymbolPickerTab::Caps,
             input_mode: SymbolPickerInputMode::Browse,
             footer_focus: SymbolPickerFooterFocus::Grid,
@@ -1251,6 +1386,7 @@ impl SymbolPickerState {
         self.open = true;
         self.active_tab = initial_tab_for_target(&target, nerd_font);
         self.target = Some(target);
+        self.apply_mode = SymbolApplyMode::ThisEdge;
         self.input_mode = SymbolPickerInputMode::Browse;
         self.footer_focus = SymbolPickerFooterFocus::Grid;
         self.original_value = current_value.clone();
@@ -1277,6 +1413,7 @@ impl SymbolPickerState {
     pub fn close(&mut self) {
         self.open = false;
         self.target = None;
+        self.apply_mode = SymbolApplyMode::ThisEdge;
         self.input_mode = SymbolPickerInputMode::Browse;
         self.footer_focus = SymbolPickerFooterFocus::Grid;
         self.pre_custom_staged = None;
@@ -1287,6 +1424,32 @@ impl SymbolPickerState {
         self.scroll_row = 0;
         self.last_clicked_cell = None;
         self.layout_rects.clear();
+    }
+
+    /// Returns `true` when the active target is [`SymbolPickerTarget::GlobalCap`].
+    #[must_use]
+    pub const fn is_global_cap_target(&self) -> bool {
+        matches!(self.target, Some(SymbolPickerTarget::GlobalCap { .. }))
+    }
+
+    /// Cycles [`Self::apply_mode`] forward when editing a `GlobalCap` target.
+    pub fn cycle_apply_mode(&mut self) -> bool {
+        if !self.is_global_cap_target() {
+            return false;
+        }
+        self.apply_mode = self.apply_mode.next();
+        self.last_clicked_cell = None;
+        true
+    }
+
+    /// Directly selects `mode` when editing a `GlobalCap` target.
+    pub fn set_apply_mode(&mut self, mode: SymbolApplyMode) -> bool {
+        if !self.is_global_cap_target() {
+            return false;
+        }
+        self.apply_mode = mode;
+        self.last_clicked_cell = None;
+        true
     }
 
     /// Returns `true` when literal text entry (`Search` or `Custom`) is active.
@@ -1629,7 +1792,7 @@ pub fn render_symbol_picker_modal(
 
     // Row 1: Search & Custom bar (when inner height >= 5).
     let has_input_row = inner.height >= 5;
-    let body_top_y = if has_input_row {
+    let mut body_top_y = if has_input_row {
         let input_row = Rect {
             x: inner.x,
             y: inner.y.saturating_add(1),
@@ -1641,6 +1804,20 @@ pub fn render_symbol_picker_modal(
     } else {
         inner.y.saturating_add(1)
     };
+
+    // Optional Apply Mode toggle bar (ONLY for `SymbolPickerTarget::GlobalCap`).
+    if app.symbol_picker.is_global_cap_target()
+        && inner.bottom().saturating_sub(body_top_y) >= 3
+    {
+        let apply_row = Rect {
+            x: inner.x,
+            y: body_top_y,
+            width: inner.width,
+            height: 1,
+        };
+        render_apply_mode_bar(frame, &mut app.symbol_picker, apply_row, icons);
+        body_top_y = body_top_y.saturating_add(1);
+    }
 
     // Bottom 2 rows (or 1 on ultra-short 40x12): Live staged readout + fixed-slot action buttons.
     let footer_h = if inner.bottom().saturating_sub(body_top_y) >= 3 {
@@ -1713,6 +1890,93 @@ fn render_tab_strip(
     let hint = "/ Search \u{00b7} c Custom";
     let hint_w = u16::try_from(display_width_plain(hint)).unwrap_or(0);
     if area.right() >= cursor_x.saturating_add(hint_w).saturating_add(1) {
+        let hint_rect = Rect {
+            x: area.right().saturating_sub(hint_w),
+            y: area.y,
+            width: hint_w,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(hint, Style::default().fg(Color::DarkGray))),
+            hint_rect,
+        );
+    }
+}
+
+fn render_apply_mode_bar(
+    frame: &mut Frame<'_>,
+    picker: &mut SymbolPickerState,
+    area: Rect,
+    icons: TuiIcons,
+) {
+    if area.width < 12 {
+        return;
+    }
+
+    let (prefix, compact) = if area.width >= 56 {
+        ("Apply: ", false)
+    } else if area.width >= 39 {
+        ("Apply: ", true)
+    } else if area.width >= 35 {
+        ("m: ", true)
+    } else {
+        ("", true)
+    };
+
+    let mut cursor_x = area.x;
+    if !prefix.is_empty() {
+        let prefix_w = u16::try_from(display_width_plain(prefix))
+            .unwrap_or(0)
+            .min(area.width);
+        if prefix_w > 0 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(prefix, Style::default().fg(Color::DarkGray))),
+                Rect {
+                    x: cursor_x,
+                    y: area.y,
+                    width: prefix_w,
+                    height: 1,
+                },
+            );
+            cursor_x = cursor_x.saturating_add(prefix_w);
+        }
+    }
+
+    for mode in SymbolApplyMode::ALL {
+        let label = if compact {
+            mode.compact_label()
+        } else {
+            mode.label()
+        };
+        let pill_w = soft_pill_width(label, true, icons);
+        if cursor_x.saturating_add(pill_w) > area.right() {
+            break;
+        }
+        let active = picker.apply_mode == mode;
+        let (fg, bg, bold) = if active {
+            (Color::Black, Color::Cyan, true)
+        } else {
+            (Color::Gray, Color::Reset, false)
+        };
+        let rect = Rect {
+            x: cursor_x,
+            y: area.y,
+            width: pill_w,
+            height: 1,
+        };
+        picker.layout_rects.apply_mode_rects.push((mode, rect));
+        frame.render_widget(
+            Paragraph::new(Line::from(soft_pill_spans(
+                label, fg, bg, bold, active, icons,
+            ))),
+            rect,
+        );
+        cursor_x = cursor_x.saturating_add(pill_w).saturating_add(1);
+    }
+
+    let hint = "(m)";
+    let hint_w = u16::try_from(display_width_plain(hint)).unwrap_or(0);
+    if area.right() >= cursor_x.saturating_add(hint_w) {
         let hint_rect = Rect {
             x: area.right().saturating_sub(hint_w),
             y: area.y,
@@ -2228,5 +2492,243 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn apply_global_cap_with_mode_covers_all_four_modes_and_clear_semantics() {
+        // ThisEdge modifies only the targeted edge.
+        let mut g = GlobalConfig::default();
+        apply_global_cap_with_mode(
+            &mut g,
+            CapSide::Start,
+            Some("\u{e0b6}".to_owned()),
+            SymbolApplyMode::ThisEdge,
+        );
+        assert_eq!(g.start_cap.as_deref(), Some("\u{e0b6}"));
+        assert_eq!(g.end_cap, None);
+
+        // MirrorPair on Start sets (sym, mirror(sym)) and Standalone.
+        g.cap_join = CapJoinMode::Chained;
+        apply_global_cap_with_mode(
+            &mut g,
+            CapSide::Start,
+            Some("\u{e0b6}".to_owned()),
+            SymbolApplyMode::MirrorPair,
+        );
+        assert_eq!(g.start_cap.as_deref(), Some("\u{e0b6}"));
+        assert_eq!(g.end_cap.as_deref(), Some("\u{e0b4}"));
+        assert_eq!(g.cap_join, CapJoinMode::Standalone);
+
+        // MirrorPair on End sets (mirror(sym), sym) and Standalone.
+        apply_global_cap_with_mode(
+            &mut g,
+            CapSide::End,
+            Some("\u{e0b0}".to_owned()),
+            SymbolApplyMode::MirrorPair,
+        );
+        assert_eq!(g.start_cap.as_deref(), Some("\u{e0b2}"));
+        assert_eq!(g.end_cap.as_deref(), Some("\u{e0b0}"));
+        assert_eq!(g.cap_join, CapJoinMode::Standalone);
+
+        // CutoutBoth sets (sym, sym) and Standalone.
+        apply_global_cap_with_mode(
+            &mut g,
+            CapSide::Start,
+            Some("\u{e0b0}".to_owned()),
+            SymbolApplyMode::CutoutBoth,
+        );
+        assert_eq!(g.start_cap.as_deref(), Some("\u{e0b0}"));
+        assert_eq!(g.end_cap.as_deref(), Some("\u{e0b0}"));
+        assert_eq!(g.cap_join, CapJoinMode::Standalone);
+
+        // Chained sets start=None, end=Some(sym), cap_join=Chained.
+        apply_global_cap_with_mode(
+            &mut g,
+            CapSide::Start,
+            Some("\u{e0b0}".to_owned()),
+            SymbolApplyMode::Chained,
+        );
+        assert_eq!(g.start_cap, None);
+        assert_eq!(g.end_cap.as_deref(), Some("\u{e0b0}"));
+        assert_eq!(g.cap_join, CapJoinMode::Chained);
+
+        // Clearing (None) in Chained clears both caps and resets cap_join to Standalone.
+        apply_global_cap_with_mode(&mut g, CapSide::Start, None, SymbolApplyMode::Chained);
+        assert_eq!(g.start_cap, None);
+        assert_eq!(g.end_cap, None);
+        assert_eq!(g.cap_join, CapJoinMode::Standalone);
+
+        // Clearing (None) in MirrorPair / CutoutBoth clears both caps.
+        g.start_cap = Some("(".to_owned());
+        g.end_cap = Some(")".to_owned());
+        apply_global_cap_with_mode(&mut g, CapSide::Start, None, SymbolApplyMode::MirrorPair);
+        assert_eq!(g.start_cap, None);
+        assert_eq!(g.end_cap, None);
+    }
+
+    #[test]
+    fn symbol_picker_global_cap_apply_mode_preview_commit_undo_cancel_and_hit_rects() {
+        use crossterm::event::{
+            Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        use crate::config::{ConfigStatus, NerdFontMode};
+        use crate::render::RenderOptions;
+        use crate::tui::run_headless_events;
+
+        let mut cfg = Config::default();
+        cfg.globals.nerd_font = NerdFontMode::On;
+        let mut app = WorkbenchApp::new(
+            cfg,
+            None,
+            ConfigStatus::DefaultNewFile,
+            RenderOptions::default(),
+        );
+        app.welcome.open = false;
+
+        // Open for GlobalCap Start: Apply Mode bar must render with 4 hit rects.
+        app.open_symbol_picker(
+            SymbolPickerTarget::GlobalCap {
+                side: CapSide::Start,
+                title: "Global Start Cap".to_owned(),
+            },
+            None,
+        );
+        app.symbol_picker.staged_value = Some("\u{e0b6}".to_owned());
+        app.refresh_symbol_picker_preview();
+
+        let buf = run_headless_events(&mut app, 120, 35, &[]);
+        assert_eq!(app.symbol_picker.layout_rects.apply_mode_rects.len(), 4);
+        let text: String = (0..35)
+            .map(|y| (0..120).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Apply:"));
+        assert!(text.contains("This Edge"));
+        assert!(text.contains("Mirror Pair"));
+        assert!(text.contains("Cutout Both"));
+        assert!(text.contains("Chained"));
+
+        // Pressing 'm' in Browse cycles Apply Mode and updates effective_preview_config live.
+        let _ = run_headless_events(
+            &mut app,
+            120,
+            35,
+            &[Event::Key(KeyEvent::new(
+                KeyCode::Char('m'),
+                KeyModifiers::NONE,
+            ))],
+        );
+        assert_eq!(app.symbol_picker.apply_mode, SymbolApplyMode::MirrorPair);
+        assert_eq!(
+            app.effective_preview_config().globals.start_cap.as_deref(),
+            Some("\u{e0b6}")
+        );
+        assert_eq!(
+            app.effective_preview_config().globals.end_cap.as_deref(),
+            Some("\u{e0b4}")
+        );
+        // Live preview must not mutate self.config.
+        assert_eq!(app.config.globals.start_cap, None);
+        assert_eq!(app.config.globals.end_cap, None);
+
+        // Clicking the Chained pill directly selects Chained and updates preview.
+        let chained_rect = app
+            .symbol_picker
+            .layout_rects
+            .apply_mode_rects
+            .iter()
+            .find(|(m, _)| *m == SymbolApplyMode::Chained)
+            .expect("chained pill rect")
+            .1;
+        let _ = run_headless_events(
+            &mut app,
+            120,
+            35,
+            &[Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: chained_rect.x + 1,
+                row: chained_rect.y,
+                modifiers: KeyModifiers::NONE,
+            })],
+        );
+        assert_eq!(app.symbol_picker.apply_mode, SymbolApplyMode::Chained);
+        assert_eq!(app.effective_preview_config().globals.start_cap, None);
+        assert_eq!(
+            app.effective_preview_config().globals.end_cap.as_deref(),
+            Some("\u{e0b6}")
+        );
+        assert_eq!(
+            app.effective_preview_config().globals.cap_join,
+            CapJoinMode::Chained
+        );
+
+        // Clicking Apply commits a single undoable mutation.
+        let apply_rect = app.symbol_picker.layout_rects.apply_rect;
+        let _ = run_headless_events(
+            &mut app,
+            120,
+            35,
+            &[Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: apply_rect.x + 1,
+                row: apply_rect.y,
+                modifiers: KeyModifiers::NONE,
+            })],
+        );
+        assert!(!app.symbol_picker.open);
+        assert_eq!(app.config.globals.start_cap, None);
+        assert_eq!(app.config.globals.end_cap.as_deref(), Some("\u{e0b6}"));
+        assert_eq!(app.config.globals.cap_join, CapJoinMode::Chained);
+
+        // Single Ctrl+Z undoes the entire commit cleanly.
+        assert!(app.undo());
+        assert_eq!(app.config.globals.start_cap, None);
+        assert_eq!(app.config.globals.end_cap, None);
+        assert_eq!(app.config.globals.cap_join, CapJoinMode::Standalone);
+
+        // Cancel discards staged mode without mutating config.
+        app.open_symbol_picker(
+            SymbolPickerTarget::GlobalCap {
+                side: CapSide::Start,
+                title: "Global Start Cap".to_owned(),
+            },
+            None,
+        );
+        assert_eq!(app.symbol_picker.apply_mode, SymbolApplyMode::ThisEdge);
+        app.symbol_picker.staged_value = Some("(".to_owned());
+        app.symbol_picker.set_apply_mode(SymbolApplyMode::CutoutBoth);
+        app.refresh_symbol_picker_preview();
+        assert_eq!(
+            app.effective_preview_config().globals.end_cap.as_deref(),
+            Some("(")
+        );
+        app.cancel_symbol_picker();
+        assert_eq!(app.config.globals.start_cap, None);
+        assert_eq!(app.config.globals.end_cap, None);
+
+        // Non-GlobalCap targets must NOT render the Apply Mode bar.
+        app.open_symbol_picker(cap_target(), None);
+        let _ = run_headless_events(&mut app, 120, 35, &[]);
+        assert!(app.symbol_picker.layout_rects.apply_mode_rects.is_empty());
+        app.cancel_symbol_picker();
+
+        // Nerd Font Off + compact 40x12 renders all 4 compact pills with zero BMP PUA.
+        app.config.globals.nerd_font = NerdFontMode::Off;
+        app.open_symbol_picker(
+            SymbolPickerTarget::GlobalCap {
+                side: CapSide::Start,
+                title: "Global Start Cap".to_owned(),
+            },
+            Some("(".to_owned()),
+        );
+        let narrow_buf = run_headless_events(&mut app, 40, 12, &[]);
+        assert_eq!(app.symbol_picker.layout_rects.apply_mode_rects.len(), 4);
+        let narrow_text: String = (0..12)
+            .map(|y| (0..40).map(|x| narrow_buf[(x, y)].symbol()).collect::<String>())
+            .collect();
+        assert!(
+            !contains_bmp_pua(&narrow_text),
+            "BMP PUA leaked in SymbolPicker under NerdFontMode::Off"
+        );
     }
 }

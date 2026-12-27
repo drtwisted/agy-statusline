@@ -24,7 +24,9 @@ use crate::render::{
 };
 use crate::tui::color_picker::{ColorPickerState, ColorPickerTarget};
 use crate::tui::shape_picker::ShapePickerState;
-use crate::tui::symbol_picker::{CapSide, SymbolPickerState, SymbolPickerTarget};
+use crate::tui::symbol_picker::{
+    CapSide, SymbolApplyMode, SymbolPickerState, SymbolPickerTarget, apply_global_cap_with_mode,
+};
 use crate::tui::theme_dialogs::{ThemeExportDialog, ThemeImportDialog};
 use crate::tui::gallery::GalleryState;
 use crate::tui::icons::TuiIcons;
@@ -1527,12 +1529,14 @@ impl WorkbenchApp {
         }
         let mut preview_cfg = self.config.clone();
         let staged = self.symbol_picker.staged_value.clone();
+        let apply_mode = self.symbol_picker.apply_mode;
         if let Some(target) = self.symbol_picker.target.clone() {
             apply_symbol_picker_target_to_config(
                 &mut preview_cfg,
                 &self.inspector.target,
                 &target,
                 staged,
+                apply_mode,
             );
         }
         self.symbol_picker.staged_preview = Some(preview_cfg);
@@ -1552,6 +1556,7 @@ impl WorkbenchApp {
         let target = self.symbol_picker.target.clone();
         let staged = self.symbol_picker.staged_value.clone();
         let original = self.symbol_picker.original_value.clone();
+        let apply_mode = self.symbol_picker.apply_mode;
         self.symbol_picker.close();
 
         let width = self
@@ -1559,16 +1564,14 @@ impl WorkbenchApp {
             .as_ref()
             .map_or(80, |l| l.preview_inner.width.max(1));
 
-        if staged == original {
+        if staged == original && !matches!(target, Some(SymbolPickerTarget::GlobalCap { .. })) {
             self.refresh_previews(width);
             return false;
         }
 
         let changed = match target {
-            Some(SymbolPickerTarget::GlobalCap { side, .. }) => self.mutate_config(|cfg| match side
-            {
-                CapSide::Start => cfg.globals.start_cap = staged.clone(),
-                CapSide::End => cfg.globals.end_cap = staged.clone(),
+            Some(SymbolPickerTarget::GlobalCap { side, .. }) => self.mutate_config(|cfg| {
+                apply_global_cap_with_mode(&mut cfg.globals, side, staged.clone(), apply_mode);
             }),
             Some(SymbolPickerTarget::GlobalDefaultSeparator { .. }) => self.mutate_config(|cfg| {
                 cfg.globals.default_separator = staged.clone();
@@ -2415,12 +2418,12 @@ fn apply_symbol_picker_target_to_config(
     inspector_target: &Option<InspectorTarget>,
     picker_target: &SymbolPickerTarget,
     value: Option<String>,
+    apply_mode: SymbolApplyMode,
 ) {
     match picker_target {
-        SymbolPickerTarget::GlobalCap { side, .. } => match side {
-            CapSide::Start => cfg.globals.start_cap = value,
-            CapSide::End => cfg.globals.end_cap = value,
-        },
+        SymbolPickerTarget::GlobalCap { side, .. } => {
+            apply_global_cap_with_mode(&mut cfg.globals, *side, value, apply_mode);
+        }
         SymbolPickerTarget::GlobalDefaultSeparator { .. } => {
             cfg.globals.default_separator = value;
         }

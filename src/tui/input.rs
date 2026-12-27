@@ -1072,6 +1072,11 @@ fn handle_symbol_picker_key(app: &mut WorkbenchApp, key: KeyEvent, ctrl: bool, a
             },
             KeyCode::Char('/') => app.symbol_picker.begin_search(),
             KeyCode::Char('c') if !ctrl && !alt => app.symbol_picker.begin_custom(),
+            KeyCode::Char('m') if !ctrl && !alt => {
+                if app.symbol_picker.cycle_apply_mode() {
+                    app.refresh_symbol_picker_preview();
+                }
+            }
             KeyCode::Char('d') if !ctrl && !alt => {
                 if app.symbol_picker.select_default() {
                     app.refresh_symbol_picker_preview();
@@ -1210,6 +1215,16 @@ fn handle_symbol_picker_mouse(app: &mut WorkbenchApp, mouse: MouseEvent) {
                 if rect_contains(tab_rect, col, row) {
                     app.symbol_picker.input_mode = SymbolPickerInputMode::Browse;
                     app.symbol_picker.set_tab(tab, nerd_font);
+                    return;
+                }
+            }
+
+            for (mode, mode_rect) in rects.apply_mode_rects {
+                if rect_contains(mode_rect, col, row) {
+                    app.symbol_picker.input_mode = SymbolPickerInputMode::Browse;
+                    if app.symbol_picker.set_apply_mode(mode) {
+                        app.refresh_symbol_picker_preview();
+                    }
                     return;
                 }
             }
