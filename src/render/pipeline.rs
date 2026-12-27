@@ -6,7 +6,8 @@ use crate::render::caps::{degrade_separator_for_nerd_font_off, sanitize_symbol};
 use crate::render::color::{ColorEnv, ResolvedColorLevel, format_styled_text, resolve_color_level};
 use crate::render::nerd_font::detect_nerd_font_cached;
 use crate::render::style::{
-    InheritedColors, ResolvedStyle, resolve_separator_style, resolve_span_style,
+    InheritedColors, ResolvedStyle, outer_bar_bg, resolve_separator_style_for_capsule_mode,
+    resolve_span_style,
 };
 use crate::render::width::display_width_plain;
 use crate::widgets::RenderedSegment;
@@ -454,6 +455,9 @@ pub struct SeparatorSlotContext<'a> {
     pub right_style: ResolvedStyle,
     /// Whether Nerd Font PUA glyphs are enabled for this render pass.
     pub nerd_font: bool,
+    /// Whether capsule surface fill mode is active on the current line (isolating separator
+    /// backgrounds strictly to `outer_bar_bg` rather than inheriting `globals.bg`).
+    pub capsule_mode: bool,
 }
 
 /// Resolved separator text and terminal style emitted between two adjacent content widgets.
@@ -504,8 +508,19 @@ impl SeparatorRenderer for StandardSeparatorRenderer {
         if let (Some(segment), Some(instance)) = (ctx.explicit_segment, ctx.explicit_instance) {
             let text = format_separator_text(&segment.plain_text(), ctx.nerd_font)?;
             let style = segment.spans.first().map_or_else(
-                || resolve_separator_style(ctx.globals),
-                |span| resolve_span_style(span, instance, ctx.globals, InheritedColors::default()),
+                || resolve_separator_style_for_capsule_mode(ctx.globals, ctx.capsule_mode),
+                |span| {
+                    let mut style = resolve_span_style(
+                        span,
+                        instance,
+                        ctx.globals,
+                        InheritedColors::default(),
+                    );
+                    if ctx.capsule_mode && instance.bg.is_none() {
+                        style.bg = outer_bar_bg(ctx.globals);
+                    }
+                    style
+                },
             );
             return Some(ResolvedSeparator::new(text, style));
         }
@@ -514,7 +529,7 @@ impl SeparatorRenderer for StandardSeparatorRenderer {
             let text = format_separator_text(raw_override, ctx.nerd_font)?;
             return Some(ResolvedSeparator::new(
                 text,
-                resolve_separator_style(ctx.globals),
+                resolve_separator_style_for_capsule_mode(ctx.globals, ctx.capsule_mode),
             ));
         }
 
@@ -522,7 +537,7 @@ impl SeparatorRenderer for StandardSeparatorRenderer {
         let text = format_separator_text(raw_default, ctx.nerd_font)?;
         Some(ResolvedSeparator::new(
             text,
-            resolve_separator_style(ctx.globals),
+            resolve_separator_style_for_capsule_mode(ctx.globals, ctx.capsule_mode),
         ))
     }
 }
@@ -733,6 +748,7 @@ mod tests {
             right_instance: &right,
             right_style: ResolvedStyle::NONE,
             nerd_font: true,
+            capsule_mode: false,
         };
         let default_sep = StandardSeparatorRenderer
             .render_separator(&default_ctx)
@@ -779,6 +795,7 @@ mod tests {
             right_instance: &right,
             right_style: ResolvedStyle::NONE,
             nerd_font: true,
+            capsule_mode: false,
         };
         assert_eq!(
             StandardSeparatorRenderer.render_separator(&suppressed_ctx),
@@ -851,5 +868,168 @@ mod tests {
             })
             .expect("default degraded");
         assert_eq!(default_off.text, " / ");
+    }
+
+    #[test]
+    fn standard_separator_renderer_isolates_bg_in_capsule_mode_while_preserving_legacy() {
+        use crate::config::ThemePalette;
+
+        let bar_bg = ColorSpec::Rgb {
+            r: 0x1e,
+            g: 0x1e,
+            b: 0x2e,
+        };
+        let globals = GlobalConfig {
+            bg: Some(ColorSpec::Basic(BasicColor::Blue)),
+            default_separator: Some(" | ".to_owned()),
+            use_theme_bg: false,
+            palette: Some(ThemePalette {
+                bg: Some(bar_bg),
+                ..ThemePalette::default()
+            }),
+            ..GlobalConfig::default()
+        };
+        let left = WidgetInstance::new("agent_state");
+        let left_override = WidgetInstance::new("agent_state").with_separator(" :: ");
+        let right = WidgetInstance::new("cwd");
+        let explicit_uncolored = WidgetInstance::new("separator");
+        let mut explicit_colored = WidgetInstance::new("separator");
+        explicit_colored.bg = Some(ColorSpec::Basic(BasicColor::Magenta));
+        let explicit_seg = RenderedSegment::separator(vec![OutputSpan::muted("/")]);
+
+        let base_ctx = SeparatorSlotContext {
+            line_index: 0,
+            globals: &globals,
+            explicit_widget_index: None,
+            explicit_instance: None,
+            explicit_segment: None,
+            left_widget_index: 0,
+            left_instance: &left,
+            left_style: ResolvedStyle::NONE,
+            right_widget_index: 1,
+            right_instance: &right,
+            right_style: ResolvedStyle::NONE,
+            nerd_font: true,
+            capsule_mode: false,
+        };
+
+        // Legacy mode (capsule_mode = false): default, override, and uncolored explicit inherit globals.bg
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&base_ctx)
+                .unwrap()
+                .style
+                .bg,
+            Some(ColorSpec::Basic(BasicColor::Blue))
+        );
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&SeparatorSlotContext {
+                    left_instance: &left_override,
+                    ..base_ctx
+                })
+                .unwrap()
+                .style
+                .bg,
+            Some(ColorSpec::Basic(BasicColor::Blue))
+        );
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&SeparatorSlotContext {
+                    explicit_widget_index: Some(1),
+                    explicit_instance: Some(&explicit_uncolored),
+                    explicit_segment: Some(&explicit_seg),
+                    right_widget_index: 2,
+                    ..base_ctx
+                })
+                .unwrap()
+                .style
+                .bg,
+            Some(ColorSpec::Basic(BasicColor::Blue))
+        );
+
+        // Capsule mode (capsule_mode = true, use_theme_bg = false): isolated to None (outer_bar_bg),
+        // while explicit separator with instance.bg keeps its explicit bg.
+        let capsule_ctx = SeparatorSlotContext {
+            capsule_mode: true,
+            ..base_ctx
+        };
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&capsule_ctx)
+                .unwrap()
+                .style
+                .bg,
+            None
+        );
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&SeparatorSlotContext {
+                    left_instance: &left_override,
+                    ..capsule_ctx
+                })
+                .unwrap()
+                .style
+                .bg,
+            None
+        );
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&SeparatorSlotContext {
+                    explicit_widget_index: Some(1),
+                    explicit_instance: Some(&explicit_uncolored),
+                    explicit_segment: Some(&explicit_seg),
+                    right_widget_index: 2,
+                    ..capsule_ctx
+                })
+                .unwrap()
+                .style
+                .bg,
+            None
+        );
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&SeparatorSlotContext {
+                    explicit_widget_index: Some(1),
+                    explicit_instance: Some(&explicit_colored),
+                    explicit_segment: Some(&explicit_seg),
+                    right_widget_index: 2,
+                    ..capsule_ctx
+                })
+                .unwrap()
+                .style
+                .bg,
+            Some(ColorSpec::Basic(BasicColor::Magenta))
+        );
+
+        // Capsule mode with use_theme_bg = true: isolated to palette.bg (outer_bar_bg)
+        let mut themed_globals = globals.clone();
+        themed_globals.use_theme_bg = true;
+        let themed_capsule_ctx = SeparatorSlotContext {
+            globals: &themed_globals,
+            ..capsule_ctx
+        };
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&themed_capsule_ctx)
+                .unwrap()
+                .style
+                .bg,
+            Some(bar_bg)
+        );
+        assert_eq!(
+            StandardSeparatorRenderer
+                .render_separator(&SeparatorSlotContext {
+                    explicit_widget_index: Some(1),
+                    explicit_instance: Some(&explicit_uncolored),
+                    explicit_segment: Some(&explicit_seg),
+                    right_widget_index: 2,
+                    ..themed_capsule_ctx
+                })
+                .unwrap()
+                .style
+                .bg,
+            Some(bar_bg)
+        );
     }
 }

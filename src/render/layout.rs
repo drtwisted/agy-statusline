@@ -871,6 +871,7 @@ fn normalize_tokens<'a>(
                     right_instance: content.instance,
                     right_style: content.base_style,
                     nerd_font,
+                    capsule_mode: false,
                 };
 
                 if let Some(resolved_sep) = separator_renderer.render_separator(&slot_ctx)

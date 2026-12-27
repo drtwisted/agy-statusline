@@ -16,9 +16,11 @@ use crate::ingest::RenderContext;
 use crate::widgets::WidgetRegistry;
 
 pub use caps::{
-    CapSide, ResolvedCap, degrade_cap_for_nerd_font_off, degrade_separator_for_nerd_font_off,
-    mirror_cap_str, resolve_cap_fg, resolve_cap_for_slot, resolve_cap_style,
-    resolve_cap_style_for_fg, resolve_cap_symbol, sanitize_symbol,
+    CapSide, ResolvedCap, contains_solid_cap_glyph, cutout_fg_for_globals,
+    degrade_cap_for_nerd_font_off, degrade_separator_for_nerd_font_off, is_inward_cutout_cap,
+    is_solid_cap_glyph, mirror_cap_str, resolve_cap_fg, resolve_cap_for_slot,
+    resolve_cap_for_slot_on_side, resolve_cap_style, resolve_cap_style_for_fg,
+    resolve_cap_style_for_symbol, resolve_cap_symbol, sanitize_symbol, thin_divider_for_solid_cap,
 };
 pub use color::{
     ANSI_RESET, ColorEnv, OSC8_CLOSE, ResolvedColorLevel, ansi256_to_rgb, detect_color_level,
@@ -36,10 +38,11 @@ pub use pipeline::{
     StyledRun, WidgetHitSpan,
 };
 pub use style::{
-    EffectivePadding, InheritedColors, ResolvedStyle, SpanStyleContext, effective_merge_mode,
-    outer_bar_bg, resolve_separator_style, resolve_slot_padding, resolve_span_style,
-    resolve_span_style_with_context, resolve_widget_base_style,
-    resolve_widget_base_style_with_context, suppresses_separator,
+    DEFAULT_CAPSULE_SURFACE_ALT_BG, DEFAULT_CAPSULE_SURFACE_BG, EffectivePadding, InheritedColors,
+    ResolvedStyle, SpanStyleContext, effective_merge_mode, is_capsule_mode_active, outer_bar_bg,
+    resolve_element_bg, resolve_separator_style, resolve_separator_style_for_capsule_mode,
+    resolve_slot_padding, resolve_span_style, resolve_span_style_with_context,
+    resolve_widget_base_style, resolve_widget_base_style_with_context, suppresses_separator,
 };
 pub use title::{
     DEFAULT_TITLE_SEPARATOR, RenderedTitle, render_title, sanitize_title_separator,

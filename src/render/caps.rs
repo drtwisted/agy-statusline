@@ -3,7 +3,7 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::config::{ColorSpec, GlobalConfig, WidgetInstance};
+use crate::config::{BasicColor, ColorSpec, GlobalConfig, WidgetInstance};
 use crate::render::style::ResolvedStyle;
 pub use crate::render::style::outer_bar_bg;
 use crate::render::width::strip_ansi;
@@ -167,6 +167,137 @@ pub const fn resolve_cap_style(
         globals,
         widget_base_style,
     )
+}
+
+/// Returns `true` when `ch` is a solid cap glyph (solid Powerline PUA, half-block, or corner
+/// triangle) whose shape implies a filled capsule surface under `CapsuleFillMode::Auto`.
+#[must_use]
+pub const fn is_solid_cap_glyph(ch: char) -> bool {
+    is_solid_pua_cap(ch) || matches!(ch, '▌' | '▐' | '◢' | '◣' | '◤' | '◥')
+}
+
+/// Returns `true` when `symbol` contains at least one solid cap glyph after sanitizing ANSI
+/// escapes and control characters.
+#[must_use]
+pub fn contains_solid_cap_glyph(symbol: &str) -> bool {
+    sanitize_symbol(symbol).chars().any(is_solid_cap_glyph)
+}
+
+const fn is_inward_cutout_char(ch: char, side: CapSide) -> bool {
+    match side {
+        CapSide::Start => matches!(
+            ch,
+            '\u{e0b0}'
+                | '\u{e0b4}'
+                | '\u{e0b8}'
+                | '\u{e0bc}'
+                | '\u{e0c0}'
+                | '\u{e0c4}'
+                | '\u{e0c8}'
+                | '\u{e0cc}'
+                | '\u{e0d4}'
+                | '▌'
+                | '◤'
+                | '◣'
+        ),
+        CapSide::End => matches!(
+            ch,
+            '\u{e0b2}'
+                | '\u{e0b6}'
+                | '\u{e0ba}'
+                | '\u{e0be}'
+                | '\u{e0c2}'
+                | '\u{e0c6}'
+                | '\u{e0ca}'
+                | '\u{e0ce}'
+                | '\u{e0d2}'
+                | '▐'
+                | '◥'
+                | '◢'
+        ),
+    }
+}
+
+/// Returns `true` when `symbol` (after sanitizing ANSI escapes and control characters) contains a
+/// directional solid cap whose filled face sits away from the widget body on `side`, requiring
+/// inverted cutout coloring (`fg = cutout_fg`, `bg = widget.bg`).
+#[must_use]
+pub fn is_inward_cutout_cap(symbol: &str, side: CapSide) -> bool {
+    sanitize_symbol(symbol)
+        .chars()
+        .any(|ch| is_inward_cutout_char(ch, side))
+}
+
+/// Maps the first solid cap glyph in `symbol` to its matching thin Powerline divider glyph
+/// (falling back to `"│"` for solid glyphs without a dedicated thin counterpart or non-solid
+/// strings).
+#[must_use]
+pub fn thin_divider_for_solid_cap(symbol: &str) -> &'static str {
+    let sanitized = sanitize_symbol(symbol);
+    let Some(first_solid) = sanitized.chars().find(|&ch| is_solid_cap_glyph(ch)) else {
+        return "│";
+    };
+    match first_solid {
+        '\u{e0b0}' => "\u{e0b1}",
+        '\u{e0b2}' => "\u{e0b3}",
+        '\u{e0b4}' => "\u{e0b5}",
+        '\u{e0b6}' => "\u{e0b7}",
+        '\u{e0b8}' => "\u{e0b9}",
+        '\u{e0ba}' => "\u{e0bb}",
+        '\u{e0bc}' => "\u{e0bd}",
+        '\u{e0be}' => "\u{e0bf}",
+        '\u{e0c0}' => "\u{e0c1}",
+        '\u{e0c2}' => "\u{e0c3}",
+        '\u{e0c4}' => "\u{e0c5}",
+        '\u{e0c6}' => "\u{e0c7}",
+        _ => "│",
+    }
+}
+
+/// Resolves the foreground color painted onto an inward cutout cap glyph so the notch matches the
+/// outer canvas: `outer_bar_bg(globals) -> palette.bg -> BasicColor::Black`.
+#[must_use]
+pub const fn cutout_fg_for_globals(globals: &GlobalConfig) -> ColorSpec {
+    if let Some(bar_bg) = outer_bar_bg(globals) {
+        return bar_bg;
+    }
+    match globals.palette {
+        Some(ref palette) => match palette.bg {
+            Some(palette_bg) => palette_bg,
+            None => ColorSpec::Basic(BasicColor::Black),
+        },
+        None => ColorSpec::Basic(BasicColor::Black),
+    }
+}
+
+/// Resolves cap styling for `symbol` on `side` with automatic inward cutout inversion.
+///
+/// Precedence:
+/// 1. When `symbol` is an inward cutout cap on `side` and `widget_base_style.bg` is present and
+///    distinct from `outer_bar_bg(globals)`:
+///    - `explicit_fg` (if present) or `Some(cutout_fg_for_globals(globals))` on
+///      `bg = widget_base_style.bg` (`bold: false, dim: false`).
+/// 2. Otherwise delegates to [`resolve_cap_style_for_fg`] (explicit override -> outward pill-blend
+///    -> `widget_base_style.fg` fallback on `outer_bar_bg(globals)`).
+#[must_use]
+pub fn resolve_cap_style_for_symbol(
+    symbol: &str,
+    side: CapSide,
+    explicit_fg: Option<ColorSpec>,
+    globals: &GlobalConfig,
+    widget_base_style: ResolvedStyle,
+) -> ResolvedStyle {
+    let cap_bg = outer_bar_bg(globals);
+    if is_inward_cutout_cap(symbol, side) && has_distinct_bg(widget_base_style.bg, cap_bg) {
+        return ResolvedStyle {
+            fg: explicit_fg.or_else(|| Some(cutout_fg_for_globals(globals))),
+            bg: widget_base_style.bg,
+            bold: false,
+            dim: false,
+        };
+    }
+
+    resolve_cap_style_for_fg(explicit_fg, globals, widget_base_style)
 }
 
 const fn mirror_glyph(ch: char) -> char {
@@ -367,6 +498,58 @@ pub fn resolve_cap_for_slot(
         }
     } else {
         resolve_cap_style_for_fg(explicit_fg, globals, widget_base_style)
+    };
+
+    Some(ResolvedCap::new(text, style))
+}
+
+/// Side-aware variant of [`resolve_cap_for_slot`] that evaluates automatic inward cutout
+/// inversion on the post-mirror glyph at `side`.
+///
+/// Returns `None` if the resolved cap text is empty after sanitization and degradation.
+#[must_use]
+pub fn resolve_cap_for_slot_on_side(
+    raw_symbol: &str,
+    side: CapSide,
+    explicit_fg: Option<ColorSpec>,
+    globals: &GlobalConfig,
+    widget_base_style: ResolvedStyle,
+    mirror_glyphs: bool,
+    nerd_font: bool,
+) -> Option<ResolvedCap> {
+    let sanitized = sanitize_symbol(raw_symbol);
+    if sanitized.is_empty() {
+        return None;
+    }
+
+    let oriented = if mirror_glyphs {
+        mirror_cap_str(&sanitized)
+    } else {
+        sanitized
+    };
+
+    if nerd_font {
+        let style =
+            resolve_cap_style_for_symbol(&oriented, side, explicit_fg, globals, widget_base_style);
+        return Some(ResolvedCap::new(oriented, style));
+    }
+
+    let distinct_bg = has_distinct_bg(widget_base_style.bg, outer_bar_bg(globals));
+    let had_solid_pua = oriented.chars().any(is_solid_pua_cap);
+    let text = degrade_cap_for_nerd_font_off(&oriented, distinct_bg);
+    if text.is_empty() {
+        return None;
+    }
+
+    let style = if had_solid_pua && distinct_bg {
+        ResolvedStyle {
+            fg: widget_base_style.fg,
+            bg: widget_base_style.bg,
+            bold: false,
+            dim: false,
+        }
+    } else {
+        resolve_cap_style_for_symbol(&oriented, side, explicit_fg, globals, widget_base_style)
     };
 
     Some(ResolvedCap::new(text, style))
@@ -785,6 +968,343 @@ mod tests {
         assert_eq!(
             resolve_cap_for_slot("\x1b[31m\x07", None, &globals, pill_style, false, true),
             None
+        );
+    }
+
+    #[test]
+    fn solid_cap_classification_and_inward_cutout_geometry_cover_all_glyphs() {
+        let start_inward = [
+            '\u{e0b0}', '\u{e0b4}', '\u{e0b8}', '\u{e0bc}', '\u{e0c0}', '\u{e0c4}', '\u{e0c8}',
+            '\u{e0cc}', '\u{e0d4}', '▌', '◤', '◣',
+        ];
+        let end_inward = [
+            '\u{e0b2}', '\u{e0b6}', '\u{e0ba}', '\u{e0be}', '\u{e0c2}', '\u{e0c6}', '\u{e0ca}',
+            '\u{e0ce}', '\u{e0d2}', '▐', '◥', '◢',
+        ];
+
+        for ch in start_inward {
+            let s = ch.to_string();
+            assert!(is_solid_cap_glyph(ch), "expected solid: {ch:?}");
+            assert!(contains_solid_cap_glyph(&s));
+            assert!(is_inward_cutout_cap(&s, CapSide::Start));
+            assert!(!is_inward_cutout_cap(&s, CapSide::End));
+        }
+
+        for ch in end_inward {
+            let s = ch.to_string();
+            assert!(is_solid_cap_glyph(ch), "expected solid: {ch:?}");
+            assert!(contains_solid_cap_glyph(&s));
+            assert!(!is_inward_cutout_cap(&s, CapSide::Start));
+            assert!(is_inward_cutout_cap(&s, CapSide::End));
+        }
+
+        // ANSI-wrapped solid cap still classifies cleanly after sanitization
+        assert!(contains_solid_cap_glyph("\x1b[31m\u{e0b0}\x07"));
+        assert!(is_inward_cutout_cap("\x1b[31m\u{e0b0}\x07", CapSide::Start));
+
+        // Outline brackets, thin dividers, ASCII, and unknown PUA are NOT solid caps
+        for non_solid in [
+            '(', ')', '[', ']', '{', '}', '‹', '›', '│', '/', '\\', '\u{e0b1}', '\u{e0b3}',
+            '\u{e0b5}', '\u{e0b7}', '\u{e0b9}', '\u{e0bd}', '\u{f135}',
+        ] {
+            let s = non_solid.to_string();
+            assert!(!is_solid_cap_glyph(non_solid), "unexpected solid: {non_solid:?}");
+            assert!(!contains_solid_cap_glyph(&s));
+            assert!(!is_inward_cutout_cap(&s, CapSide::Start));
+            assert!(!is_inward_cutout_cap(&s, CapSide::End));
+        }
+    }
+
+    #[test]
+    fn thin_divider_for_solid_cap_maps_all_pairs_and_falls_back_to_bar() {
+        let mappings = [
+            ("\u{e0b0}", "\u{e0b1}"),
+            ("\u{e0b2}", "\u{e0b3}"),
+            ("\u{e0b4}", "\u{e0b5}"),
+            ("\u{e0b6}", "\u{e0b7}"),
+            ("\u{e0b8}", "\u{e0b9}"),
+            ("\u{e0ba}", "\u{e0bb}"),
+            ("\u{e0bc}", "\u{e0bd}"),
+            ("\u{e0be}", "\u{e0bf}"),
+            ("\u{e0c0}", "\u{e0c1}"),
+            ("\u{e0c2}", "\u{e0c3}"),
+            ("\u{e0c4}", "\u{e0c5}"),
+            ("\u{e0c6}", "\u{e0c7}"),
+            // Solid caps without dedicated thin counterparts fall back to "│"
+            ("\u{e0c8}", "│"),
+            ("\u{e0d2}", "│"),
+            ("▌", "│"),
+            ("◢", "│"),
+            // Non-solid / empty fall back to "│"
+            ("(", "│"),
+            ("", "│"),
+            // ANSI escapes stripped before matching
+            ("\x1b[32m\u{e0b8}\x1b[0m", "\u{e0b9}"),
+        ];
+        for (input, expected) in mappings {
+            assert_eq!(thin_divider_for_solid_cap(input), expected, "input={input:?}");
+        }
+    }
+
+    #[test]
+    fn cutout_fg_for_globals_follows_outer_bar_palette_bg_black_chain() {
+        let palette_bg = ColorSpec::Rgb {
+            r: 0x1e,
+            g: 0x1e,
+            b: 0x2e,
+        };
+        let themed = theme_globals(true, Some(palette_bg));
+        assert_eq!(cutout_fg_for_globals(&themed), palette_bg);
+
+        // Even when use_theme_bg is false, palette.bg is used for cutout fg
+        let transparent_with_palette = theme_globals(false, Some(palette_bg));
+        assert_eq!(cutout_fg_for_globals(&transparent_with_palette), palette_bg);
+
+        // Without palette.bg, falls back to BasicColor::Black
+        let no_palette_bg = theme_globals(false, None);
+        assert_eq!(
+            cutout_fg_for_globals(&no_palette_bg),
+            ColorSpec::Basic(BasicColor::Black)
+        );
+        assert_eq!(
+            cutout_fg_for_globals(&GlobalConfig::default()),
+            ColorSpec::Basic(BasicColor::Black)
+        );
+    }
+
+    #[test]
+    fn resolve_cap_style_for_symbol_and_slot_on_side_handle_cutouts_overrides_mirror_and_nf_off() {
+        let bar_bg = ColorSpec::Rgb {
+            r: 0x1e,
+            g: 0x1e,
+            b: 0x2e,
+        };
+        let pill_bg = ColorSpec::Rgb {
+            r: 0x31,
+            g: 0x32,
+            b: 0x44,
+        };
+        let widget_fg = ColorSpec::Basic(BasicColor::White);
+        let override_fg = ColorSpec::Basic(BasicColor::Cyan);
+        let pill_style = ResolvedStyle {
+            fg: Some(widget_fg),
+            bg: Some(pill_bg),
+            bold: true,
+            dim: true,
+        };
+
+        let transparent_with_palette = theme_globals(false, Some(bar_bg));
+        let themed = theme_globals(true, Some(bar_bg));
+        let no_palette = GlobalConfig::default();
+
+        // 1. Outward cap (\u{e0b6} on Start, \u{e0b0} on End) pill-blends
+        assert_eq!(
+            resolve_cap_style_for_symbol(
+                "\u{e0b6}",
+                CapSide::Start,
+                None,
+                &transparent_with_palette,
+                pill_style,
+            ),
+            ResolvedStyle {
+                fg: Some(pill_bg),
+                bg: None,
+                bold: false,
+                dim: false,
+            }
+        );
+        assert_eq!(
+            resolve_cap_style_for_symbol("\u{e0b0}", CapSide::End, None, &themed, pill_style),
+            ResolvedStyle {
+                fg: Some(pill_bg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: false,
+            }
+        );
+
+        // 2. Inward cutout cap (\u{e0b0} on Start, \u{e0b2} on End) inverts on transparent & themed
+        for (sym, side) in [("\u{e0b0}", CapSide::Start), ("\u{e0b2}", CapSide::End)] {
+            assert_eq!(
+                resolve_cap_style_for_symbol(sym, side, None, &transparent_with_palette, pill_style),
+                ResolvedStyle {
+                    fg: Some(bar_bg),
+                    bg: Some(pill_bg),
+                    bold: false,
+                    dim: false,
+                }
+            );
+            assert_eq!(
+                resolve_cap_style_for_symbol(sym, side, None, &themed, pill_style),
+                ResolvedStyle {
+                    fg: Some(bar_bg),
+                    bg: Some(pill_bg),
+                    bold: false,
+                    dim: false,
+                }
+            );
+            // No palette -> Black cutout fg on widget.bg
+            assert_eq!(
+                resolve_cap_style_for_symbol(sym, side, None, &no_palette, pill_style),
+                ResolvedStyle {
+                    fg: Some(ColorSpec::Basic(BasicColor::Black)),
+                    bg: Some(pill_bg),
+                    bold: false,
+                    dim: false,
+                }
+            );
+            // Explicit cap fg override renders on widget.bg for cutouts
+            assert_eq!(
+                resolve_cap_style_for_symbol(sym, side, Some(override_fg), &themed, pill_style),
+                ResolvedStyle {
+                    fg: Some(override_fg),
+                    bg: Some(pill_bg),
+                    bold: false,
+                    dim: false,
+                }
+            );
+        }
+
+        // 3. Explicit override on outward cap renders on outer_bar_bg
+        assert_eq!(
+            resolve_cap_style_for_symbol(
+                "\u{e0b6}",
+                CapSide::Start,
+                Some(override_fg),
+                &themed,
+                pill_style,
+            ),
+            ResolvedStyle {
+                fg: Some(override_fg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: false,
+            }
+        );
+
+        // 4. Transparent or same-bg widget falls back to widget.fg on outer_bar_bg (never invisible)
+        let same_bg = ResolvedStyle {
+            fg: Some(widget_fg),
+            bg: Some(bar_bg),
+            bold: true,
+            dim: true,
+        };
+        assert_eq!(
+            resolve_cap_style_for_symbol("\u{e0b0}", CapSide::Start, None, &themed, same_bg),
+            ResolvedStyle {
+                fg: Some(widget_fg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: true,
+            }
+        );
+
+        // 5. Post-mirror cutout evaluation in resolve_cap_for_slot_on_side:
+        //    Ribbon has \u{e0b0} on Start (inward) and \u{e0b0} on End (outward).
+        //    On mirrored right half, raw End cap \u{e0b0} becomes leading Start cap \u{e0b2} (outward!),
+        //    and raw Start cap \u{e0b0} becomes trailing End cap \u{e0b2} (inward cutout!).
+        let mirrored_start = resolve_cap_for_slot_on_side(
+            "\u{e0b0}",
+            CapSide::Start,
+            None,
+            &themed,
+            pill_style,
+            true,
+            true,
+        )
+        .expect("mirrored start cap");
+        assert_eq!(mirrored_start.text, "\u{e0b2}");
+        assert_eq!(
+            mirrored_start.style,
+            ResolvedStyle {
+                fg: Some(pill_bg),
+                bg: Some(bar_bg),
+                bold: false,
+                dim: false,
+            }
+        );
+
+        let mirrored_end = resolve_cap_for_slot_on_side(
+            "\u{e0b0}",
+            CapSide::End,
+            None,
+            &themed,
+            pill_style,
+            true,
+            true,
+        )
+        .expect("mirrored end cap");
+        assert_eq!(mirrored_end.text, "\u{e0b2}");
+        assert_eq!(
+            mirrored_end.style,
+            ResolvedStyle {
+                fg: Some(bar_bg),
+                bg: Some(pill_bg),
+                bold: false,
+                dim: false,
+            }
+        );
+
+        // 6. Nerd Font Off on inward cutout PUA cap -> 1-cell widget.bg space (distinct bg) or None (same/no bg)
+        let cutout_off = resolve_cap_for_slot_on_side(
+            "\u{e0b0}",
+            CapSide::Start,
+            None,
+            &themed,
+            pill_style,
+            false,
+            false,
+        )
+        .expect("inward PUA cap degrades to 1-cell space");
+        assert_eq!(
+            cutout_off,
+            ResolvedCap::new(
+                " ",
+                ResolvedStyle {
+                    fg: Some(widget_fg),
+                    bg: Some(pill_bg),
+                    bold: false,
+                    dim: false,
+                }
+            )
+        );
+        assert!(!has_bmp_pua(&cutout_off.text));
+
+        assert_eq!(
+            resolve_cap_for_slot_on_side(
+                "\u{e0b0}",
+                CapSide::Start,
+                None,
+                &themed,
+                same_bg,
+                false,
+                false,
+            ),
+            None
+        );
+
+        // Non-PUA inward cutout ("▌" on Start) survives Nerd Font Off with inverted cutout style
+        let half_block_off = resolve_cap_for_slot_on_side(
+            "▌",
+            CapSide::Start,
+            None,
+            &themed,
+            pill_style,
+            false,
+            false,
+        )
+        .expect("non-PUA half-block survives NF off");
+        assert_eq!(
+            half_block_off,
+            ResolvedCap::new(
+                "▌",
+                ResolvedStyle {
+                    fg: Some(bar_bg),
+                    bg: Some(pill_bg),
+                    bold: false,
+                    dim: false,
+                }
+            )
         );
     }
 }

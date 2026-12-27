@@ -1,7 +1,8 @@
 //! Widget/global style cascade resolution and adjacent merge boundary helpers.
 
 use crate::config::{
-    ColorSpec, GlobalConfig, MergeMode, PaddingSpec, ThemePalette, WidgetInstance,
+    CapJoinMode, CapsuleFillMode, ColorSpec, GlobalConfig, MergeMode, PaddingSpec, ThemePalette,
+    WidgetInstance,
 };
 use crate::render::color::{ResolvedColorLevel, format_styled_text};
 use crate::widgets::{OutputSpan, RenderedSegment, Severity, SpanRole, WidgetCategory};
@@ -114,6 +115,13 @@ impl From<PaddingSpec> for EffectivePadding {
     }
 }
 
+/// Neutral elevated surface background used in capsule mode when no palette `surface` is set.
+pub const DEFAULT_CAPSULE_SURFACE_BG: ColorSpec = ColorSpec::Ansi256(237);
+
+/// Neutral alternate surface background used on odd chained capsule segments when no palette
+/// `surface_alt` is set.
+pub const DEFAULT_CAPSULE_SURFACE_ALT_BG: ColorSpec = ColorSpec::Ansi256(239);
+
 /// Semantic widget and segment context supplied to palette-aware style resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpanStyleContext<'a> {
@@ -123,6 +131,11 @@ pub struct SpanStyleContext<'a> {
     pub category: Option<WidgetCategory>,
     /// Semantic severity emitted by the widget's [`RenderedSegment`].
     pub severity: Severity,
+    /// Whether capsule-mode surface resolution is active for this widget slot.
+    pub capsule_active: bool,
+    /// Whether to prefer `palette.surface_alt` / [`DEFAULT_CAPSULE_SURFACE_ALT_BG`] (used on odd
+    /// segments in chained Powerline runs).
+    pub alt_surface: bool,
 }
 
 impl<'a> SpanStyleContext<'a> {
@@ -137,7 +150,33 @@ impl<'a> SpanStyleContext<'a> {
             widget_type,
             category,
             severity,
+            capsule_active: false,
+            alt_surface: false,
         }
+    }
+
+    /// Configures capsule-mode surface resolution and optional alternate surface selection.
+    #[must_use]
+    pub const fn with_capsule_surface(mut self, active: bool, alt_surface: bool) -> Self {
+        self.capsule_active = active;
+        self.alt_surface = alt_surface;
+        self
+    }
+}
+
+/// Returns `true` when capsule surface fill mode is active for `globals` and `has_solid_cap`.
+///
+/// Capsule mode activates when `cap_join == CapJoinMode::Chained`, `capsule_fill ==
+/// CapsuleFillMode::On`, or `capsule_fill == CapsuleFillMode::Auto` with `has_solid_cap == true`.
+#[must_use]
+pub const fn is_capsule_mode_active(globals: &GlobalConfig, has_solid_cap: bool) -> bool {
+    if matches!(globals.cap_join, CapJoinMode::Chained) {
+        return true;
+    }
+    match globals.capsule_fill {
+        CapsuleFillMode::On => true,
+        CapsuleFillMode::Off => false,
+        CapsuleFillMode::Auto => has_solid_cap,
     }
 }
 
@@ -183,16 +222,50 @@ fn palette_primary_fg(palette: &ThemePalette, ctx: SpanStyleContext<'_>) -> Opti
         .or(palette.fg)
 }
 
-fn resolve_inherited_or_override_bg(
+/// Resolves element background color for `instance` under `globals` and `inherited`.
+///
+/// - When `capsule_active` is `true`:
+///   `instance.bg` -> (`globals.inherit_colors` ? `inherited.bg` : `None`) -> `globals.bg` ->
+///   `palette.surface` (or `palette.surface_alt.or(palette.surface)` when `alt_surface`) ->
+///   [`DEFAULT_CAPSULE_SURFACE_BG`] (or [`DEFAULT_CAPSULE_SURFACE_ALT_BG`] when `alt_surface`).
+/// - When `capsule_active` is `false` (legacy mode):
+///   `instance.bg` -> (`globals.inherit_colors` ? `inherited.bg` : `None`) ->
+///   `outer_bar_bg(globals)` -> `globals.bg`.
+#[must_use]
+pub fn resolve_element_bg(
     instance: &WidgetInstance,
     globals: &GlobalConfig,
     inherited: InheritedColors,
+    capsule_active: bool,
+    alt_surface: bool,
 ) -> Option<ColorSpec> {
+    if !capsule_active {
+        return instance
+            .bg
+            .or_else(|| globals.inherit_colors.then_some(inherited.bg).flatten())
+            .or_else(|| outer_bar_bg(globals))
+            .or(globals.bg);
+    }
+
+    let palette_surface = globals.palette.as_ref().and_then(|palette| {
+        if alt_surface {
+            palette.surface_alt.or(palette.surface)
+        } else {
+            palette.surface
+        }
+    });
+    let default_surface = if alt_surface {
+        DEFAULT_CAPSULE_SURFACE_ALT_BG
+    } else {
+        DEFAULT_CAPSULE_SURFACE_BG
+    };
+
     instance
         .bg
         .or_else(|| globals.inherit_colors.then_some(inherited.bg).flatten())
-        .or_else(|| outer_bar_bg(globals))
         .or(globals.bg)
+        .or(palette_surface)
+        .or(Some(default_surface))
 }
 
 /// Resolves the base [`ResolvedStyle`] for a widget container using palette `ctx`
@@ -222,7 +295,13 @@ pub fn resolve_widget_base_style_with_context(
                 .and_then(|p| palette_primary_fg(p, ctx))
         })
         .or(globals.fg);
-    let bg = resolve_inherited_or_override_bg(instance, globals, inherited);
+    let bg = resolve_element_bg(
+        instance,
+        globals,
+        inherited,
+        ctx.capsule_active,
+        ctx.alt_surface,
+    );
     let bold = instance.bold.unwrap_or(globals.global_bold);
     let dim = instance.dim.unwrap_or(false);
 
@@ -291,7 +370,13 @@ pub fn resolve_span_style_with_context(
         })
         .or(globals.fg);
 
-    let bg = resolve_inherited_or_override_bg(instance, globals, inherited);
+    let bg = resolve_element_bg(
+        instance,
+        globals,
+        inherited,
+        ctx.capsule_active,
+        ctx.alt_surface,
+    );
 
     let bold = instance
         .bold
@@ -331,19 +416,24 @@ pub fn resolve_span_style(
     )
 }
 
-/// Resolves the [`ResolvedStyle`] applied to default line separators derived from `globals`.
-///
-/// Precedence:
-/// - `fg`: `palette.separator` -> `palette.muted` -> `palette.fg` -> `globals.fg`
-/// - `bg`: (`globals.use_theme_bg` ? `palette.bg` : `None`) -> `globals.bg`
+/// Resolves the [`ResolvedStyle`] applied to default line separators derived from `globals`,
+/// isolating separator background strictly to `outer_bar_bg(globals)` when `capsule_mode` is
+/// active while preserving legacy `outer_bar_bg(globals).or(globals.bg)` when inactive.
 #[must_use]
-pub fn resolve_separator_style(globals: &GlobalConfig) -> ResolvedStyle {
+pub fn resolve_separator_style_for_capsule_mode(
+    globals: &GlobalConfig,
+    capsule_mode: bool,
+) -> ResolvedStyle {
     let fg = globals
         .palette
         .as_ref()
         .and_then(|p| p.separator.or(p.muted).or(p.fg))
         .or(globals.fg);
-    let bg = outer_bar_bg(globals).or(globals.bg);
+    let bg = if capsule_mode {
+        outer_bar_bg(globals)
+    } else {
+        outer_bar_bg(globals).or(globals.bg)
+    };
 
     ResolvedStyle {
         fg,
@@ -351,6 +441,17 @@ pub fn resolve_separator_style(globals: &GlobalConfig) -> ResolvedStyle {
         bold: globals.global_bold,
         dim: false,
     }
+}
+
+/// Resolves the [`ResolvedStyle`] applied to default line separators derived from `globals` in
+/// legacy (non-capsule) mode.
+///
+/// Precedence:
+/// - `fg`: `palette.separator` -> `palette.muted` -> `palette.fg` -> `globals.fg`
+/// - `bg`: (`globals.use_theme_bg` ? `palette.bg` : `None`) -> `globals.bg`
+#[must_use]
+pub fn resolve_separator_style(globals: &GlobalConfig) -> ResolvedStyle {
+    resolve_separator_style_for_capsule_mode(globals, false)
 }
 
 /// Returns the effective [`MergeMode`] for `instance`, defaulting to [`MergeMode::Off`].
@@ -857,6 +958,167 @@ mod tests {
             )
             .bg,
             None
+        );
+    }
+
+    #[test]
+    fn is_capsule_mode_active_covers_all_join_and_fill_combinations() {
+        let mut globals = GlobalConfig::default();
+        assert_eq!(globals.capsule_fill, CapsuleFillMode::Auto);
+        assert_eq!(globals.cap_join, CapJoinMode::Standalone);
+        assert!(!is_capsule_mode_active(&globals, false));
+        assert!(is_capsule_mode_active(&globals, true));
+
+        globals.capsule_fill = CapsuleFillMode::On;
+        assert!(is_capsule_mode_active(&globals, false));
+        assert!(is_capsule_mode_active(&globals, true));
+
+        globals.capsule_fill = CapsuleFillMode::Off;
+        assert!(!is_capsule_mode_active(&globals, false));
+        assert!(!is_capsule_mode_active(&globals, true));
+
+        // CapJoinMode::Chained always activates capsule mode even if capsule_fill == Off
+        globals.cap_join = CapJoinMode::Chained;
+        assert!(is_capsule_mode_active(&globals, false));
+        assert!(is_capsule_mode_active(&globals, true));
+    }
+
+    #[test]
+    fn resolve_element_bg_and_separator_isolation_in_capsule_vs_legacy_mode() {
+        let palette_bg = ColorSpec::Rgb {
+            r: 0x1e,
+            g: 0x1e,
+            b: 0x2e,
+        };
+        let surface = ColorSpec::Rgb {
+            r: 0x31,
+            g: 0x32,
+            b: 0x44,
+        };
+        let surface_alt = ColorSpec::Rgb {
+            r: 0x45,
+            g: 0x47,
+            b: 0x5a,
+        };
+        let mut palette = sample_palette();
+        palette.bg = Some(palette_bg);
+        palette.surface = Some(surface);
+        palette.surface_alt = Some(surface_alt);
+
+        let mut globals = GlobalConfig {
+            palette: Some(palette),
+            use_theme_bg: false,
+            ..GlobalConfig::default()
+        };
+        let inst = WidgetInstance::new("model");
+        let inherited = InheritedColors::new(None, Some(ColorSpec::Basic(BasicColor::Blue)));
+
+        // Active capsule mode without globals.bg uses palette.surface / surface_alt
+        assert_eq!(
+            resolve_element_bg(&inst, &globals, InheritedColors::default(), true, false),
+            Some(surface)
+        );
+        assert_eq!(
+            resolve_element_bg(&inst, &globals, InheritedColors::default(), true, true),
+            Some(surface_alt)
+        );
+
+        // Even with use_theme_bg = true, globals.bg wins for element bodies in capsule mode,
+        // while separators stay isolated strictly on outer_bar_bg (palette.bg).
+        globals.use_theme_bg = true;
+        globals.bg = Some(ColorSpec::Basic(BasicColor::Magenta));
+        assert_eq!(
+            resolve_element_bg(&inst, &globals, InheritedColors::default(), true, false),
+            Some(ColorSpec::Basic(BasicColor::Magenta))
+        );
+        assert_eq!(
+            resolve_separator_style_for_capsule_mode(&globals, true).bg,
+            Some(palette_bg)
+        );
+
+        // With use_theme_bg = false and globals.bg set, capsule separators stay transparent (None)
+        // whereas legacy separators still inherit globals.bg.
+        globals.use_theme_bg = false;
+        assert_eq!(
+            resolve_separator_style_for_capsule_mode(&globals, true).bg,
+            None
+        );
+        assert_eq!(
+            resolve_separator_style_for_capsule_mode(&globals, false).bg,
+            Some(ColorSpec::Basic(BasicColor::Magenta))
+        );
+
+        // Precedence: instance.bg > inherited.bg (when inherit_colors) > globals.bg > palette.surface
+        globals.inherit_colors = true;
+        assert_eq!(
+            resolve_element_bg(&inst, &globals, inherited, true, false),
+            Some(ColorSpec::Basic(BasicColor::Blue))
+        );
+        let mut explicit_inst = inst.clone();
+        explicit_inst.bg = Some(ColorSpec::Basic(BasicColor::Cyan));
+        assert_eq!(
+            resolve_element_bg(&explicit_inst, &globals, inherited, true, false),
+            Some(ColorSpec::Basic(BasicColor::Cyan))
+        );
+
+        // Partial palette with surface only falls back alt_surface -> surface
+        let partial_globals = GlobalConfig {
+            palette: Some(ThemePalette {
+                surface: Some(surface),
+                ..ThemePalette::default()
+            }),
+            ..GlobalConfig::default()
+        };
+        assert_eq!(
+            resolve_element_bg(&inst, &partial_globals, InheritedColors::default(), true, true),
+            Some(surface)
+        );
+
+        // No palette -> neutral Ansi256(237) / Ansi256(239) fallback
+        let bare_globals = GlobalConfig::default();
+        assert_eq!(
+            resolve_element_bg(&inst, &bare_globals, InheritedColors::default(), true, false),
+            Some(DEFAULT_CAPSULE_SURFACE_BG)
+        );
+        assert_eq!(
+            resolve_element_bg(&inst, &bare_globals, InheritedColors::default(), true, true),
+            Some(DEFAULT_CAPSULE_SURFACE_ALT_BG)
+        );
+
+        // SpanStyleContext::with_capsule_surface flows through widget base and span style resolution
+        let base_ctx = SpanStyleContext::new("model", None, Severity::Normal);
+        assert!(!base_ctx.capsule_active);
+        assert!(!base_ctx.alt_surface);
+        let capsule_ctx = base_ctx.with_capsule_surface(true, true);
+        assert!(capsule_ctx.capsule_active);
+        assert!(capsule_ctx.alt_surface);
+
+        let span = OutputSpan::value("sonnet");
+        let palette_globals = GlobalConfig {
+            palette: globals.palette.clone(),
+            use_theme_bg: true,
+            ..GlobalConfig::default()
+        };
+        assert_eq!(
+            resolve_widget_base_style_with_context(
+                &inst,
+                &palette_globals,
+                InheritedColors::default(),
+                capsule_ctx,
+            )
+            .bg,
+            Some(surface_alt)
+        );
+        assert_eq!(
+            resolve_span_style_with_context(
+                &span,
+                &inst,
+                &palette_globals,
+                InheritedColors::default(),
+                capsule_ctx,
+            )
+            .bg,
+            Some(surface_alt)
         );
     }
 }
