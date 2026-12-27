@@ -576,7 +576,8 @@ fn settings_modal_isolates_keyboard_clicks_scroll_and_v2_readonly_slots() {
     );
     assert_eq!(app.config.globals.default_padding.left, before_pad + 1);
 
-    // Jump to bottom and activate v2 Gradient (E4) & Powerline (E8) rows -> visible and non-mutating.
+    // Jump to bottom and activate v2 Gradient (E4) row -> visible and non-mutating;
+    // superseded Powerline (E8) placeholder is no longer shown in Settings.
     let before_cfg = app.config.clone();
     let v2_buf = run_headless_events(
         &mut app,
@@ -584,15 +585,13 @@ fn settings_modal_isolates_keyboard_clicks_scroll_and_v2_readonly_slots() {
         35,
         &[
             key(KeyCode::Char('G')), // ActionClose
-            key(KeyCode::Char('k')), // Powerline (E8)
-            key(KeyCode::Enter),
             key(KeyCode::Char('k')), // Gradient (E4)
             key(KeyCode::Enter),
         ],
     );
     let v2_text = harness::buffer_text(&v2_buf);
     assert!(v2_text.contains("Gradient (E4)"));
-    assert!(v2_text.contains("Powerline (E8)"));
+    assert!(!v2_text.contains("Powerline (E8)"));
     assert!(v2_text.contains("Coming in v2 (read-only)"));
     assert_eq!(app.config, before_cfg);
 }
