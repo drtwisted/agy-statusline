@@ -531,7 +531,10 @@ fn theme_import_custom_command_safety_gate_defaults_to_cancel_and_blocks_until_c
         ],
     );
     assert!(matches!(app.dialogs.active, ActiveDialog::None));
-    assert!(preset_dest.exists(), "preset must be saved after confirmation");
+    assert!(
+        preset_dest.exists(),
+        "preset must be saved after confirmation"
+    );
     assert_ne!(app.config, original_config);
     assert_eq!(
         app.themes.catalog.presets[app.themes.selected_preset].id,

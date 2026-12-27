@@ -142,11 +142,21 @@ fn symbol_picker_smart_default_tabs_and_nerd_font_off_pua_free_parity_across_vie
         );
 
         // Zero square-bracket chrome on modal border, tab bar, and footer action buttons.
-        let top_border = rect_text(&buf_on, Rect::new(modal_on.x, modal_on.y, modal_on.width, 1));
+        let top_border = rect_text(
+            &buf_on,
+            Rect::new(modal_on.x, modal_on.y, modal_on.width, 1),
+        );
         assert!(!top_border.contains("[× Close]"));
         let footer_y = modal_on.bottom().saturating_sub(2);
         let footer_row = rect_text(&buf_on, Rect::new(modal_on.x, footer_y, modal_on.width, 1));
-        for forbidden in ["[Default]", "[None]", "[Apply]", "[Cancel]", "[Def]", "[Esc]"] {
+        for forbidden in [
+            "[Default]",
+            "[None]",
+            "[Apply]",
+            "[Cancel]",
+            "[Def]",
+            "[Esc]",
+        ] {
             assert!(
                 !footer_row.contains(forbidden),
                 "found square-bracket chrome {forbidden} at {w}x{h}"
@@ -278,10 +288,7 @@ fn symbol_picker_live_staging_single_undo_cancel_and_fixed_slot_footer_buttons()
         app.effective_preview_config().lines[0].widgets[0].start_cap,
         staged
     );
-    assert_eq!(
-        app.config.lines[0].widgets[0].start_cap,
-        original_start_cap
-    );
+    assert_eq!(app.config.lines[0].widgets[0].start_cap, original_start_cap);
     assert!(!app.is_dirty());
     assert!(!app.history.can_undo());
 
@@ -295,10 +302,7 @@ fn symbol_picker_live_staging_single_undo_cancel_and_fixed_slot_footer_buttons()
 
     // Single Ctrl+Z reverts completely.
     let _ = run_headless_events(&mut app, 120, 35, &[ctrl_key('z')]);
-    assert_eq!(
-        app.config.lines[0].widgets[0].start_cap,
-        original_start_cap
-    );
+    assert_eq!(app.config.lines[0].widgets[0].start_cap, original_start_cap);
     assert!(!app.history.can_undo());
 
     // Open again, preview a change, then cancel via Esc -> zero history entries, original restored.
@@ -309,17 +313,9 @@ fn symbol_picker_live_staging_single_undo_cancel_and_fixed_slot_footer_buttons()
         },
         original_start_cap.clone(),
     );
-    let _ = run_headless_events(
-        &mut app,
-        120,
-        35,
-        &[key(KeyCode::Right), key(KeyCode::Esc)],
-    );
+    let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Right), key(KeyCode::Esc)]);
     assert!(!app.symbol_picker.open);
-    assert_eq!(
-        app.config.lines[0].widgets[0].start_cap,
-        original_start_cap
-    );
+    assert_eq!(app.config.lines[0].widgets[0].start_cap, original_start_cap);
     assert_eq!(
         app.effective_preview_config().lines[0].widgets[0].start_cap,
         original_start_cap
@@ -369,7 +365,10 @@ fn symbol_picker_search_custom_default_none_and_mouse_interactions() {
     let def_r = app.symbol_picker.layout_rects.default_rect;
     let _ = run_headless_events(&mut app, 120, 35, &[click_rect_center(none_r)]);
     assert_eq!(app.symbol_picker.staged_value, None);
-    assert_eq!(app.effective_preview_config().globals.default_separator, None);
+    assert_eq!(
+        app.effective_preview_config().globals.default_separator,
+        None
+    );
 
     let _ = run_headless_events(&mut app, 120, 35, &[click_rect_center(def_r)]);
     assert_eq!(

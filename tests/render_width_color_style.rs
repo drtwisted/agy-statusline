@@ -792,13 +792,12 @@ fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes()
                             .end_cap
                             .as_deref()
                             .is_some_and(contains_solid_cap_glyph);
-                    let has_capsule_surface =
-                        is_capsule_mode_active(&cfg.globals, has_solid_caps)
-                            || cfg
-                                .lines
-                                .iter()
-                                .flat_map(|line| line.widgets.iter())
-                                .any(|w| w.bg.is_some());
+                    let has_capsule_surface = is_capsule_mode_active(&cfg.globals, has_solid_caps)
+                        || cfg
+                            .lines
+                            .iter()
+                            .flat_map(|line| line.widgets.iter())
+                            .any(|w| w.bg.is_some());
                     if !use_theme_bg && !has_capsule_surface {
                         assert!(
                             !full_ansi.contains(";48;") && !full_ansi.contains("[48;"),
@@ -814,8 +813,8 @@ fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes()
                             assert!(line.styled_runs.iter().all(|r| r.bg.is_none()));
                         }
                     } else if !use_theme_bg && has_capsule_surface {
-                        let down_palette_bg = downsample_color(bg, resolved_level)
-                            .expect("downsampled palette bg");
+                        let down_palette_bg =
+                            downsample_color(bg, resolved_level).expect("downsampled palette bg");
                         let is_chained = cfg.globals.cap_join == CapJoinMode::Chained;
                         // Capsule/Powerline surfaces stay filled while outer bar palette bg stays unpainted.
                         for line in &rendered.lines {
@@ -1076,7 +1075,10 @@ fn pilled_themes_verify_contrast_downsampling_mirroring_and_nerd_font_off_zero_p
 
                     if nf_mode == NerdFontMode::Off {
                         assert!(
-                            !line.plain.chars().any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')),
+                            !line
+                                .plain
+                                .chars()
+                                .any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')),
                             "NerdFontMode::Off emitted BMP PUA for '{id}': {:?}",
                             line.plain
                         );
@@ -1233,7 +1235,13 @@ fn capsule_surface_resolution_and_separator_isolation_across_dark_light_palettes
     let bare_globals = GlobalConfig::default();
     let inst = WidgetInstance::new("model");
     assert_eq!(
-        resolve_element_bg(&inst, &bare_globals, InheritedColors::default(), true, false),
+        resolve_element_bg(
+            &inst,
+            &bare_globals,
+            InheritedColors::default(),
+            true,
+            false
+        ),
         Some(DEFAULT_CAPSULE_SURFACE_BG)
     );
     assert_eq!(
@@ -1435,7 +1443,12 @@ fn outward_pills_inward_cutout_ribbons_parallelograms_mirror_and_nerd_font_off_p
                         }
                     )
                 );
-                assert!(!degraded.text.chars().any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')));
+                assert!(
+                    !degraded
+                        .text
+                        .chars()
+                        .any(|c| matches!(c, '\u{e000}'..='\u{f8ff}'))
+                );
             }
         }
     }

@@ -15,7 +15,6 @@ use crate::config::{
 use crate::render::display_width_plain;
 use crate::tui::app::{TextCapture, WorkbenchApp, WorkbenchSection, WorkbenchTab};
 use crate::tui::color_picker::ColorPickerTarget;
-use crate::tui::symbol_picker::{CapSide, SymbolPickerTarget};
 use crate::tui::interaction::{
     duplicate_bar_widget, duplicate_title_widget, place_gallery_widget_on_bar,
     place_gallery_widget_on_title, remove_bar_widget, remove_title_widget,
@@ -26,6 +25,7 @@ use crate::tui::style::{
     semantic_check_circle_span, semantic_switch_spans, semantic_tri_bool_span, split_form_row_line,
     stepper_text,
 };
+use crate::tui::symbol_picker::{CapSide, SymbolPickerTarget};
 use crate::widgets::{
     EnumVariant, OptionBag, OptionDefault, OptionKind, WidgetDescriptor, WidgetRegistry,
 };
@@ -834,9 +834,13 @@ pub fn apply_inspector_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize)
             default,
         } => {
             if delta == 0 {
-                let current = resolve_inspected_instance(&app.inspector, &app.config).and_then(
-                    |inst| inst.options.get(key).and_then(Value::as_str).map(str::to_owned),
-                );
+                let current =
+                    resolve_inspected_instance(&app.inspector, &app.config).and_then(|inst| {
+                        inst.options
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
                 app.open_symbol_picker(
                     SymbolPickerTarget::InspectorOptionGlyph {
                         key: key.to_owned(),
@@ -910,13 +914,7 @@ pub fn apply_inspector_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize)
             }
             let current = resolve_inspected_instance(&app.inspector, &app.config)
                 .and_then(|inst| get_color_slot(inst, &slot));
-            app.open_color_picker(
-                ColorPickerTarget::Inspector {
-                    slot,
-                    title: label,
-                },
-                current,
-            );
+            app.open_color_picker(ColorPickerTarget::Inspector { slot, title: label }, current);
             false
         }
         InspectorRow::CommonLabel => {
@@ -1170,10 +1168,12 @@ pub fn clear_inspector_color_row(app: &mut WorkbenchApp, row_idx: usize) -> bool
 pub fn clear_inspector_symbol_row(app: &mut WorkbenchApp, row_idx: usize) -> bool {
     let rows = build_inspector_rows(app);
     match rows.get(row_idx).cloned() {
-        Some(InspectorRow::CommonCap { side, .. }) => mutate_inspected_widget(app, |inst| match side {
-            CapSide::Start => inst.start_cap = None,
-            CapSide::End => inst.end_cap = None,
-        }),
+        Some(InspectorRow::CommonCap { side, .. }) => {
+            mutate_inspected_widget(app, |inst| match side {
+                CapSide::Start => inst.start_cap = None,
+                CapSide::End => inst.end_cap = None,
+            })
+        }
         Some(InspectorRow::CommonSeparator) => mutate_inspected_widget(app, |inst| {
             inst.separator = None;
         }),
@@ -1934,7 +1934,10 @@ fn format_inspector_row(
             let val = if editing {
                 format!("{}_", app.text_buffer)
             } else if *key == "icon" {
-                match instance.map(icon_option_state).unwrap_or(IconOptionState::Default) {
+                match instance
+                    .map(icon_option_state)
+                    .unwrap_or(IconOptionState::Default)
+                {
                     IconOptionState::Default => {
                         let default_glyph = if app.resolved_nerd_font() {
                             instance.and_then(|inst| {
@@ -2424,7 +2427,9 @@ where
 /// guaranteeing zero BMP PUA (`U+E000..=U+F8FF`) codepoints when `nerd_font` is `false`.
 #[must_use]
 pub(crate) fn format_symbol_display(value: &str, nerd_font: bool) -> String {
-    let has_pua = value.chars().any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}'));
+    let has_pua = value
+        .chars()
+        .any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}'));
     if nerd_font || !has_pua {
         return value.to_owned();
     }
@@ -2499,7 +2504,10 @@ pub(crate) fn format_compact_color_row(
             format!("{} ", icons.swatch_dot),
             Style::default().fg(Color::DarkGray),
         ));
-        control_spans.push(Span::styled("Inherit", Style::default().fg(Color::DarkGray)));
+        control_spans.push(Span::styled(
+            "Inherit",
+            Style::default().fg(Color::DarkGray),
+        ));
     }
 
     control_spans.push(Span::raw("  "));
@@ -3085,11 +3093,20 @@ mod tests {
             let text = line_text(rendered);
             if selected {
                 assert!(text.starts_with("▸ label "), "got: {text:?}");
-                assert!(!text.contains('·'), "selected row must omit leaders: {text:?}");
+                assert!(
+                    !text.contains('·'),
+                    "selected row must omit leaders: {text:?}"
+                );
             } else {
                 assert!(text.starts_with("  label "), "got: {text:?}");
-                assert!(!text.contains("label:"), "must omit trailing colon: {text:?}");
-                assert!(text.contains('·'), "unselected row must have dot leaders: {text:?}");
+                assert!(
+                    !text.contains("label:"),
+                    "must omit trailing colon: {text:?}"
+                );
+                assert!(
+                    text.contains('·'),
+                    "unselected row must have dot leaders: {text:?}"
+                );
             }
             assert!(
                 text.ends_with(expected_val),
@@ -3554,12 +3571,22 @@ mod tests {
         // Medium pane (46x9, 6..=9): preview_h=3, footer_h=2 -> vis_rows=4.
         let _med_buf = render_at(&mut app, 46, 9);
         assert_eq!(app.inspector.last_visible_rows, 4);
-        assert!(app.inspector.row_rects.iter().all(|(_, r)| r.y >= 3 && r.bottom() <= 7));
+        assert!(
+            app.inspector
+                .row_rects
+                .iter()
+                .all(|(_, r)| r.y >= 3 && r.bottom() <= 7)
+        );
 
         // Compact pane (46x6, 6..=7): preview_h=3, footer_h=1 -> vis_rows=2.
         let _compact_buf = render_at(&mut app, 46, 6);
         assert_eq!(app.inspector.last_visible_rows, 2);
-        assert!(app.inspector.row_rects.iter().all(|(_, r)| r.y >= 3 && r.bottom() <= 5));
+        assert!(
+            app.inspector
+                .row_rects
+                .iter()
+                .all(|(_, r)| r.y >= 3 && r.bottom() <= 5)
+        );
 
         // Ultra-short pane (46x5, <6): footer_h=0, vis_rows=3, no footer rendered.
         let short_buf = render_at(&mut app, 46, 5);
@@ -3718,7 +3745,9 @@ mod tests {
         // Initial omitted state -> Default (<glyph>) when Nerd Font is On, Default when Off.
         assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
         let default_nf = render_icon_row(&app, icon_idx);
-        assert!(default_nf.starts_with("  Icon ") && default_nf.ends_with("‹ Default (\u{f135}) ›"));
+        assert!(
+            default_nf.starts_with("  Icon ") && default_nf.ends_with("‹ Default (\u{f135}) ›")
+        );
         let hint = inspector_row_hint(
             &rows[icon_idx],
             Some(&app.config.lines[0].widgets[0]),
@@ -3839,7 +3868,11 @@ mod tests {
         app.text_capture = TextCapture::InspectorText { row_index: sym_idx };
         app.text_buffer.clear();
         assert!(commit_text_capture(&mut app));
-        assert!(!app.config.lines[0].widgets[2].options.contains_key("symbol"));
+        assert!(
+            !app.config.lines[0].widgets[2]
+                .options
+                .contains_key("symbol")
+        );
         let sym_hint = inspector_row_hint(
             &sym_rows[sym_idx],
             Some(&app.config.lines[0].widgets[2]),
@@ -3896,8 +3929,7 @@ mod tests {
             None
         );
         assert_eq!(
-            app.inspector
-                .hit_test_row(add_line_rect.x, add_line_rect.y),
+            app.inspector.hit_test_row(add_line_rect.x, add_line_rect.y),
             Some(add_line_idx)
         );
 
@@ -3993,7 +4025,10 @@ mod tests {
         let tri_inherit_text = line_text(&tri_inherit);
         assert!(tri_inherit_text.starts_with("  bold ") && tri_inherit_text.ends_with("◐ Inherit"));
         assert!(tri_inherit_text.contains('·'));
-        assert_eq!(tri_inherit.spans.last().unwrap().style.fg, Some(Color::Gray));
+        assert_eq!(
+            tri_inherit.spans.last().unwrap().style.fg,
+            Some(Color::Gray)
+        );
 
         app.inspector.draft_widget.bold = Some(true);
         let tri_on = format_inspector_row(
@@ -4060,7 +4095,10 @@ mod tests {
                 && hide_checked_text.ends_with('◉'),
             "got: {hide_checked_text:?}"
         );
-        assert_eq!(hide_checked.spans.last().unwrap().style.fg, Some(Color::Green));
+        assert_eq!(
+            hide_checked.spans.last().unwrap().style.fg,
+            Some(Color::Green)
+        );
         app.inspector.draft_widget.hide_when.clear();
         let hide_unchecked = format_inspector_row(
             &rows[hide_idx],
@@ -4100,7 +4138,10 @@ mod tests {
             40,
         );
         let ms_text = line_text(&ms_line);
-        assert!(ms_text.ends_with('◉') || ms_text.ends_with('○'), "got: {ms_text:?}");
+        assert!(
+            ms_text.ends_with('◉') || ms_text.ends_with('○'),
+            "got: {ms_text:?}"
+        );
 
         // 7. Placed bar widget: ActionDuplicateBarWidget, ActionRemoveBarWidget, CommonLabelReset exact rects.
         app.config.lines[0].widgets = vec![WidgetInstance::new(widget_ids::CONTEXT_WINDOW)];
@@ -4163,7 +4204,11 @@ mod tests {
         );
 
         // Clicking the Duplicate pill triggers duplication; clicking outside does not.
-        assert!(!handle_inspector_click(&mut app, dup_rect.right(), dup_rect.y));
+        assert!(!handle_inspector_click(
+            &mut app,
+            dup_rect.right(),
+            dup_rect.y
+        ));
         assert_eq!(app.config.lines[0].widgets.len(), 1);
         assert!(handle_inspector_click(&mut app, dup_rect.x, dup_rect.y));
         assert_eq!(app.config.lines[0].widgets.len(), 2);

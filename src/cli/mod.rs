@@ -762,9 +762,7 @@ fn dispatch_subcommand<R: Read, W: Write, E: Write>(
         Command::Preview(args) => {
             preview::run_preview(&args, cli_config, env, stdin, stdout, stderr)
         }
-        Command::Theme(args) => {
-            theme_cmd::run_theme(&args, cli_config, env, stdin, stdout, stderr)
-        }
+        Command::Theme(args) => theme_cmd::run_theme(&args, cli_config, env, stdin, stdout, stderr),
         Command::Caps(args) => caps_cmd::run_caps(&args, cli_config, env, stdout, stderr),
         Command::Doctor(args) => doctor::run_doctor(&args, cli_config, env, stdout, stderr),
     }
@@ -1256,7 +1254,15 @@ mod tests {
                 "/tmp/p.json",
             ],
             vec!["agy-statusline", "caps", "--unknown-flag"],
-            vec!["agy-statusline", "caps", "set", "--single", "x", "--start", "y"],
+            vec![
+                "agy-statusline",
+                "caps",
+                "set",
+                "--single",
+                "x",
+                "--start",
+                "y",
+            ],
             vec!["agy-statusline", "doctor", "--unknown-flag"],
         ] {
             let mut stdout = Vec::new();

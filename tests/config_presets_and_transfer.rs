@@ -155,10 +155,7 @@ fn thirtyone_builtin_presets_are_canonical_and_deterministic() {
         PaddingSpec::uniform(1)
     );
     assert_eq!(powerline.visual_globals.default_separator, None);
-    assert_eq!(
-        powerline.visual_globals.capsule_fill,
-        CapsuleFillMode::Auto
-    );
+    assert_eq!(powerline.visual_globals.capsule_fill, CapsuleFillMode::Auto);
     assert!(
         powerline
             .lines
@@ -670,10 +667,7 @@ fn orthogonal_powerline_nerd_font_and_compound_showcases_compose_cleanly() {
         with_powerline.config.globals.end_cap.as_deref(),
         Some("\u{e0b0}")
     );
-    assert_eq!(
-        with_powerline.config.globals.cap_join,
-        CapJoinMode::Chained
-    );
+    assert_eq!(with_powerline.config.globals.cap_join, CapJoinMode::Chained);
     assert_eq!(with_powerline.config.globals.palette, expected_palette);
     assert!(
         with_powerline
@@ -882,15 +876,9 @@ fn orthogonal_layout_and_color_preset_composition_preserves_user_preferences() {
         &shaped_color,
         PresetApplyOptions::default(),
     );
-    assert_eq!(
-        shaped_both.config.globals.capsule_fill,
-        CapsuleFillMode::On
-    );
+    assert_eq!(shaped_both.config.globals.capsule_fill, CapsuleFillMode::On);
     assert_eq!(shaped_both.config.globals.cap_join, CapJoinMode::Chained);
-    assert_eq!(
-        shaped_both.config.globals.center_mode,
-        CenterMode::Mirror
-    );
+    assert_eq!(shaped_both.config.globals.center_mode, CenterMode::Mirror);
     assert_eq!(
         shaped_both
             .config
@@ -919,7 +907,10 @@ fn orthogonal_layout_and_color_preset_composition_preserves_user_preferences() {
     );
     assert!(shaped_both.config.globals.use_theme_bg);
     assert_eq!(shaped_both.config.globals.nerd_font, NerdFontMode::On);
-    assert_eq!(shaped_both.config.globals.color_level, ColorLevel::Truecolor);
+    assert_eq!(
+        shaped_both.config.globals.color_level,
+        ColorLevel::Truecolor
+    );
 }
 
 #[test]
@@ -1179,7 +1170,8 @@ fn surface_backed_pilled_and_powerline_compose_with_all_color_palettes_and_new_w
         .with_terminal_width(180);
 
     // Unstyled `pilled` (no palette) falls back to neutral Ansi256(237) even for a newly added widget.
-    let mut unstyled_pilled = apply_preset(&Config::default(), pilled, PresetApplyOptions::default()).config;
+    let mut unstyled_pilled =
+        apply_preset(&Config::default(), pilled, PresetApplyOptions::default()).config;
     let mut new_widget = WidgetInstance::new(widget_ids::CUSTOM_TEXT);
     new_widget.options.insert("text".to_owned(), json!("NEW"));
     unstyled_pilled.lines[0].widgets.push(new_widget.clone());
@@ -1198,13 +1190,16 @@ fn surface_backed_pilled_and_powerline_compose_with_all_color_palettes_and_new_w
     assert_eq!(new_run.bg, Some(DEFAULT_CAPSULE_SURFACE_BG));
 
     // Unstyled `powerline` (no palette) falls back to neutral Ansi256(237) / Ansi256(239).
-    let mut unstyled_pl = apply_preset(&Config::default(), powerline, PresetApplyOptions::default()).config;
+    let mut unstyled_pl =
+        apply_preset(&Config::default(), powerline, PresetApplyOptions::default()).config;
     unstyled_pl.lines[0].widgets.push(new_widget.clone());
     let rendered_unstyled_pl = engine.render_status_line(&unstyled_pl, &ctx, &opts);
     let pl_bgs: Vec<ColorSpec> = rendered_unstyled_pl.lines[0]
         .styled_runs
         .iter()
-        .filter(|r| r.text.contains("WORKING") || r.text.contains("/Users/") || r.text.contains("NEW"))
+        .filter(|r| {
+            r.text.contains("WORKING") || r.text.contains("/Users/") || r.text.contains("NEW")
+        })
         .filter_map(|r| r.bg)
         .collect();
     assert!(pl_bgs.contains(&DEFAULT_CAPSULE_SURFACE_BG));

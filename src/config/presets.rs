@@ -1226,16 +1226,16 @@ mod tests {
         assert!(powerline.tags.iter().any(|t| t == "nerd-font"));
         assert_eq!(powerline.visual_globals.cap_join, CapJoinMode::Chained);
         assert_eq!(powerline.visual_globals.start_cap, None);
-        assert_eq!(powerline.visual_globals.end_cap.as_deref(), Some("\u{e0b0}"));
+        assert_eq!(
+            powerline.visual_globals.end_cap.as_deref(),
+            Some("\u{e0b0}")
+        );
         assert_eq!(
             powerline.visual_globals.default_padding,
             PaddingSpec::uniform(1)
         );
         assert_eq!(powerline.visual_globals.default_separator, None);
-        assert_eq!(
-            powerline.visual_globals.capsule_fill,
-            CapsuleFillMode::Auto
-        );
+        assert_eq!(powerline.visual_globals.capsule_fill, CapsuleFillMode::Auto);
         assert!(
             powerline
                 .lines
@@ -1270,8 +1270,14 @@ mod tests {
         assert!(pilled.tags.iter().any(|t| t == "nerd-font"));
         assert_eq!(pilled.visual_globals.start_cap.as_deref(), Some("\u{e0b6}"));
         assert_eq!(pilled.visual_globals.end_cap.as_deref(), Some("\u{e0b4}"));
-        assert_eq!(pilled.visual_globals.default_separator.as_deref(), Some(" "));
-        assert_eq!(pilled.visual_globals.default_padding, PaddingSpec::uniform(0));
+        assert_eq!(
+            pilled.visual_globals.default_separator.as_deref(),
+            Some(" ")
+        );
+        assert_eq!(
+            pilled.visual_globals.default_padding,
+            PaddingSpec::uniform(0)
+        );
         assert_eq!(pilled.visual_globals.center_mode, CenterMode::Off);
         assert_eq!(pilled.visual_globals.capsule_fill, CapsuleFillMode::Auto);
         assert_eq!(pilled.visual_globals.cap_join, CapJoinMode::Standalone);
@@ -1381,8 +1387,14 @@ mod tests {
             assert_eq!(preset.visual_globals.center_mode, center_mode);
             assert_eq!(preset.visual_globals.start_cap.as_deref(), Some(start_cap));
             assert_eq!(preset.visual_globals.end_cap.as_deref(), Some(end_cap));
-            assert_eq!(preset.visual_globals.default_separator.as_deref(), Some(" "));
-            assert_eq!(preset.visual_globals.default_padding, PaddingSpec::uniform(0));
+            assert_eq!(
+                preset.visual_globals.default_separator.as_deref(),
+                Some(" ")
+            );
+            assert_eq!(
+                preset.visual_globals.default_padding,
+                PaddingSpec::uniform(0)
+            );
             assert_eq!(preset.visual_globals.capsule_fill, CapsuleFillMode::Auto);
             assert_eq!(preset.visual_globals.cap_join, CapJoinMode::Standalone);
             assert_eq!(preset.visual_globals.palette, Some(expected_palette));
@@ -2028,10 +2040,19 @@ mod tests {
 
         // Apply Layout first, then Color.
         let after_layout = apply_preset(&base, &layout_preset, PresetApplyOptions::default());
-        assert_eq!(after_layout.config.globals.start_cap.as_deref(), Some("\u{e0b6}"));
-        assert_eq!(after_layout.config.globals.end_cap.as_deref(), Some("\u{e0b4}"));
+        assert_eq!(
+            after_layout.config.globals.start_cap.as_deref(),
+            Some("\u{e0b6}")
+        );
+        assert_eq!(
+            after_layout.config.globals.end_cap.as_deref(),
+            Some("\u{e0b4}")
+        );
         assert_eq!(after_layout.config.globals.center_mode, CenterMode::Mirror);
-        assert_eq!(after_layout.config.globals.capsule_fill, CapsuleFillMode::On);
+        assert_eq!(
+            after_layout.config.globals.capsule_fill,
+            CapsuleFillMode::On
+        );
         assert_eq!(after_layout.config.globals.cap_join, CapJoinMode::Chained);
         assert_eq!(after_layout.config.globals.start_cap_fg, None);
         assert_eq!(after_layout.config.globals.end_cap_fg, None);
@@ -2101,10 +2122,7 @@ mod tests {
             after_color.config.globals.capsule_fill,
             CapsuleFillMode::Auto
         );
-        assert_eq!(
-            after_color.config.globals.cap_join,
-            CapJoinMode::Standalone
-        );
+        assert_eq!(after_color.config.globals.cap_join, CapJoinMode::Standalone);
         assert_eq!(
             after_color.config.globals.start_cap_fg,
             color_preset.visual_globals.start_cap_fg

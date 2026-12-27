@@ -1636,33 +1636,34 @@ mod tests {
         use crate::host::HookKind;
         use crate::tui::app::HostForceOverwriteDialog;
 
-        let render_and_assert_frame = |app: &mut WorkbenchApp| -> (ratatui::buffer::Buffer, Rect, Rect) {
-            let backend = TestBackend::new(90, 24);
-            let mut terminal = Terminal::new(backend).expect("create TestBackend");
-            terminal
-                .draw(|frame| render_active_dialog(frame, app, frame.area()))
-                .expect("draw dialog");
-            let buf = terminal.backend().buffer().clone();
-            let (win, close) = match &app.dialogs.active {
-                ActiveDialog::ImportExport(d) => (d.window_rect, d.close_button_rect),
-                ActiveDialog::ThemeExport(d) => (d.window_rect, d.close_button_rect),
-                ActiveDialog::ThemeImport(d) => (d.window_rect, d.close_button_rect),
-                ActiveDialog::CorruptOverwrite(d) => (d.window_rect, d.close_button_rect),
-                ActiveDialog::QuitGuard(d) => (d.window_rect, d.close_button_rect),
-                ActiveDialog::HostForceOverwrite(d) => (d.window_rect, d.close_button_rect),
-                ActiveDialog::Help(d) => (d.window_rect, d.close_button_rect),
-                ActiveDialog::None => panic!("expected active dialog"),
+        let render_and_assert_frame =
+            |app: &mut WorkbenchApp| -> (ratatui::buffer::Buffer, Rect, Rect) {
+                let backend = TestBackend::new(90, 24);
+                let mut terminal = Terminal::new(backend).expect("create TestBackend");
+                terminal
+                    .draw(|frame| render_active_dialog(frame, app, frame.area()))
+                    .expect("draw dialog");
+                let buf = terminal.backend().buffer().clone();
+                let (win, close) = match &app.dialogs.active {
+                    ActiveDialog::ImportExport(d) => (d.window_rect, d.close_button_rect),
+                    ActiveDialog::ThemeExport(d) => (d.window_rect, d.close_button_rect),
+                    ActiveDialog::ThemeImport(d) => (d.window_rect, d.close_button_rect),
+                    ActiveDialog::CorruptOverwrite(d) => (d.window_rect, d.close_button_rect),
+                    ActiveDialog::QuitGuard(d) => (d.window_rect, d.close_button_rect),
+                    ActiveDialog::HostForceOverwrite(d) => (d.window_rect, d.close_button_rect),
+                    ActiveDialog::Help(d) => (d.window_rect, d.close_button_rect),
+                    ActiveDialog::None => panic!("expected active dialog"),
+                };
+                assert_eq!(buf[(win.x, win.y)].symbol(), "╭");
+                assert_eq!(buf[(win.right() - 1, win.y)].symbol(), "╮");
+                assert_eq!(buf[(win.x, win.bottom() - 1)].symbol(), "╰");
+                assert_eq!(buf[(win.right() - 1, win.bottom() - 1)].symbol(), "╯");
+                let close_text: String = (close.x..close.right())
+                    .map(|x| buf[(x, close.y)].symbol())
+                    .collect();
+                assert_eq!(close_text, "( × Close )");
+                (buf, win, close)
             };
-            assert_eq!(buf[(win.x, win.y)].symbol(), "╭");
-            assert_eq!(buf[(win.right() - 1, win.y)].symbol(), "╮");
-            assert_eq!(buf[(win.x, win.bottom() - 1)].symbol(), "╰");
-            assert_eq!(buf[(win.right() - 1, win.bottom() - 1)].symbol(), "╯");
-            let close_text: String = (close.x..close.right())
-                .map(|x| buf[(x, close.y)].symbol())
-                .collect();
-            assert_eq!(close_text, "( × Close )");
-            (buf, win, close)
-        };
 
         let slice_rect = |buf: &ratatui::buffer::Buffer, rect: Rect| -> String {
             (rect.x..rect.right())
@@ -1702,7 +1703,10 @@ mod tests {
             ActiveDialog::CorruptOverwrite(d) => d.action_rects,
             _ => unreachable!(),
         };
-        assert_eq!(slice_rect(&buf, rects[0]), "  Backup to .corrupt.*.bak & Save  ");
+        assert_eq!(
+            slice_rect(&buf, rects[0]),
+            "  Backup to .corrupt.*.bak & Save  "
+        );
         assert_eq!(slice_rect(&buf, rects[1]), "( Export Copy Instead )");
         assert_eq!(slice_rect(&buf, rects[2]), "( Cancel )");
 
@@ -1727,9 +1731,15 @@ mod tests {
             ActiveDialog::QuitGuard(d) => d.action_rects,
             _ => unreachable!(),
         };
-        assert_eq!(rects_sel0, rects_sel1, "fixed slots must not shift horizontally");
+        assert_eq!(
+            rects_sel0, rects_sel1,
+            "fixed slots must not shift horizontally"
+        );
         assert_eq!(slice_rect(&nf_buf, rects_sel1[0]), "( Save & Quit )");
-        assert_eq!(slice_rect(&nf_buf, rects_sel1[1]), " \u{e0b6}Discard & Quit\u{e0b4} ");
+        assert_eq!(
+            slice_rect(&nf_buf, rects_sel1[1]),
+            " \u{e0b6}Discard & Quit\u{e0b4} "
+        );
         assert_eq!(slice_rect(&nf_buf, rects_sel1[2]), "( Cancel )");
         app.config.globals.nerd_font = crate::config::NerdFontMode::Off;
 
@@ -1785,9 +1795,18 @@ mod tests {
             ActiveDialog::ImportExport(d) => d.row_rects[0].1,
             _ => unreachable!(),
         };
-        assert_eq!(ie_buf[(mode_row_rect.right() - 1, mode_row_rect.y)].symbol(), "\u{e0b4}");
-        assert_eq!(ie_buf[(mode_row_rect.right() - 1, mode_row_rect.y)].fg, Color::DarkGray);
-        assert_eq!(ie_buf[(mode_row_rect.right() - 1, mode_row_rect.y)].bg, Color::Reset);
+        assert_eq!(
+            ie_buf[(mode_row_rect.right() - 1, mode_row_rect.y)].symbol(),
+            "\u{e0b4}"
+        );
+        assert_eq!(
+            ie_buf[(mode_row_rect.right() - 1, mode_row_rect.y)].fg,
+            Color::DarkGray
+        );
+        assert_eq!(
+            ie_buf[(mode_row_rect.right() - 1, mode_row_rect.y)].bg,
+            Color::Reset
+        );
         let mode_row_text = slice_rect(&ie_buf, mode_row_rect);
         assert!(mode_row_text.contains("\u{e0b6}Import\u{e0b4}"));
         assert!(!mode_row_text.contains("Mode:"));
@@ -1800,6 +1819,9 @@ mod tests {
             ActiveDialog::ImportExport(d) => d.row_rects[3].1,
             _ => unreachable!(),
         };
-        assert_eq!(slice_rect(&ie_act_buf, ie_act_rect), "\u{e0b6}Import\u{e0b4}");
+        assert_eq!(
+            slice_rect(&ie_act_buf, ie_act_rect),
+            "\u{e0b6}Import\u{e0b4}"
+        );
     }
 }

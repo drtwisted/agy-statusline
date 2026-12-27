@@ -143,7 +143,11 @@ fn caps_apply_set_clear_round_trip_and_local_preservation_e2e() {
     // Unknown recipe fails exit 1.
     let unknown = sandbox.run(&["--config", cfg_str, "caps", "apply", "nope"], "1");
     assert_eq!(unknown.status.code(), Some(1));
-    assert!(String::from_utf8(unknown.stderr).unwrap().contains("unknown cap shape recipe"));
+    assert!(
+        String::from_utf8(unknown.stderr)
+            .unwrap()
+            .contains("unknown cap shape recipe")
+    );
 
     // Apply pill and verify via caps show --json.
     let apply_pill = sandbox.run(
@@ -206,14 +210,7 @@ fn caps_apply_set_clear_round_trip_and_local_preservation_e2e() {
     // caps set --single in chained mode sets end_cap and clears start_cap.
     let set_chained = sandbox.run(
         &[
-            "--config",
-            cfg_str,
-            "caps",
-            "set",
-            "--single",
-            "\u{e0b8}",
-            "--join",
-            "chained",
+            "--config", cfg_str, "caps", "set", "--single", "\u{e0b8}", "--join", "chained",
         ],
         "1",
     );
@@ -273,7 +270,10 @@ fn caps_apply_set_clear_round_trip_and_local_preservation_e2e() {
     assert!(!set_none.stderr.is_empty());
 
     // caps clear --keep-spacing preserves spacing, then plain caps clear resets spacing.
-    let clr_keep = sandbox.run(&["--config", cfg_str, "caps", "clear", "--keep-spacing"], "1");
+    let clr_keep = sandbox.run(
+        &["--config", cfg_str, "caps", "clear", "--keep-spacing"],
+        "1",
+    );
     assert_eq!(clr_keep.status.code(), Some(0));
     let show_clr_keep: Value = serde_json::from_slice(
         &sandbox
@@ -354,8 +354,14 @@ fn caps_apply_renders_in_preview_e2e() {
     let rendered_on = String::from_utf8(preview_nf_on.stdout).unwrap();
     harness::assert_no_terminal_control_sequences(&rendered_on).unwrap();
     let plain_on = harness::strip_ansi(&rendered_on);
-    assert!(plain_on.contains('\u{e0b6}'), "expected pill start cap in {plain_on:?}");
-    assert!(plain_on.contains('\u{e0b4}'), "expected pill end cap in {plain_on:?}");
+    assert!(
+        plain_on.contains('\u{e0b6}'),
+        "expected pill start cap in {plain_on:?}"
+    );
+    assert!(
+        plain_on.contains('\u{e0b4}'),
+        "expected pill end cap in {plain_on:?}"
+    );
 
     // Apply ASCII outline wrap `brackets` and preview with NF off.
     let apply_brackets = sandbox.run(&["--config", cfg_str, "caps", "apply", "brackets"], "0");

@@ -1113,7 +1113,9 @@ mod tests {
         assert!(text.contains("‹ Keep Current ›"));
         assert!(text.contains("Nerd Font") && text.contains("‹ Auto ›"));
         assert!(!text.contains("Nerd Font:"));
-        assert!(text.contains("Enable experimental mouse drag-and-drop") && text.contains("(─●) On"));
+        assert!(
+            text.contains("Enable experimental mouse drag-and-drop") && text.contains("(─●) On")
+        );
         assert!(text.contains("Install agy statusLine hook") && text.contains("(─●) On"));
         assert!(text.contains("Install agy title hook") && text.contains("(○─) Off"));
         assert!(text.contains("Don't show again") && text.contains("(○─) Off"));
@@ -1149,14 +1151,23 @@ mod tests {
             .find(|(idx, _)| *idx == app.welcome.selected_row)
             .expect("selected welcome rect")
             .1;
-        assert_eq!(nf_buf[(sel_rect.right() - 1, sel_rect.y)].symbol(), "\u{e0b4}");
-        assert_eq!(nf_buf[(sel_rect.right() - 1, sel_rect.y)].fg, Color::DarkGray);
+        assert_eq!(
+            nf_buf[(sel_rect.right() - 1, sel_rect.y)].symbol(),
+            "\u{e0b4}"
+        );
+        assert_eq!(
+            nf_buf[(sel_rect.right() - 1, sel_rect.y)].fg,
+            Color::DarkGray
+        );
         assert_eq!(nf_buf[(sel_rect.right() - 1, sel_rect.y)].bg, Color::Reset);
         let saw_nested_cap = (sel_rect.x..sel_rect.right()).any(|x| {
             let c = &nf_buf[(x, sel_rect.y)];
             c.symbol() == "\u{e0b6}" && c.fg == Color::Cyan && c.bg == Color::DarkGray
         });
-        assert!(saw_nested_cap, "expected nested Cyan pill left cap with cap_bg = DarkGray");
+        assert!(
+            saw_nested_cap,
+            "expected nested Cyan pill left cap with cap_bg = DarkGray"
+        );
 
         // Selecting StartEditing renders tight green rounded-capped pill without parentheses.
         let start_idx = build_welcome_rows()

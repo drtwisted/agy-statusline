@@ -11,12 +11,8 @@ use crate::config::{Config, ConfigStatus, GlobalConfig, LineConfig, PaddingSpec,
 use crate::render::{
     DEFAULT_TITLE_SEPARATOR, display_width_plain, sanitize_title_separator, sanitize_title_text,
 };
-use crate::tui::app::{
-    LineAction, PreviewDockMode, WorkbenchApp, WorkbenchSection, WorkbenchTab,
-};
+use crate::tui::app::{LineAction, PreviewDockMode, WorkbenchApp, WorkbenchSection, WorkbenchTab};
 use crate::tui::color_picker::render_color_picker_modal;
-use crate::tui::shape_picker::render_shape_picker_modal;
-use crate::tui::symbol_picker::render_symbol_picker_modal;
 use crate::tui::dialogs::render_active_dialog;
 use crate::tui::gallery::render_gallery;
 use crate::tui::host_tab::{render_host_details, render_host_pane};
@@ -29,7 +25,9 @@ use crate::tui::layout::{
 };
 use crate::tui::render_bridge::rendered_status_line_to_ratatui_lines;
 use crate::tui::settings::render_settings_window;
+use crate::tui::shape_picker::render_shape_picker_modal;
 use crate::tui::style::{rounded_block, rounded_block_plain, soft_pill_spans, soft_pill_width};
+use crate::tui::symbol_picker::render_symbol_picker_modal;
 use crate::tui::themes::{render_themes_details, render_themes_pane};
 use crate::tui::welcome::render_welcome_window;
 use crate::widgets::WidgetOutput;
@@ -748,11 +746,7 @@ pub fn render_bottom_preview(
     }
 }
 
-fn render_reference_rows(
-    frame: &mut Frame<'_>,
-    app: &WorkbenchApp,
-    layout: &WorkbenchLayout,
-) {
+fn render_reference_rows(frame: &mut Frame<'_>, app: &WorkbenchApp, layout: &WorkbenchLayout) {
     if layout.ref_preview_rects.is_empty() {
         return;
     }
@@ -1001,10 +995,8 @@ fn render_bottom_header(
     }
 
     if layout.edit_mode_toggle_rect.width > 0 {
-        let label = edit_mode_toggle_label(
-            app.preview_edit_mode,
-            layout.edit_mode_toggle_rect.width,
-        );
+        let label =
+            edit_mode_toggle_label(app.preview_edit_mode, layout.edit_mode_toggle_rect.width);
         let (fg, bg, bold) = if app.preview_edit_mode {
             (Color::Black, Color::Cyan, true)
         } else {
@@ -1140,14 +1132,7 @@ fn render_bottom_header(
             LineAction::ClearLine => Color::Yellow,
         };
         let action_label = line_action_label(action, compact);
-        let spans = soft_pill_spans(
-            action_label,
-            fg,
-            Color::DarkGray,
-            false,
-            true,
-            badge_icons,
-        );
+        let spans = soft_pill_spans(action_label, fg, Color::DarkGray, false, true, badge_icons);
         frame.render_widget(Paragraph::new(Line::from(spans)), rect);
     }
 }
@@ -1155,20 +1140,13 @@ fn render_bottom_header(
 fn active_header_badge_spec(app: &WorkbenchApp) -> Option<(String, Color, Color)> {
     interaction_header_badge_spec(app).or_else(|| {
         app.preview_badge().map(|b| {
-            let clean = b
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .to_owned();
+            let clean = b.trim_start_matches('[').trim_end_matches(']').to_owned();
             (clean, Color::Black, Color::Yellow)
         })
     })
 }
 
-fn bottom_header_fits_badge(
-    layout: &WorkbenchLayout,
-    badge_label: &str,
-    icons: TuiIcons,
-) -> bool {
+fn bottom_header_fits_badge(layout: &WorkbenchLayout, badge_label: &str, icons: TuiIcons) -> bool {
     let first_btn_x = layout
         .line_action_rects
         .first()
@@ -1521,7 +1499,8 @@ mod tests {
         assert_eq!(hc_layout.mock_prev_rect.width, 1);
         assert_eq!(hc_layout.mock_badge_rect.width, 14);
         assert_eq!(hc_layout.mock_next_rect.width, 1);
-        let mock_rendered: String = (hc_layout.mock_badge_rect.x..hc_layout.mock_badge_rect.right())
+        let mock_rendered: String = (hc_layout.mock_badge_rect.x
+            ..hc_layout.mock_badge_rect.right())
             .map(|x| hc_buf[(x, hc_layout.mock_badge_rect.y)].symbol())
             .collect();
         assert_eq!(mock_rendered, "\u{e0b6}High Context\u{e0b4}");
@@ -1547,7 +1526,7 @@ mod tests {
                 layout_60.mock_badge_rect.right() - 1,
                 layout_60.mock_badge_rect.y
             )]
-            .symbol(),
+                .symbol(),
             "\u{e0b4}"
         );
         for &(_, btn_r) in &layout_60.line_action_rects {
@@ -1574,7 +1553,10 @@ mod tests {
         let wt_nf = render_buf(&mut app, 120, 35);
         let first_chip = app.title_strip_spans.first().expect("title chip").clone();
         if !first_chip.hidden {
-            assert_eq!(wt_nf[(first_chip.start_col, first_chip.row)].symbol(), "\u{e0b6}");
+            assert_eq!(
+                wt_nf[(first_chip.start_col, first_chip.row)].symbol(),
+                "\u{e0b6}"
+            );
             assert_eq!(
                 wt_nf[(first_chip.end_col - 1, first_chip.row)].symbol(),
                 "\u{e0b4}"

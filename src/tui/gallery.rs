@@ -779,7 +779,10 @@ mod tests {
             .map(|x| buf[(x, all_rect.y)].symbol())
             .collect();
         assert_eq!(all_rendered, " ● All ");
-        assert_eq!(app.gallery.hit_test_category(all_rect.x, all_rect.y), Some(None));
+        assert_eq!(
+            app.gallery.hit_test_category(all_rect.x, all_rect.y),
+            Some(None)
+        );
 
         let (agent_cat, agent_rect) = app.gallery.category_rects[1];
         assert_eq!(agent_cat, Some(WidgetCategory::AgentRuntime));
@@ -817,7 +820,11 @@ mod tests {
             .expect("draw gallery off");
         let off_rects = app.gallery.category_rects.clone();
         let off_text: String = (0..20)
-            .map(|y| (0..90).map(|x| term_off.backend().buffer()[(x, y)].symbol()).collect::<String>())
+            .map(|y| {
+                (0..90)
+                    .map(|x| term_off.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
             .collect::<Vec<_>>()
             .join("\n");
         assert!(off_text.contains(" ACTIVE "));

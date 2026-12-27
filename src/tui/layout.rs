@@ -1240,7 +1240,10 @@ mod tests {
             let nf_narrow = WorkbenchLayout::compute_for_frame(area, false, false, 1, mode, true);
             assert!(!nf_narrow.show_tab_icons);
             assert_eq!(nf_narrow.tab_rects, utf8_narrow.tab_rects);
-            assert_eq!(nf_narrow.settings_button_rect, utf8_narrow.settings_button_rect);
+            assert_eq!(
+                nf_narrow.settings_button_rect,
+                utf8_narrow.settings_button_rect
+            );
         }
     }
 

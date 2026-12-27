@@ -387,8 +387,8 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
                     .iter()
                     .position(|&m| m == cfg.globals.capsule_fill)
                     .unwrap_or(0);
-                let next = (pos as isize + step).rem_euclid(CAPSULE_FILL_MODES.len() as isize)
-                    as usize;
+                let next =
+                    (pos as isize + step).rem_euclid(CAPSULE_FILL_MODES.len() as isize) as usize;
                 cfg.globals.capsule_fill = CAPSULE_FILL_MODES[next];
             });
             sync_staged_theme_preview_if_active(app, changed);
@@ -401,8 +401,7 @@ pub fn apply_settings_row(app: &mut WorkbenchApp, row_idx: usize, delta: isize) 
                     .iter()
                     .position(|&m| m == cfg.globals.cap_join)
                     .unwrap_or(0);
-                let next =
-                    (pos as isize + step).rem_euclid(CAP_JOIN_MODES.len() as isize) as usize;
+                let next = (pos as isize + step).rem_euclid(CAP_JOIN_MODES.len() as isize) as usize;
                 cfg.globals.cap_join = CAP_JOIN_MODES[next];
             });
             sync_staged_theme_preview_if_active(app, changed);
@@ -838,19 +837,21 @@ fn format_settings_row(
             row_w,
             selected,
         ),
-        SettingsRow::GlobalNerdFont => split_form_row_line(
-            prefix,
-            "Nerd Font",
-            key_style,
-            vec![Span::styled(
-                stepper_text(format_nerd_font_mode(globals.nerd_font)),
-                val_style,
-            )],
-            row_w,
-            selected,
-            icons,
-        )
-        .0,
+        SettingsRow::GlobalNerdFont => {
+            split_form_row_line(
+                prefix,
+                "Nerd Font",
+                key_style,
+                vec![Span::styled(
+                    stepper_text(format_nerd_font_mode(globals.nerd_font)),
+                    val_style,
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
         SettingsRow::GlobalUseThemeBg => format_switch_row(
             prefix,
             icons,
@@ -862,32 +863,36 @@ fn format_settings_row(
             row_w,
             selected,
         ),
-        SettingsRow::GlobalPaddingLeft => split_form_row_line(
-            prefix,
-            "Default Padding Left",
-            key_style,
-            vec![Span::styled(
-                stepper_text(&globals.default_padding.left.to_string()),
-                val_style,
-            )],
-            row_w,
-            selected,
-            icons,
-        )
-        .0,
-        SettingsRow::GlobalPaddingRight => split_form_row_line(
-            prefix,
-            "Default Padding Right",
-            key_style,
-            vec![Span::styled(
-                stepper_text(&globals.default_padding.right.to_string()),
-                val_style,
-            )],
-            row_w,
-            selected,
-            icons,
-        )
-        .0,
+        SettingsRow::GlobalPaddingLeft => {
+            split_form_row_line(
+                prefix,
+                "Default Padding Left",
+                key_style,
+                vec![Span::styled(
+                    stepper_text(&globals.default_padding.left.to_string()),
+                    val_style,
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
+        SettingsRow::GlobalPaddingRight => {
+            split_form_row_line(
+                prefix,
+                "Default Padding Right",
+                key_style,
+                vec![Span::styled(
+                    stepper_text(&globals.default_padding.right.to_string()),
+                    val_style,
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
         SettingsRow::GlobalDefaultSeparator => {
             let editing = app.text_capture == TextCapture::SettingsDefaultSeparator;
             let text = if editing {
@@ -895,7 +900,9 @@ fn format_settings_row(
             } else {
                 match globals.default_separator.as_deref() {
                     None => "(none)".to_owned(),
-                    Some(sep) => format!("{:?}", format_symbol_display(sep, app.resolved_nerd_font())),
+                    Some(sep) => {
+                        format!("{:?}", format_symbol_display(sep, app.resolved_nerd_font()))
+                    }
                 }
             };
             split_form_row_line(
@@ -946,32 +953,36 @@ fn format_settings_row(
             )
             .0
         }
-        SettingsRow::GlobalCapsuleFill => split_form_row_line(
-            prefix,
-            "Capsule Fill",
-            key_style,
-            vec![Span::styled(
-                stepper_text(format_capsule_fill_mode(globals.capsule_fill)),
-                val_style,
-            )],
-            row_w,
-            selected,
-            icons,
-        )
-        .0,
-        SettingsRow::GlobalCapJoin => split_form_row_line(
-            prefix,
-            "Cap Join",
-            key_style,
-            vec![Span::styled(
-                stepper_text(format_cap_join_mode(globals.cap_join)),
-                val_style,
-            )],
-            row_w,
-            selected,
-            icons,
-        )
-        .0,
+        SettingsRow::GlobalCapsuleFill => {
+            split_form_row_line(
+                prefix,
+                "Capsule Fill",
+                key_style,
+                vec![Span::styled(
+                    stepper_text(format_capsule_fill_mode(globals.capsule_fill)),
+                    val_style,
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
+        SettingsRow::GlobalCapJoin => {
+            split_form_row_line(
+                prefix,
+                "Cap Join",
+                key_style,
+                vec![Span::styled(
+                    stepper_text(format_cap_join_mode(globals.cap_join)),
+                    val_style,
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
         SettingsRow::GlobalCap { side, label } => {
             let raw = match side {
                 CapSide::Start => globals.start_cap.as_deref(),
@@ -999,45 +1010,51 @@ fn format_settings_row(
             )
             .0
         }
-        SettingsRow::GlobalCenterMode => split_form_row_line(
-            prefix,
-            "Center Mode",
-            key_style,
-            vec![Span::styled(
-                stepper_text(format_center_mode(globals.center_mode)),
-                val_style,
-            )],
-            row_w,
-            selected,
-            icons,
-        )
-        .0,
-        SettingsRow::GlobalColorLevel => split_form_row_line(
-            prefix,
-            "Color Level",
-            key_style,
-            vec![Span::styled(
-                stepper_text(format_color_level(globals.color_level)),
-                val_style,
-            )],
-            row_w,
-            selected,
-            icons,
-        )
-        .0,
-        SettingsRow::GlobalNumberFormatMode => split_form_row_line(
-            prefix,
-            "Number Format Mode",
-            key_style,
-            vec![Span::styled(
-                stepper_text(format_number_mode(globals.number_format.mode)),
-                val_style,
-            )],
-            row_w,
-            selected,
-            icons,
-        )
-        .0,
+        SettingsRow::GlobalCenterMode => {
+            split_form_row_line(
+                prefix,
+                "Center Mode",
+                key_style,
+                vec![Span::styled(
+                    stepper_text(format_center_mode(globals.center_mode)),
+                    val_style,
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
+        SettingsRow::GlobalColorLevel => {
+            split_form_row_line(
+                prefix,
+                "Color Level",
+                key_style,
+                vec![Span::styled(
+                    stepper_text(format_color_level(globals.color_level)),
+                    val_style,
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
+        SettingsRow::GlobalNumberFormatMode => {
+            split_form_row_line(
+                prefix,
+                "Number Format Mode",
+                key_style,
+                vec![Span::styled(
+                    stepper_text(format_number_mode(globals.number_format.mode)),
+                    val_style,
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
         SettingsRow::GlobalNumberFormatDecimals => {
             let dec = globals
                 .number_format
@@ -1092,19 +1109,21 @@ fn format_settings_row(
             let color = get_global_color(&app.config, *slot);
             format_compact_color_row(prefix, label, color, level, icons, selected, row_w).0
         }
-        SettingsRow::V2GlobalSlot { label, value } => split_form_row_line(
-            prefix,
-            label,
-            key_style,
-            vec![Span::styled(
-                (*value).to_owned(),
-                Style::default().fg(Color::DarkGray),
-            )],
-            row_w,
-            selected,
-            icons,
-        )
-        .0,
+        SettingsRow::V2GlobalSlot { label, value } => {
+            split_form_row_line(
+                prefix,
+                label,
+                key_style,
+                vec![Span::styled(
+                    (*value).to_owned(),
+                    Style::default().fg(Color::DarkGray),
+                )],
+                row_w,
+                selected,
+                icons,
+            )
+            .0
+        }
         SettingsRow::ActionClose => {
             let mut spans = vec![Span::raw(prefix)];
             spans.extend(action_button_slot_spans(

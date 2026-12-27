@@ -291,7 +291,10 @@ impl fmt::Display for ThemeShareError {
                 "theme share string must start with '{THEME_SHARE_PREFIX}'"
             ),
             Self::InvalidBase64Url(detail) => {
-                write!(f, "invalid base64url payload in theme share string: {detail}")
+                write!(
+                    f,
+                    "invalid base64url payload in theme share string: {detail}"
+                )
             }
             Self::DecompressedTooLarge { max } => write!(
                 f,
@@ -306,11 +309,9 @@ impl fmt::Display for ThemeShareError {
             Self::JsonParse(detail) => write!(f, "invalid theme JSON: {detail}"),
             Self::Validation(detail) => write!(f, "theme validation failed: {detail}"),
             Self::InvalidId { id, reason } => write!(f, "invalid theme id {id:?}: {reason}"),
-            Self::Collision { id, path } => write!(
-                f,
-                "user preset '{id}' already exists at {}",
-                path.display()
-            ),
+            Self::Collision { id, path } => {
+                write!(f, "user preset '{id}' already exists at {}", path.display())
+            }
             Self::Serialize(detail) => write!(f, "failed to serialize theme: {detail}"),
             Self::Io { path, message } => {
                 write!(f, "I/O error for {}: {message}", path.display())
@@ -455,8 +456,8 @@ pub fn decode_theme_share(raw: &str) -> Result<DecodedTheme, ThemeShareError> {
             },
         )?;
 
-    let json_text =
-        String::from_utf8(decompressed).map_err(|err| ThemeShareError::InvalidUtf8(err.to_string()))?;
+    let json_text = String::from_utf8(decompressed)
+        .map_err(|err| ThemeShareError::InvalidUtf8(err.to_string()))?;
 
     decode_theme_json_inner(&json_text, ThemeInputFormat::ShareString)
 }
@@ -606,10 +607,7 @@ pub fn base64url_decode(input: &str) -> Result<Vec<u8>, ThemeShareError> {
         let b = decode_base64url_byte(chunk[1])?;
         let c = decode_base64url_byte(chunk[2])?;
         let d = decode_base64url_byte(chunk[3])?;
-        let n = (u32::from(a) << 18)
-            | (u32::from(b) << 12)
-            | (u32::from(c) << 6)
-            | u32::from(d);
+        let n = (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(c) << 6) | u32::from(d);
         out.push(((n >> 16) & 0xff) as u8);
         out.push(((n >> 8) & 0xff) as u8);
         out.push((n & 0xff) as u8);
@@ -705,8 +703,8 @@ fn decode_theme_json_inner(
 
     let safety_warnings = inspect_import_safety(&raw);
 
-    let parsed: RawThemeDocument = serde_json::from_value(raw)
-        .map_err(|err| ThemeShareError::Validation(err.to_string()))?;
+    let parsed: RawThemeDocument =
+        serde_json::from_value(raw).map_err(|err| ThemeShareError::Validation(err.to_string()))?;
 
     let id = parsed
         .id
@@ -1097,7 +1095,13 @@ mod tests {
 
     #[test]
     fn validate_theme_id_rejects_traversal_hidden_unicode_and_oversized_ids() {
-        for valid in ["a", "custom-theme", "my_theme.v2", "A9-z.0", &"a".repeat(64)] {
+        for valid in [
+            "a",
+            "custom-theme",
+            "my_theme.v2",
+            "A9-z.0",
+            &"a".repeat(64),
+        ] {
             assert!(validate_theme_id(valid).is_ok(), "expected valid: {valid}");
         }
 
@@ -1158,7 +1162,10 @@ mod tests {
 
         let json_decoded = decode_theme(&payload.to_string()).expect("decode risky json");
         assert_eq!(json_decoded.safety_warnings.len(), 3);
-        assert_eq!(json_decoded.safety_warnings[0].location, "lines[0].widgets[1]");
+        assert_eq!(
+            json_decoded.safety_warnings[0].location,
+            "lines[0].widgets[1]"
+        );
         assert_eq!(json_decoded.safety_warnings[1].location, "title.widgets[0]");
         assert_eq!(json_decoded.safety_warnings[2].location, "custom_commands");
 

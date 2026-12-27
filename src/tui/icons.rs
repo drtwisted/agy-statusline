@@ -317,7 +317,9 @@ mod tests {
         ];
         for field in all_fields {
             assert!(
-                !field.chars().any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}')),
+                !field
+                    .chars()
+                    .any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}')),
                 "UTF-8 baseline glyph {field:?} must not contain BMP PUA codepoints"
             );
         }

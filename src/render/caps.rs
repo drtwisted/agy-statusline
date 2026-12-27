@@ -689,7 +689,10 @@ mod tests {
 
         // Some("") suppresses global cap
         let suppressed = WidgetInstance::new("model").with_start_cap("");
-        assert_eq!(resolve_cap_symbol(&suppressed, &globals, CapSide::Start), None);
+        assert_eq!(
+            resolve_cap_symbol(&suppressed, &globals, CapSide::Start),
+            None
+        );
 
         // Control/ANSI-only override also sanitizes to None
         let control_only = WidgetInstance::new("model").with_start_cap("\x1b[1m\r\n\t\x00");
@@ -755,7 +758,12 @@ mod tests {
         // Transparent bar: auto pill-blend fg=widget.bg, bg=None, non-bold, non-dim
         let transparent_globals = theme_globals(false, Some(bar_bg));
         assert_eq!(
-            resolve_cap_style(&instance, &transparent_globals, widget_style, CapSide::Start),
+            resolve_cap_style(
+                &instance,
+                &transparent_globals,
+                widget_style,
+                CapSide::Start
+            ),
             ResolvedStyle {
                 fg: Some(pill_bg),
                 bg: None,
@@ -969,9 +977,8 @@ mod tests {
         };
 
         // Nerd Font ON, mirrored: \u{e0b6} -> \u{e0b4} with auto pill-blend
-        let on_mirrored =
-            resolve_cap_for_slot("\u{e0b6}", None, &globals, pill_style, true, true)
-                .expect("cap should render");
+        let on_mirrored = resolve_cap_for_slot("\u{e0b6}", None, &globals, pill_style, true, true)
+            .expect("cap should render");
         assert_eq!(
             on_mirrored,
             ResolvedCap::new(
@@ -986,9 +993,8 @@ mod tests {
         );
 
         // Nerd Font OFF, distinct bg: solid PUA cap becomes 1-cell space styled with widget.bg
-        let off_pill =
-            resolve_cap_for_slot("\u{e0b6}", None, &globals, pill_style, true, false)
-                .expect("pill padding space should render");
+        let off_pill = resolve_cap_for_slot("\u{e0b6}", None, &globals, pill_style, true, false)
+            .expect("pill padding space should render");
         assert_eq!(
             off_pill,
             ResolvedCap::new(
@@ -1100,7 +1106,10 @@ mod tests {
             '\u{e0b5}', '\u{e0b7}', '\u{e0b9}', '\u{e0bd}', '\u{f135}',
         ] {
             let s = non_solid.to_string();
-            assert!(!is_solid_cap_glyph(non_solid), "unexpected solid: {non_solid:?}");
+            assert!(
+                !is_solid_cap_glyph(non_solid),
+                "unexpected solid: {non_solid:?}"
+            );
             assert!(!contains_solid_cap_glyph(&s));
             assert!(!is_inward_cutout_cap(&s, CapSide::Start));
             assert!(!is_inward_cutout_cap(&s, CapSide::End));
@@ -1134,7 +1143,11 @@ mod tests {
             ("\x1b[32m\u{e0b8}\x1b[0m", "\u{e0b9}"),
         ];
         for (input, expected) in mappings {
-            assert_eq!(thin_divider_for_solid_cap(input), expected, "input={input:?}");
+            assert_eq!(
+                thin_divider_for_solid_cap(input),
+                expected,
+                "input={input:?}"
+            );
         }
     }
 
@@ -1218,7 +1231,13 @@ mod tests {
         // 2. Inward cutout cap (\u{e0b0} on Start, \u{e0b2} on End) inverts on transparent & themed
         for (sym, side) in [("\u{e0b0}", CapSide::Start), ("\u{e0b2}", CapSide::End)] {
             assert_eq!(
-                resolve_cap_style_for_symbol(sym, side, None, &transparent_with_palette, pill_style),
+                resolve_cap_style_for_symbol(
+                    sym,
+                    side,
+                    None,
+                    &transparent_with_palette,
+                    pill_style
+                ),
                 ResolvedStyle {
                     fg: Some(bar_bg),
                     bg: Some(pill_bg),
@@ -1489,15 +1508,9 @@ mod tests {
         );
 
         // Distinct bg under Nerd Font Off: non-PUA solid half-block survives with directional styling
-        let half_block = resolve_chained_boundary(
-            "▐",
-            left_style,
-            Some(surface_alt),
-            &globals,
-            false,
-            false,
-        )
-        .expect("non-PUA half-block survives NF off");
+        let half_block =
+            resolve_chained_boundary("▐", left_style, Some(surface_alt), &globals, false, false)
+                .expect("non-PUA half-block survives NF off");
         assert_eq!(
             half_block,
             ResolvedCap::new(
@@ -1512,15 +1525,9 @@ mod tests {
         );
 
         // Equal bg: thin divider U+E0B1 (or U+E0B3 mirrored) styled with palette.separator on left_bg
-        let equal_nf_on = resolve_chained_boundary(
-            "\u{e0b0}",
-            left_style,
-            Some(surface),
-            &globals,
-            false,
-            true,
-        )
-        .expect("equal-bg thin divider");
+        let equal_nf_on =
+            resolve_chained_boundary("\u{e0b0}", left_style, Some(surface), &globals, false, true)
+                .expect("equal-bg thin divider");
         assert_eq!(
             equal_nf_on,
             ResolvedCap::new(
@@ -1533,15 +1540,9 @@ mod tests {
                 }
             )
         );
-        let equal_mirrored = resolve_chained_boundary(
-            "\u{e0b0}",
-            left_style,
-            Some(surface),
-            &globals,
-            true,
-            true,
-        )
-        .expect("mirrored equal-bg thin divider");
+        let equal_mirrored =
+            resolve_chained_boundary("\u{e0b0}", left_style, Some(surface), &globals, true, true)
+                .expect("mirrored equal-bg thin divider");
         assert_eq!(equal_mirrored.text, "\u{e0b3}");
         assert_eq!(equal_mirrored.style.bg, Some(surface));
 

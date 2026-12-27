@@ -1847,9 +1847,7 @@ mod tests {
         );
 
         // Invalid cap color fails deserialization cleanly.
-        assert!(
-            serde_json::from_value::<GlobalConfig>(json!({ "start_cap_fg": "nope" })).is_err()
-        );
+        assert!(serde_json::from_value::<GlobalConfig>(json!({ "start_cap_fg": "nope" })).is_err());
         assert!(
             serde_json::from_value::<WidgetInstance>(json!({
                 "type": "model",
@@ -1887,10 +1885,7 @@ mod tests {
             (CapJoinMode::Chained, "\"chained\""),
         ] {
             assert_eq!(serde_json::to_string(&mode).unwrap(), expected);
-            assert_eq!(
-                serde_json::from_str::<CapJoinMode>(expected).unwrap(),
-                mode
-            );
+            assert_eq!(serde_json::from_str::<CapJoinMode>(expected).unwrap(), mode);
             assert_eq!(format!("\"{}\"", mode.as_str()), expected);
         }
         assert!(serde_json::from_str::<CapJoinMode>("\"merged\"").is_err());

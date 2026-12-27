@@ -352,9 +352,9 @@ pub fn detect_cap_shape(globals: &GlobalConfig) -> Option<&'static CapShapeRecip
     let end = normalize_cap(globals.end_cap.as_deref());
     let join = globals.cap_join;
 
-    BUILTIN_CAP_SHAPES
-        .iter()
-        .find(|recipe| recipe.start_cap == start && recipe.end_cap == end && recipe.cap_join == join)
+    BUILTIN_CAP_SHAPES.iter().find(|recipe| {
+        recipe.start_cap == start && recipe.end_cap == end && recipe.cap_join == join
+    })
 }
 
 #[cfg(test)]

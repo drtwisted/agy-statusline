@@ -258,10 +258,7 @@ pub fn semantic_tri_bool_span(value: Option<bool>, icons: TuiIcons) -> Span<'sta
 pub fn lift_selected_row_contrast(line: &mut Line<'_>) {
     for span in &mut line.spans {
         if span.style.fg == Some(Color::DarkGray) {
-            span.style = span
-                .style
-                .fg(Color::Gray)
-                .remove_modifier(Modifier::DIM);
+            span.style = span.style.fg(Color::Gray).remove_modifier(Modifier::DIM);
         } else if span.style.add_modifier.contains(Modifier::DIM) {
             span.style = span.style.remove_modifier(Modifier::DIM);
         }
@@ -536,18 +533,24 @@ mod tests {
         for label in ["Status Line", "All (24)", "Apply", "Title Ref"] {
             let expected_base = display_width_plain(label);
 
-            let utf8_capped = soft_pill_spans(label, Color::Black, Color::Cyan, true, true, utf8_icons);
+            let utf8_capped =
+                soft_pill_spans(label, Color::Black, Color::Cyan, true, true, utf8_icons);
             let utf8_text = spans_plain_text(&utf8_capped);
             assert_eq!(utf8_capped.len(), 1);
             assert_eq!(utf8_text, format!(" {label} "));
-            assert!(!utf8_text.chars().any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c)));
+            assert!(
+                !utf8_text
+                    .chars()
+                    .any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
+            );
             assert_eq!(
                 display_width_plain(&utf8_text),
                 usize::from(soft_pill_width(label, true, utf8_icons))
             );
             assert_eq!(display_width_plain(&utf8_text), expected_base + 2);
 
-            let nf_uncapped = soft_pill_spans(label, Color::White, Color::DarkGray, false, false, nf_icons);
+            let nf_uncapped =
+                soft_pill_spans(label, Color::White, Color::DarkGray, false, false, nf_icons);
             let nf_uncapped_text = spans_plain_text(&nf_uncapped);
             assert_eq!(nf_uncapped.len(), 1);
             assert_eq!(nf_uncapped_text, format!(" {label} "));
@@ -626,21 +629,36 @@ mod tests {
         let label = "Save & Quit";
         let label_w = display_width_plain(label);
 
-        let standalone_nf =
-            selected_action_pill_spans(label, Color::Black, Color::Green, None, nf);
-        assert_eq!(spans_plain_text(&standalone_nf), format!("\u{e0b6}{label}\u{e0b4}"));
+        let standalone_nf = selected_action_pill_spans(label, Color::Black, Color::Green, None, nf);
+        assert_eq!(
+            spans_plain_text(&standalone_nf),
+            format!("\u{e0b6}{label}\u{e0b4}")
+        );
         assert_eq!(standalone_nf[0].style.fg, Some(Color::Green));
         assert_eq!(standalone_nf[0].style.bg, None);
         assert!(standalone_nf[1].style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(display_width_plain(&spans_plain_text(&standalone_nf)), label_w + 2);
+        assert_eq!(
+            display_width_plain(&spans_plain_text(&standalone_nf)),
+            label_w + 2
+        );
 
-        let standalone_utf8 =
-            selected_action_pill_spans(label, Color::Black, Color::Green, Some(Color::DarkGray), utf8);
+        let standalone_utf8 = selected_action_pill_spans(
+            label,
+            Color::Black,
+            Color::Green,
+            Some(Color::DarkGray),
+            utf8,
+        );
         assert_eq!(spans_plain_text(&standalone_utf8), format!(" {label} "));
-        assert!(!spans_plain_text(&standalone_utf8)
-            .chars()
-            .any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c)));
-        assert_eq!(display_width_plain(&spans_plain_text(&standalone_utf8)), label_w + 2);
+        assert!(
+            !spans_plain_text(&standalone_utf8)
+                .chars()
+                .any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
+        );
+        assert_eq!(
+            display_width_plain(&spans_plain_text(&standalone_utf8)),
+            label_w + 2
+        );
 
         // Unselected buttons stay `( <label> )` respecting `unselected_bold`.
         let unsel_bold = action_button_slot_spans(
@@ -658,7 +676,10 @@ mod tests {
         assert_eq!(unsel_bold[0].content.as_ref(), format!("( {label} )"));
         assert_eq!(unsel_bold[0].style.fg, Some(Color::Green));
         assert!(unsel_bold[0].style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(display_width_plain(&spans_plain_text(&unsel_bold)), label_w + 4);
+        assert_eq!(
+            display_width_plain(&spans_plain_text(&unsel_bold)),
+            label_w + 4
+        );
 
         let unsel_plain = action_button_slot_spans(
             label,
@@ -690,7 +711,10 @@ mod tests {
             spans_plain_text(&fixed_nf),
             format!(" \u{e0b6}{label}\u{e0b4} ")
         );
-        assert_eq!(display_width_plain(&spans_plain_text(&fixed_nf)), label_w + 4);
+        assert_eq!(
+            display_width_plain(&spans_plain_text(&fixed_nf)),
+            label_w + 4
+        );
         assert_eq!(fixed_nf[0].style.bg, Some(Color::DarkGray));
         assert_eq!(fixed_nf[1].style.bg, Some(Color::DarkGray));
         assert_eq!(fixed_nf[3].style.bg, Some(Color::DarkGray));
@@ -708,7 +732,10 @@ mod tests {
             utf8,
         );
         assert_eq!(spans_plain_text(&fixed_utf8), format!("  {label}  "));
-        assert_eq!(display_width_plain(&spans_plain_text(&fixed_utf8)), label_w + 4);
+        assert_eq!(
+            display_width_plain(&spans_plain_text(&fixed_utf8)),
+            label_w + 4
+        );
         assert_eq!(fixed_utf8[0].style.bg, None);
         assert_eq!(fixed_utf8[2].style.bg, None);
 
@@ -728,7 +755,10 @@ mod tests {
             spans_plain_text(&compact_nf),
             format!("\u{e0b6}{label}\u{e0b4}")
         );
-        assert_eq!(display_width_plain(&spans_plain_text(&compact_nf)), label_w + 2);
+        assert_eq!(
+            display_width_plain(&spans_plain_text(&compact_nf)),
+            label_w + 2
+        );
         assert_eq!(compact_nf[0].style.bg, Some(Color::DarkGray));
         assert_eq!(compact_nf[2].style.bg, Some(Color::DarkGray));
     }
@@ -779,18 +809,26 @@ mod tests {
         assert_eq!(display_width_plain(&line_plain_text(&overflow_nf)), 8);
         assert_eq!(line_plain_text(&overflow_nf), "dim chi\u{e0b4}");
         assert_eq!(overflow_nf.spans[1].style.bg, Some(Color::Cyan));
-        assert_eq!(overflow_nf.spans.last().unwrap().content.as_ref(), "\u{e0b4}");
+        assert_eq!(
+            overflow_nf.spans.last().unwrap().content.as_ref(),
+            "\u{e0b4}"
+        );
 
         // Nerd Font OFF fills full width with no PUA cap glyph.
         let short_utf8 = selected_row_line(build_sample(), 18, utf8);
         assert_eq!(display_width_plain(&line_plain_text(&short_utf8)), 18);
-        assert!(!line_plain_text(&short_utf8)
-            .chars()
-            .any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c)));
+        assert!(
+            !line_plain_text(&short_utf8)
+                .chars()
+                .any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
+        );
         assert_eq!(short_utf8.spans[0].style.fg, Some(Color::Gray));
         assert_eq!(short_utf8.spans[1].style.bg, Some(Color::Cyan));
         assert_eq!(short_utf8.spans[2].style.bg, Some(Color::DarkGray));
-        assert_eq!(short_utf8.spans.last().unwrap().style.bg, Some(Color::DarkGray));
+        assert_eq!(
+            short_utf8.spans.last().unwrap().style.bg,
+            Some(Color::DarkGray)
+        );
 
         // width == 1 degrades gracefully under Nerd Font ON (no cap, full 1-col highlight).
         let one_col = selected_row_line(build_sample(), 1, nf);
@@ -841,8 +879,15 @@ mod tests {
         assert_eq!(line_plain_text(&gap2), "Icon  On");
 
         // Narrow row truncates label cleanly without overlapping control.
-        let (narrow, narrow_col) =
-            split_form_row_line("▸ ", "Very Long Property Label:", label_style, ctrl(), 12, false, nf);
+        let (narrow, narrow_col) = split_form_row_line(
+            "▸ ",
+            "Very Long Property Label:",
+            label_style,
+            ctrl(),
+            12,
+            false,
+            nf,
+        );
         assert_eq!(narrow_col, 9);
         assert_eq!(display_width_plain(&line_plain_text(&narrow)), 11);
         assert!(line_plain_text(&narrow).ends_with(" On"));
@@ -855,8 +900,15 @@ mod tests {
         assert!(line_plain_text(&tiny_prefix).ends_with(" On"));
 
         // Control wider than or equal to content_w clips control via truncate_to_width and returns offset 0.
-        let (ctrl_overflow, ctrl_col) =
-            split_form_row_line("", "A", label_style, vec![Span::raw("1234567890")], 6, false, nf);
+        let (ctrl_overflow, ctrl_col) = split_form_row_line(
+            "",
+            "A",
+            label_style,
+            vec![Span::raw("1234567890")],
+            6,
+            false,
+            nf,
+        );
         assert_eq!(ctrl_col, 0);
         assert_eq!(line_plain_text(&ctrl_overflow), "12...");
         assert_eq!(display_width_plain(&line_plain_text(&ctrl_overflow)), 5);
@@ -944,7 +996,12 @@ mod tests {
         ]);
         lift_selected_row_contrast(&mut selected_line);
         assert_eq!(selected_line.spans[0].style.fg, Some(Color::Gray));
-        assert!(!selected_line.spans[0].style.add_modifier.contains(Modifier::DIM));
+        assert!(
+            !selected_line.spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::DIM)
+        );
         assert_eq!(selected_line.spans[1].style.fg, Some(Color::Green));
     }
 

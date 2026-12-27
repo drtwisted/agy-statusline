@@ -63,7 +63,10 @@ fn color_picker_tight_caps_and_hit_rects_across_viewports_and_nerd_font_modes() 
 
         // Active tab (`Swatches`) has tight rounded caps; inactive tabs stay plain padded text.
         let (_, sw_tab_r) = on_tabs[0];
-        assert_eq!(buf_on[(sw_tab_r.x, sw_tab_r.y)].symbol(), nf_icons.pill_left);
+        assert_eq!(
+            buf_on[(sw_tab_r.x, sw_tab_r.y)].symbol(),
+            nf_icons.pill_left
+        );
         assert_eq!(
             buf_on[(sw_tab_r.right() - 1, sw_tab_r.y)].symbol(),
             nf_icons.pill_right
@@ -76,7 +79,10 @@ fn color_picker_tight_caps_and_hit_rects_across_viewports_and_nerd_font_modes() 
         }
 
         // Every solid-fill swatch chip (active Cyan and unselected DarkGray) gets tight caps.
-        assert!(!on_swatches.is_empty(), "expected swatches rendered at {w}x{h}");
+        assert!(
+            !on_swatches.is_empty(),
+            "expected swatches rendered at {w}x{h}"
+        );
         let mut saw_cyan = false;
         let mut saw_darkgray = false;
         for &(_, _, chip_r) in &on_swatches {
@@ -96,7 +102,10 @@ fn color_picker_tight_caps_and_hit_rects_across_viewports_and_nerd_font_modes() 
                 _ => {}
             }
         }
-        assert!(saw_darkgray, "expected unselected DarkGray swatch cap at {w}x{h}");
+        assert!(
+            saw_darkgray,
+            "expected unselected DarkGray swatch cap at {w}x{h}"
+        );
         if h >= 20 {
             assert!(saw_cyan, "expected active Cyan swatch cap at {w}x{h}");
         }

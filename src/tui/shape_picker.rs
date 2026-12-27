@@ -249,9 +249,7 @@ impl ShapePickerState {
                 if rows[start].is_interactive() {
                     start
                 } else {
-                    rows.iter()
-                        .position(|r| r.is_interactive())
-                        .unwrap_or(0)
+                    rows.iter().position(|r| r.is_interactive()).unwrap_or(0)
                 }
             });
         }
@@ -421,7 +419,11 @@ pub fn render_shape_picker_modal(
     app.shape_picker.ensure_visible(vis_rows, rows.len());
 
     let title = if rows.len() > vis_rows {
-        let start_disp = app.shape_picker.scroll_offset.min(rows.len().saturating_sub(1)) + 1;
+        let start_disp = app
+            .shape_picker
+            .scroll_offset
+            .min(rows.len().saturating_sub(1))
+            + 1;
         let end_disp = (app.shape_picker.scroll_offset + vis_rows).min(rows.len());
         format!(" Element Shape ({start_disp}-{end_disp}/{}) ", rows.len())
     } else {
@@ -511,7 +513,10 @@ fn render_recipe_list(
                 frame.render_widget(Paragraph::new(divider), row_rect);
             }
             ShapePickerRow::Recipe(recipe_idx) => {
-                app.shape_picker.layout_rects.row_rects.push((row_idx, row_rect));
+                app.shape_picker
+                    .layout_rects
+                    .row_rects
+                    .push((row_idx, row_rect));
                 let recipe = &recipes[recipe_idx];
                 let selected = row_idx == app.shape_picker.selected_row;
                 let is_active = active_id == Some(recipe.id);
@@ -528,9 +533,7 @@ fn render_recipe_list(
                 let mut control_spans = Vec::new();
                 let show_active_pill = is_active
                     && usize::from(area.width)
-                        >= display_width_plain(recipe.name)
-                            + display_width_plain(&preview)
-                            + 13;
+                        >= display_width_plain(recipe.name) + display_width_plain(&preview) + 13;
                 if show_active_pill {
                     control_spans.extend(soft_pill_spans_on_bg(
                         "Active",

@@ -11,8 +11,7 @@ use agy_statusline::config::{
 use agy_statusline::render::RenderOptions;
 use agy_statusline::tui::settings::{SettingsRow, build_settings_rows};
 use agy_statusline::tui::{
-    GlobalColorSlot, LayoutMode, TuiIcons, WorkbenchApp, WorkbenchPrefs,
-    run_headless_events,
+    GlobalColorSlot, LayoutMode, TuiIcons, WorkbenchApp, WorkbenchPrefs, run_headless_events,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -666,7 +665,9 @@ fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo()
     );
     assert!(app.config.globals.use_theme_bg);
     let bg_text = harness::buffer_text(&bg_buf);
-    assert!(bg_text.contains("Theme BG") && bg_text.contains(&format!("{} Solid", nf_icons.toggle_on)));
+    assert!(
+        bg_text.contains("Theme BG") && bg_text.contains(&format!("{} Solid", nf_icons.toggle_on))
+    );
 
     // Undo Theme BG -> Transparent, then Undo Nerd Font -> Auto (reverts chrome back to UTF-8).
     let undo_bg_buf = run_headless_events(&mut app, 120, 35, &[ctrl_key('z')]);
@@ -682,7 +683,9 @@ fn settings_nerd_font_and_theme_bg_toggles_update_chrome_preview_and_undo_redo()
     assert_eq!(app.config.globals.nerd_font, NerdFontMode::Auto);
     assert!(!app.resolved_nerd_font());
     let reverted_text = harness::buffer_text(&undo_nf_buf);
-    assert!(reverted_text.contains("Nerd Font") && reverted_text.contains("\u{2039} Auto \u{203a}"));
+    assert!(
+        reverted_text.contains("Nerd Font") && reverted_text.contains("\u{2039} Auto \u{203a}")
+    );
     assert!(!reverted_text.contains(nf_icons.tab_status_line));
 
     // Redo Nerd Font -> On restores Nerd Font TUI chrome immediately.
@@ -776,7 +779,10 @@ fn option_a_settings_rounded_modal_and_all_seven_semantic_switches() {
             .map(|x| after_buf[(x, row_rect.y)].symbol())
             .collect();
         if was_off {
-            assert!(after_row.contains("(\u{2500}\u{25cf})"), "expected ON on {target:?}");
+            assert!(
+                after_row.contains("(\u{2500}\u{25cf})"),
+                "expected ON on {target:?}"
+            );
             let dot_x = (row_rect.x..row_rect.right())
                 .find(|&x| after_buf[(x, row_rect.y)].symbol() == "\u{25cf}")
                 .expect("● glyph");
@@ -787,7 +793,10 @@ fn option_a_settings_rounded_modal_and_all_seven_semantic_switches() {
                     .contains(Modifier::BOLD)
             );
         } else {
-            assert!(after_row.contains("(\u{25cb}\u{2500})"), "expected OFF on {target:?}");
+            assert!(
+                after_row.contains("(\u{25cb}\u{2500})"),
+                "expected OFF on {target:?}"
+            );
         }
     }
 
@@ -932,14 +941,7 @@ fn settings_caps_cap_colors_center_mode_symbol_picker_undo_and_pua_free_parity()
     }
 
     // 6. Responsive viewports & Nerd Font Off PUA-free parity with stored PUA caps/separator.
-    let sizes: &[(u16, u16)] = &[
-        (160, 45),
-        (120, 35),
-        (80, 24),
-        (60, 20),
-        (40, 16),
-        (40, 12),
-    ];
+    let sizes: &[(u16, u16)] = &[(160, 45), (120, 35), (80, 24), (60, 20), (40, 16), (40, 12)];
     for &(w, h) in sizes {
         for nf in [NerdFontMode::On, NerdFontMode::Off] {
             let mut vp_app = default_app();
@@ -957,9 +959,7 @@ fn settings_caps_cap_colors_center_mode_symbol_picker_undo_and_pua_free_parity()
             );
             if nf == NerdFontMode::Off {
                 assert!(
-                    !text
-                        .chars()
-                        .any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}')),
+                    !text.chars().any(|ch| matches!(ch, '\u{e000}'..='\u{f8ff}')),
                     "zero BMP PUA codepoints in Settings under NerdFontMode::Off at {w}x{h}"
                 );
             }

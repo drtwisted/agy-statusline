@@ -1070,14 +1070,26 @@ mod tests {
             ..GlobalConfig::default()
         };
         assert_eq!(
-            resolve_element_bg(&inst, &partial_globals, InheritedColors::default(), true, true),
+            resolve_element_bg(
+                &inst,
+                &partial_globals,
+                InheritedColors::default(),
+                true,
+                true
+            ),
             Some(surface)
         );
 
         // No palette -> neutral Ansi256(237) / Ansi256(239) fallback
         let bare_globals = GlobalConfig::default();
         assert_eq!(
-            resolve_element_bg(&inst, &bare_globals, InheritedColors::default(), true, false),
+            resolve_element_bg(
+                &inst,
+                &bare_globals,
+                InheritedColors::default(),
+                true,
+                false
+            ),
             Some(DEFAULT_CAPSULE_SURFACE_BG)
         );
         assert_eq!(

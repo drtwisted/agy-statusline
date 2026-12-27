@@ -68,8 +68,15 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert!(text.contains("3 Property Inspector"));
         assert!(!text.contains("Title:"));
         assert!(text.contains("4 Live Preview"));
-        assert!(text.contains('╭') && text.contains('╮') && text.contains('╰') && text.contains('╯'));
-        assert!(!text.contains('┌') && !text.contains('┐') && !text.contains('└') && !text.contains('┘'));
+        assert!(
+            text.contains('╭') && text.contains('╮') && text.contains('╰') && text.contains('╯')
+        );
+        assert!(
+            !text.contains('┌')
+                && !text.contains('┐')
+                && !text.contains('└')
+                && !text.contains('┘')
+        );
         assert!(layout.title_preview_rect.is_none());
         assert!(layout.ref_preview_rects.is_empty());
     }
@@ -151,7 +158,12 @@ fn responsive_viewports_render_expected_breakpoints_and_resize_guard() {
         assert!(!text.contains("Compact Overlay (1-col)"));
         assert!(!text.contains("Title:"));
         assert!(text.contains("4 Preview") || text.contains("4 Live Preview"));
-        assert!(text.contains(" +L ") && text.contains(" -L ") && text.contains(" Cl ") && text.contains(" X "));
+        assert!(
+            text.contains(" +L ")
+                && text.contains(" -L ")
+                && text.contains(" Cl ")
+                && text.contains(" X ")
+        );
         assert!(!text.contains("[+L]"));
     }
 
@@ -623,7 +635,13 @@ fn separated_preview_reference_toggle_readonly_isolation_and_themes_auto_reveal(
     let wt_on_text = harness::buffer_text(&wt_on);
     assert!(wt_on_text.contains("4 Title Preview"));
     assert!(wt_on_text.contains("Ref Bar"));
-    assert!(app.last_layout.as_ref().unwrap().line_action_rects.is_empty());
+    assert!(
+        app.last_layout
+            .as_ref()
+            .unwrap()
+            .line_action_rects
+            .is_empty()
+    );
     let wt_ref_row = app.last_layout.as_ref().unwrap().ref_preview_rects[0];
     let _ = run_headless_events(
         &mut app,
@@ -737,7 +755,10 @@ fn phase2_tight_caps_mock_ref_toolbar_and_themes_rows_across_viewports() {
             .find(|(t, _)| *t == WorkbenchTab::StatusLine)
             .expect("active tab")
             .1;
-        assert_eq!(buf_on[(active_tab_r.x, active_tab_r.y)].symbol(), nf_icons.pill_left);
+        assert_eq!(
+            buf_on[(active_tab_r.x, active_tab_r.y)].symbol(),
+            nf_icons.pill_left
+        );
         assert_eq!(
             buf_on[(active_tab_r.right() - 1, active_tab_r.y)].symbol(),
             nf_icons.pill_right
@@ -745,7 +766,10 @@ fn phase2_tight_caps_mock_ref_toolbar_and_themes_rows_across_viewports() {
 
         let settings_r = on_layout.settings_button_rect;
         if settings_r.width >= 10 {
-            assert_eq!(buf_on[(settings_r.x, settings_r.y)].symbol(), nf_icons.pill_left);
+            assert_eq!(
+                buf_on[(settings_r.x, settings_r.y)].symbol(),
+                nf_icons.pill_left
+            );
             assert_eq!(
                 buf_on[(settings_r.right() - 1, settings_r.y)].symbol(),
                 nf_icons.pill_right
@@ -775,7 +799,10 @@ fn phase2_tight_caps_mock_ref_toolbar_and_themes_rows_across_viewports() {
             let tc_badge: String = (tc_layout.mock_badge_rect.x..tc_layout.mock_badge_rect.right())
                 .map(|x| tc_buf[(x, tc_layout.mock_badge_rect.y)].symbol())
                 .collect();
-            assert_eq!(tc_badge, format!("{}Tool Confirm{}", nf_icons.pill_left, nf_icons.pill_right));
+            assert_eq!(
+                tc_badge,
+                format!("{}Tool Confirm{}", nf_icons.pill_left, nf_icons.pill_right)
+            );
 
             app_on.mock_scenario = MockScenario::HighContext;
             let hc_buf = run_headless_events(&mut app_on, w, h, &[]);
@@ -786,7 +813,10 @@ fn phase2_tight_caps_mock_ref_toolbar_and_themes_rows_across_viewports() {
             let hc_badge: String = (hc_layout.mock_badge_rect.x..hc_layout.mock_badge_rect.right())
                 .map(|x| hc_buf[(x, hc_layout.mock_badge_rect.y)].symbol())
                 .collect();
-            assert_eq!(hc_badge, format!("{}High Context{}", nf_icons.pill_left, nf_icons.pill_right));
+            assert_eq!(
+                hc_badge,
+                format!("{}High Context{}", nf_icons.pill_left, nf_icons.pill_right)
+            );
         } else if on_layout.mock_badge_rect.width >= 4 {
             assert_eq!(
                 buf_on[(on_layout.mock_badge_rect.x, on_layout.mock_badge_rect.y)].symbol(),
@@ -797,7 +827,7 @@ fn phase2_tight_caps_mock_ref_toolbar_and_themes_rows_across_viewports() {
                     on_layout.mock_badge_rect.right() - 1,
                     on_layout.mock_badge_rect.y
                 )]
-                .symbol(),
+                    .symbol(),
                 nf_icons.pill_right
             );
         }
@@ -806,7 +836,10 @@ fn phase2_tight_caps_mock_ref_toolbar_and_themes_rows_across_viewports() {
         let ref_r = on_layout.ref_toggle_rect;
         if ref_r.width >= 6 {
             assert_eq!(buf_on[(ref_r.x, ref_r.y)].symbol(), nf_icons.pill_left);
-            assert_eq!(buf_on[(ref_r.right() - 1, ref_r.y)].symbol(), nf_icons.pill_right);
+            assert_eq!(
+                buf_on[(ref_r.right() - 1, ref_r.y)].symbol(),
+                nf_icons.pill_right
+            );
         } else if ref_r.width == 2 {
             let ref_str: String = (ref_r.x..ref_r.right())
                 .map(|x| buf_on[(x, ref_r.y)].symbol())
@@ -817,7 +850,10 @@ fn phase2_tight_caps_mock_ref_toolbar_and_themes_rows_across_viewports() {
         // All preview toolbar buttons have tight rounded caps.
         for &(_, btn_r) in &on_layout.line_action_rects {
             assert_eq!(buf_on[(btn_r.x, btn_r.y)].symbol(), nf_icons.pill_left);
-            assert_eq!(buf_on[(btn_r.right() - 1, btn_r.y)].symbol(), nf_icons.pill_right);
+            assert_eq!(
+                buf_on[(btn_r.right() - 1, btn_r.y)].symbol(),
+                nf_icons.pill_right
+            );
         }
 
         // Themes tab active kind filter, active scope pill, and right-capped selected preset row.

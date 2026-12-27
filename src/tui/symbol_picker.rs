@@ -1747,11 +1747,10 @@ pub fn render_symbol_picker_modal(
 
     frame.render_widget(Clear, window_rect);
 
-    let title = app
-        .symbol_picker
-        .target
-        .as_ref()
-        .map_or_else(|| " Symbol Picker ".to_owned(), |t| format!(" {} ", t.title()));
+    let title = app.symbol_picker.target.as_ref().map_or_else(
+        || " Symbol Picker ".to_owned(),
+        |t| format!(" {} ", t.title()),
+    );
     let block = rounded_block(
         title,
         Style::default()
@@ -1806,9 +1805,7 @@ pub fn render_symbol_picker_modal(
     };
 
     // Optional Apply Mode toggle bar (ONLY for `SymbolPickerTarget::GlobalCap`).
-    if app.symbol_picker.is_global_cap_target()
-        && inner.bottom().saturating_sub(body_top_y) >= 3
-    {
+    if app.symbol_picker.is_global_cap_target() && inner.bottom().saturating_sub(body_top_y) >= 3 {
         let apply_row = Rect {
             x: inner.x,
             y: body_top_y,
@@ -2155,7 +2152,10 @@ fn render_symbol_grid(
                 width: cell_w,
                 height: 1,
             };
-            picker.layout_rects.grid_cell_rects.push((entry_idx, cell_rect));
+            picker
+                .layout_rects
+                .grid_cell_rects
+                .push((entry_idx, cell_rect));
 
             let selected = entry_idx == picker.grid_cursor
                 && picker.footer_focus == SymbolPickerFooterFocus::Grid;
@@ -2209,12 +2209,10 @@ fn render_picker_footer(
     }
 
     let entries = picker.filtered_entries(nerd_font);
-    let matched_name = picker.staged_value.as_deref().and_then(|val| {
-        entries
-            .iter()
-            .find(|e| e.glyph == val)
-            .map(|e| e.name)
-    });
+    let matched_name = picker
+        .staged_value
+        .as_deref()
+        .and_then(|val| entries.iter().find(|e| e.glyph == val).map(|e| e.name));
 
     if area.height >= 2 {
         let readout_row = Rect {
@@ -2356,8 +2354,14 @@ mod tests {
 
     #[test]
     fn smart_initial_tab_depends_on_target_and_nerd_font() {
-        assert_eq!(initial_tab_for_target(&cap_target(), true), SymbolPickerTab::Caps);
-        assert_eq!(initial_tab_for_target(&cap_target(), false), SymbolPickerTab::Caps);
+        assert_eq!(
+            initial_tab_for_target(&cap_target(), true),
+            SymbolPickerTab::Caps
+        );
+        assert_eq!(
+            initial_tab_for_target(&cap_target(), false),
+            SymbolPickerTab::Caps
+        );
         assert_eq!(
             initial_tab_for_target(
                 &SymbolPickerTarget::GlobalDefaultSeparator {
@@ -2568,12 +2572,12 @@ mod tests {
 
     #[test]
     fn symbol_picker_global_cap_apply_mode_preview_commit_undo_cancel_and_hit_rects() {
-        use crossterm::event::{
-            Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-        };
         use crate::config::{ConfigStatus, NerdFontMode};
         use crate::render::RenderOptions;
         use crate::tui::run_headless_events;
+        use crossterm::event::{
+            Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
 
         let mut cfg = Config::default();
         cfg.globals.nerd_font = NerdFontMode::On;
@@ -2696,7 +2700,8 @@ mod tests {
         );
         assert_eq!(app.symbol_picker.apply_mode, SymbolApplyMode::ThisEdge);
         app.symbol_picker.staged_value = Some("(".to_owned());
-        app.symbol_picker.set_apply_mode(SymbolApplyMode::CutoutBoth);
+        app.symbol_picker
+            .set_apply_mode(SymbolApplyMode::CutoutBoth);
         app.refresh_symbol_picker_preview();
         assert_eq!(
             app.effective_preview_config().globals.end_cap.as_deref(),
@@ -2724,7 +2729,11 @@ mod tests {
         let narrow_buf = run_headless_events(&mut app, 40, 12, &[]);
         assert_eq!(app.symbol_picker.layout_rects.apply_mode_rects.len(), 4);
         let narrow_text: String = (0..12)
-            .map(|y| (0..40).map(|x| narrow_buf[(x, y)].symbol()).collect::<String>())
+            .map(|y| {
+                (0..40)
+                    .map(|x| narrow_buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
             .collect();
         assert!(
             !contains_bmp_pua(&narrow_text),

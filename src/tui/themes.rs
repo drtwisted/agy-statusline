@@ -1009,14 +1009,7 @@ fn append_palette_details(
     if palette.surface.is_some() || palette.surface_alt.is_some() {
         let mut row3 = Vec::new();
         if palette.surface.is_some() {
-            push_labeled_palette_swatch(
-                &mut row3,
-                "Surface",
-                palette.surface,
-                None,
-                icons,
-                level,
-            );
+            push_labeled_palette_swatch(&mut row3, "Surface", palette.surface, None, icons, level);
         }
         if palette.surface_alt.is_some() {
             let alt_label = if width >= 26 { "Surface Alt" } else { "Alt" };
@@ -1396,9 +1389,14 @@ mod tests {
         assert_eq!(cap_cell.symbol(), "\u{e0b4}");
         assert_eq!(cap_cell.fg, Color::DarkGray);
         assert_eq!(cap_cell.bg, Color::Reset);
-        let swatch_bg_preserved = (kw_rect.x..kw_rect.right() - 1)
-            .any(|x| buf[(x, kw_rect.y)].symbol() == "\u{25cf}" && buf[(x, kw_rect.y)].bg == expected_swatch_bg);
-        assert!(swatch_bg_preserved, "expected 5-dot swatch bg preserved on selected row");
+        let swatch_bg_preserved = (kw_rect.x..kw_rect.right() - 1).any(|x| {
+            buf[(x, kw_rect.y)].symbol() == "\u{25cf}"
+                && buf[(x, kw_rect.y)].bg == expected_swatch_bg
+        });
+        assert!(
+            swatch_bg_preserved,
+            "expected 5-dot swatch bg preserved on selected row"
+        );
 
         // Nerd Font OFF omits BMP PUA cap glyphs cleanly.
         app.config.globals.nerd_font = NerdFontMode::Off;
@@ -1445,9 +1443,11 @@ mod tests {
                 .palette
                 .as_ref()
                 .expect("preset palette");
-            let expected_surface =
-                color_spec_to_ratatui(pal.surface.expect("palette.surface"), app.resolved_color_level())
-                    .expect("surface color");
+            let expected_surface = color_spec_to_ratatui(
+                pal.surface.expect("palette.surface"),
+                app.resolved_color_level(),
+            )
+            .expect("surface color");
             let expected_surface_alt = color_spec_to_ratatui(
                 pal.surface_alt.expect("palette.surface_alt"),
                 app.resolved_color_level(),
@@ -1488,8 +1488,9 @@ mod tests {
 
                 // Verify swatch dots actually carry the palette surface and surface_alt colors.
                 let has_surface_dot = (0..area.height).any(|y| {
-                    (0..area.width)
-                        .any(|x| buf[(x, y)].symbol() == "\u{25cf}" && buf[(x, y)].fg == expected_surface)
+                    (0..area.width).any(|x| {
+                        buf[(x, y)].symbol() == "\u{25cf}" && buf[(x, y)].fg == expected_surface
+                    })
                 });
                 let has_surface_alt_dot = (0..area.height).any(|y| {
                     (0..area.width).any(|x| {

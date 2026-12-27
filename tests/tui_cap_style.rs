@@ -329,7 +329,12 @@ fn settings_shape_fill_join_inline_stepping_mouse_undo_and_no_powerline_e8() {
         .find(|(idx, _)| *idx == shape_idx)
         .expect("shape row rect")
         .1;
-    let _ = run_headless_events(&mut app, 100, 36, &[left_click(shape_row_r.x + 2, shape_row_r.y)]);
+    let _ = run_headless_events(
+        &mut app,
+        100,
+        36,
+        &[left_click(shape_row_r.x + 2, shape_row_r.y)],
+    );
     assert!(app.shape_picker.open);
 }
 
@@ -398,7 +403,10 @@ fn shape_picker_modal_browse_groups_keep_spacing_live_preview_cancel_and_single_
     app.shape_picker.select_row(pl_row);
     app.refresh_shape_picker_preview();
     let _ = run_headless_events(&mut app, 100, 34, &[]);
-    assert_eq!(app.config, original_cfg, "config must stay untouched while staging");
+    assert_eq!(
+        app.config, original_cfg,
+        "config must stay untouched while staging"
+    );
     assert!(!app.is_dirty());
     assert!(!app.history.can_undo());
     assert_eq!(
@@ -416,8 +424,14 @@ fn shape_picker_modal_browse_groups_keep_spacing_live_preview_cancel_and_single_
     // Toggle Keep Spacing via `s` key -> staged preview preserves custom padding & separator.
     let _ = run_headless_events(&mut app, 100, 34, &[key(KeyCode::Char('s'))]);
     assert!(app.shape_picker.keep_spacing);
-    assert_eq!(app.effective_preview_config().globals.default_padding.left, 3);
-    assert_eq!(app.effective_preview_config().globals.default_padding.right, 4);
+    assert_eq!(
+        app.effective_preview_config().globals.default_padding.left,
+        3
+    );
+    assert_eq!(
+        app.effective_preview_config().globals.default_padding.right,
+        4
+    );
     assert_eq!(
         app.effective_preview_config()
             .globals
@@ -439,7 +453,10 @@ fn shape_picker_modal_browse_groups_keep_spacing_live_preview_cancel_and_single_
     assert_eq!(app.shape_picker.layout_rects.apply_rect, apply_before);
     assert_eq!(app.shape_picker.layout_rects.cancel_rect, cancel_before);
     let _ = run_headless_events(&mut app, 100, 34, &[key(KeyCode::Right)]);
-    assert_eq!(app.shape_picker.footer_focus, ShapePickerFooterFocus::Cancel);
+    assert_eq!(
+        app.shape_picker.footer_focus,
+        ShapePickerFooterFocus::Cancel
+    );
     assert_eq!(app.shape_picker.layout_rects.apply_rect, apply_before);
     assert_eq!(app.shape_picker.layout_rects.cancel_rect, cancel_before);
 
@@ -719,15 +736,22 @@ fn themes_detail_surface_swatches_and_orthogonal_layout_color_live_preview() {
             )
             .expect("ratatui surface_alt");
             let has_surface_fg = (0..buf.area.height).any(|y| {
-                (0..buf.area.width)
-                    .any(|x| buf[(x, y)].symbol() == "\u{25cf}" && buf[(x, y)].fg == expected_surface)
+                (0..buf.area.width).any(|x| {
+                    buf[(x, y)].symbol() == "\u{25cf}" && buf[(x, y)].fg == expected_surface
+                })
             });
             let has_alt_fg = (0..buf.area.height).any(|y| {
                 (0..buf.area.width)
                     .any(|x| buf[(x, y)].symbol() == "\u{25cf}" && buf[(x, y)].fg == expected_alt)
             });
-            assert!(has_surface_fg, "{preset_id}: missing colored surface swatch dot");
-            assert!(has_alt_fg, "{preset_id}: missing colored surface_alt swatch dot");
+            assert!(
+                has_surface_fg,
+                "{preset_id}: missing colored surface swatch dot"
+            );
+            assert!(
+                has_alt_fg,
+                "{preset_id}: missing colored surface_alt swatch dot"
+            );
         }
     }
 
@@ -765,7 +789,10 @@ fn themes_detail_surface_swatches_and_orthogonal_layout_color_live_preview() {
         // Stage Color preset `kanagawa-wave` without mutating config.
         app.themes.selected_preset = color_idx;
         let _ = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Char(' '))]);
-        assert_eq!(app.config, after_layout, "staged color preview must not mutate config");
+        assert_eq!(
+            app.config, after_layout,
+            "staged color preview must not mutate config"
+        );
 
         let preview = app.effective_preview_config();
         assert_eq!(
@@ -806,10 +833,16 @@ fn wave3_cap_style_screens_pass_nine_size_matrix_on_and_off() {
             app_settings.settings.selected_row = shape_idx;
             let buf_s = run_headless_events(&mut app_settings, w, h, &[]);
             let s_win = app_settings.settings.window_rect;
-            assert!(s_win.width > 0 && s_win.height > 0, "settings {ctx}: empty window");
+            assert!(
+                s_win.width > 0 && s_win.height > 0,
+                "settings {ctx}: empty window"
+            );
             assert_rounded_border(&buf_s, s_win, &format!("settings {ctx}"));
             let s_text = rect_text(&buf_s, s_win);
-            assert!(!s_text.contains("Powerline (E8)"), "settings {ctx}: stale Powerline (E8)");
+            assert!(
+                !s_text.contains("Powerline (E8)"),
+                "settings {ctx}: stale Powerline (E8)"
+            );
             assert_no_bracket_button_chrome(&s_text, &format!("settings {ctx}"));
             if nerd_font == NerdFontMode::Off {
                 assert_no_bmp_pua(&buf_s, &format!("settings {ctx}"));
@@ -828,7 +861,10 @@ fn wave3_cap_style_screens_pass_nine_size_matrix_on_and_off() {
                 .collect();
             assert_pairwise_disjoint(&s_rows, &format!("settings rows {ctx}"));
             for (_, r) in &s_rows {
-                assert!(rect_inside(*r, s_win), "settings {ctx}: row {r:?} outside {s_win:?}");
+                assert!(
+                    rect_inside(*r, s_win),
+                    "settings {ctx}: row {r:?} outside {s_win:?}"
+                );
             }
             if app_settings.settings.cap_shape_prev_rect.width > 0
                 && app_settings.settings.cap_shape_next_rect.width > 0
@@ -848,7 +884,10 @@ fn wave3_cap_style_screens_pass_nine_size_matrix_on_and_off() {
             let buf_sp = run_headless_events(&mut app_shape, w, h, &[]);
             let sp_rects = app_shape.shape_picker.layout_rects.clone();
             let sp_win = sp_rects.window_rect;
-            assert!(sp_win.width >= 10 && sp_win.height >= 6, "shape_picker {ctx}: too small");
+            assert!(
+                sp_win.width >= 10 && sp_win.height >= 6,
+                "shape_picker {ctx}: too small"
+            );
             assert_rounded_border(&buf_sp, sp_win, &format!("shape_picker {ctx}"));
             assert_no_bracket_button_chrome(
                 &rect_text(&buf_sp, sp_win),
@@ -906,7 +945,10 @@ fn wave3_cap_style_screens_pass_nine_size_matrix_on_and_off() {
             let buf_sym = run_headless_events(&mut app_sym, w, h, &[]);
             let sym_rects = app_sym.symbol_picker.layout_rects.clone();
             let sym_win = sym_rects.window_rect;
-            assert!(sym_win.width >= 10 && sym_win.height >= 6, "symbol_picker {ctx}: too small");
+            assert!(
+                sym_win.width >= 10 && sym_win.height >= 6,
+                "symbol_picker {ctx}: too small"
+            );
             assert_rounded_border(&buf_sym, sym_win, &format!("symbol_picker {ctx}"));
             assert_no_bracket_button_chrome(
                 &rect_text(&buf_sym, sym_win),
@@ -954,7 +996,10 @@ fn wave3_cap_style_screens_pass_nine_size_matrix_on_and_off() {
             if !sym_rects.apply_mode_rects.is_empty() {
                 let am_y = sym_rects.apply_mode_rects[0].1.y;
                 for (m, r) in &sym_rects.apply_mode_rects {
-                    assert_eq!(r.y, am_y, "symbol_picker {ctx}: apply_mode {m:?} misaligned row");
+                    assert_eq!(
+                        r.y, am_y,
+                        "symbol_picker {ctx}: apply_mode {m:?} misaligned row"
+                    );
                 }
             }
 

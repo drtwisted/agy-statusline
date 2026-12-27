@@ -94,7 +94,10 @@ fn welcome_startup_live_preview_hooks_and_suppression_across_relaunch() {
     assert!(initial_text.contains("Welcome to agy-statusline Live Workbench"));
     assert!(initial_text.contains("Starter Preset"));
     assert!(!initial_text.contains("Starter Preset:"));
-    assert!(initial_text.contains("Don't show again") && initial_text.contains("(\u{25cb}\u{2500}) Off"));
+    assert!(
+        initial_text.contains("Don't show again")
+            && initial_text.contains("(\u{25cb}\u{2500}) Off")
+    );
     assert!(initial_text.contains('╭') && initial_text.contains('╯'));
     assert!(initial_text.contains("flaky"));
     assert!(initial_text.contains("tmux"));
@@ -1122,7 +1125,9 @@ fn themes_kind_filtering_five_dot_swatches_bg_toggle_and_color_apply() {
     let expected_kw_bg =
         color_spec_to_ratatui(kw_palette.bg.unwrap(), ResolvedColorLevel::Truecolor).unwrap();
     let dot_cols: Vec<u16> = (kw_rect.x..kw_rect.right())
-        .filter(|&x| color_buf[(x, kw_rect.y)].symbol() == TuiIcons::for_nerd_font(false).swatch_dot)
+        .filter(|&x| {
+            color_buf[(x, kw_rect.y)].symbol() == TuiIcons::for_nerd_font(false).swatch_dot
+        })
         .collect();
     assert_eq!(
         dot_cols.len(),
@@ -1244,8 +1249,14 @@ fn welcome_composes_starter_layout_and_color_live_and_commits_atomically() {
     app.welcome.selected_row = color_idx;
     let composed_buf = run_headless_events(&mut app, 120, 35, &[key(KeyCode::Right)]);
     let composed_text = harness::buffer_text(&composed_buf);
-    assert!(composed_text.contains("Starter Preset") && composed_text.contains("\u{2039} Compact \u{203a}"));
-    assert!(composed_text.contains("Starter Color") && composed_text.contains("\u{2039} Kanagawa Wave \u{203a}"));
+    assert!(
+        composed_text.contains("Starter Preset")
+            && composed_text.contains("\u{2039} Compact \u{203a}")
+    );
+    assert!(
+        composed_text.contains("Starter Color")
+            && composed_text.contains("\u{2039} Kanagawa Wave \u{203a}")
+    );
     assert!(composed_text.contains(" PREVIEW: Compact + Kanagawa Wave "));
     assert_eq!(app.config, original);
     assert_eq!(
@@ -1361,8 +1372,7 @@ fn themes_auto_reveals_title_ref_on_title_affecting_scopes_and_reverts_cleanly()
         .find(|(m, _)| *m == ThemeApplyMode::LinesAndTitle)
         .unwrap()
         .1;
-    let unsuppressed_buf =
-        run_headless_events(&mut app, 160, 45, &[click_rect_center(scope_lt2)]);
+    let unsuppressed_buf = run_headless_events(&mut app, 160, 45, &[click_rect_center(scope_lt2)]);
     assert!(!app.themes_auto_ref_suppressed);
     assert!(harness::buffer_text(&unsuppressed_buf).contains("● Title Ref (auto)"));
 

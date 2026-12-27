@@ -1360,7 +1360,11 @@ mod tests {
         let globals = GlobalConfig::default();
         let eval = RenderEvalOptions::default();
 
-        assert!(widget.demand(&WidgetInstance::new(widget_ids::SUBAGENTS)).subagents_tracker);
+        assert!(
+            widget
+                .demand(&WidgetInstance::new(widget_ids::SUBAGENTS))
+                .subagents_tracker
+        );
         assert!(widget.descriptor().capabilities.supports_dim_parens);
         assert_eq!(SUBAGENT_MODES[0].value, "active_total_stale");
 
@@ -1469,10 +1473,17 @@ mod tests {
             HideCondition::NoData,
             HideCondition::Empty,
         ]);
-        let archived_out =
-            widget.render(&archived_only, &hide_all_zero_nodata, &globals, eval.clone());
+        let archived_out = widget.render(
+            &archived_only,
+            &hide_all_zero_nodata,
+            &globals,
+            eval.clone(),
+        );
         assert_eq!(archived_out.plain_text(), "sub 0/0 (4)");
-        assert_eq!(archived_out.as_segment().unwrap().severity, Severity::Normal);
+        assert_eq!(
+            archived_out.as_segment().unwrap().severity,
+            Severity::Normal
+        );
 
         // Non-stale modes hide cleanly on (0, 0, 4) when configured with zero/no_data.
         for mode in ["active_total", "total", "active"] {

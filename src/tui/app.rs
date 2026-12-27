@@ -23,16 +23,16 @@ use crate::render::{
     RenderEngine, RenderOptions, RenderedStatusLine, RenderedTitle, ResolvedColorLevel,
 };
 use crate::tui::color_picker::{ColorPickerState, ColorPickerTarget};
-use crate::tui::shape_picker::ShapePickerState;
-use crate::tui::symbol_picker::{
-    CapSide, SymbolApplyMode, SymbolPickerState, SymbolPickerTarget, apply_global_cap_with_mode,
-};
-use crate::tui::theme_dialogs::{ThemeExportDialog, ThemeImportDialog};
 use crate::tui::gallery::GalleryState;
 use crate::tui::icons::TuiIcons;
 use crate::tui::inspector::{ColorSlot, InspectorState, InspectorTarget};
 use crate::tui::interaction::{InteractionState, TitleHitSpan};
 use crate::tui::layout::WorkbenchLayout;
+use crate::tui::shape_picker::ShapePickerState;
+use crate::tui::symbol_picker::{
+    CapSide, SymbolApplyMode, SymbolPickerState, SymbolPickerTarget, apply_global_cap_with_mode,
+};
+use crate::tui::theme_dialogs::{ThemeExportDialog, ThemeImportDialog};
 use crate::widgets::{MockScenario, WidgetRegistry};
 
 /// Maximum number of undo snapshots retained in [`HistoryStack`].
@@ -1444,40 +1444,46 @@ impl WorkbenchApp {
         }
 
         let changed = match target {
-            Some(ColorPickerTarget::Settings { slot, .. }) => self.mutate_config(|cfg| match slot {
-                GlobalColorSlot::Fg => cfg.globals.fg = staged,
-                GlobalColorSlot::Bg => cfg.globals.bg = staged,
-                GlobalColorSlot::StartCapFg => cfg.globals.start_cap_fg = staged,
-                GlobalColorSlot::EndCapFg => cfg.globals.end_cap_fg = staged,
-            }),
-            Some(ColorPickerTarget::Inspector { slot, .. }) => match self.inspector.target.clone() {
-                Some(InspectorTarget::GalleryWidget { widget_type }) => {
-                    if self.inspector.draft_widget.widget_type != widget_type {
-                        self.inspector.draft_widget = WidgetInstance::new(widget_type);
+            Some(ColorPickerTarget::Settings { slot, .. }) => {
+                self.mutate_config(|cfg| match slot {
+                    GlobalColorSlot::Fg => cfg.globals.fg = staged,
+                    GlobalColorSlot::Bg => cfg.globals.bg = staged,
+                    GlobalColorSlot::StartCapFg => cfg.globals.start_cap_fg = staged,
+                    GlobalColorSlot::EndCapFg => cfg.globals.end_cap_fg = staged,
+                })
+            }
+            Some(ColorPickerTarget::Inspector { slot, .. }) => {
+                match self.inspector.target.clone() {
+                    Some(InspectorTarget::GalleryWidget { widget_type }) => {
+                        if self.inspector.draft_widget.widget_type != widget_type {
+                            self.inspector.draft_widget = WidgetInstance::new(widget_type);
+                        }
+                        let before = self.inspector.draft_widget.clone();
+                        apply_color_slot_to_widget(&mut self.inspector.draft_widget, &slot, staged);
+                        self.inspector.draft_widget != before
                     }
-                    let before = self.inspector.draft_widget.clone();
-                    apply_color_slot_to_widget(&mut self.inspector.draft_widget, &slot, staged);
-                    self.inspector.draft_widget != before
+                    Some(InspectorTarget::StatusLineWidget {
+                        line_index,
+                        widget_index,
+                    }) => self.mutate_config(|cfg| {
+                        if let Some(inst) = cfg
+                            .lines
+                            .get_mut(line_index)
+                            .and_then(|l| l.widgets.get_mut(widget_index))
+                        {
+                            apply_color_slot_to_widget(inst, &slot, staged);
+                        }
+                    }),
+                    Some(InspectorTarget::TitleWidget { widget_index }) => {
+                        self.mutate_config(|cfg| {
+                            if let Some(inst) = cfg.title.widgets.get_mut(widget_index) {
+                                apply_color_slot_to_widget(inst, &slot, staged);
+                            }
+                        })
+                    }
+                    Some(InspectorTarget::TitleSettings) | None => false,
                 }
-                Some(InspectorTarget::StatusLineWidget {
-                    line_index,
-                    widget_index,
-                }) => self.mutate_config(|cfg| {
-                    if let Some(inst) = cfg
-                        .lines
-                        .get_mut(line_index)
-                        .and_then(|l| l.widgets.get_mut(widget_index))
-                    {
-                        apply_color_slot_to_widget(inst, &slot, staged);
-                    }
-                }),
-                Some(InspectorTarget::TitleWidget { widget_index }) => self.mutate_config(|cfg| {
-                    if let Some(inst) = cfg.title.widgets.get_mut(widget_index) {
-                        apply_color_slot_to_widget(inst, &slot, staged);
-                    }
-                }),
-                Some(InspectorTarget::TitleSettings) | None => false,
-            },
+            }
             None => false,
         };
 
@@ -1576,44 +1582,42 @@ impl WorkbenchApp {
             Some(SymbolPickerTarget::GlobalDefaultSeparator { .. }) => self.mutate_config(|cfg| {
                 cfg.globals.default_separator = staged.clone();
             }),
-            Some(ref insp_target @ (SymbolPickerTarget::InspectorOptionGlyph { .. }
-            | SymbolPickerTarget::InspectorWidgetCap { .. }
-            | SymbolPickerTarget::InspectorWidgetSeparator { .. })) => {
-                match self.inspector.target.clone() {
-                    Some(InspectorTarget::GalleryWidget { widget_type }) => {
-                        if self.inspector.draft_widget.widget_type != widget_type {
-                            self.inspector.draft_widget = WidgetInstance::new(widget_type);
-                        }
-                        let before = self.inspector.draft_widget.clone();
-                        apply_symbol_target_to_widget(
-                            &mut self.inspector.draft_widget,
-                            insp_target,
-                            staged,
-                        );
-                        self.inspector.draft_widget != before
+            Some(
+                ref insp_target @ (SymbolPickerTarget::InspectorOptionGlyph { .. }
+                | SymbolPickerTarget::InspectorWidgetCap { .. }
+                | SymbolPickerTarget::InspectorWidgetSeparator { .. }),
+            ) => match self.inspector.target.clone() {
+                Some(InspectorTarget::GalleryWidget { widget_type }) => {
+                    if self.inspector.draft_widget.widget_type != widget_type {
+                        self.inspector.draft_widget = WidgetInstance::new(widget_type);
                     }
-                    Some(InspectorTarget::StatusLineWidget {
-                        line_index,
-                        widget_index,
-                    }) => self.mutate_config(|cfg| {
-                        if let Some(inst) = cfg
-                            .lines
-                            .get_mut(line_index)
-                            .and_then(|l| l.widgets.get_mut(widget_index))
-                        {
-                            apply_symbol_target_to_widget(inst, insp_target, staged.clone());
-                        }
-                    }),
-                    Some(InspectorTarget::TitleWidget { widget_index }) => {
-                        self.mutate_config(|cfg| {
-                            if let Some(inst) = cfg.title.widgets.get_mut(widget_index) {
-                                apply_symbol_target_to_widget(inst, insp_target, staged.clone());
-                            }
-                        })
-                    }
-                    Some(InspectorTarget::TitleSettings) | None => false,
+                    let before = self.inspector.draft_widget.clone();
+                    apply_symbol_target_to_widget(
+                        &mut self.inspector.draft_widget,
+                        insp_target,
+                        staged,
+                    );
+                    self.inspector.draft_widget != before
                 }
-            }
+                Some(InspectorTarget::StatusLineWidget {
+                    line_index,
+                    widget_index,
+                }) => self.mutate_config(|cfg| {
+                    if let Some(inst) = cfg
+                        .lines
+                        .get_mut(line_index)
+                        .and_then(|l| l.widgets.get_mut(widget_index))
+                    {
+                        apply_symbol_target_to_widget(inst, insp_target, staged.clone());
+                    }
+                }),
+                Some(InspectorTarget::TitleWidget { widget_index }) => self.mutate_config(|cfg| {
+                    if let Some(inst) = cfg.title.widgets.get_mut(widget_index) {
+                        apply_symbol_target_to_widget(inst, insp_target, staged.clone());
+                    }
+                }),
+                Some(InspectorTarget::TitleSettings) | None => false,
+            },
             None => false,
         };
 
@@ -1655,7 +1659,11 @@ impl WorkbenchApp {
         }
         let mut preview_cfg = self.config.clone();
         if let Some(recipe) = self.shape_picker.selected_recipe() {
-            apply_cap_shape(&mut preview_cfg.globals, recipe, self.shape_picker.keep_spacing);
+            apply_cap_shape(
+                &mut preview_cfg.globals,
+                recipe,
+                self.shape_picker.keep_spacing,
+            );
         }
         self.shape_picker.staged_preview = Some(preview_cfg);
         let width = self
@@ -1717,9 +1725,12 @@ impl WorkbenchApp {
             .target
             .as_ref()
             .is_some_and(ColorPickerTarget::is_bg);
-        let theme_opposite = self.config.globals.palette.as_ref().and_then(|pal| {
-            if editing_bg { pal.fg } else { pal.bg }
-        });
+        let theme_opposite = self
+            .config
+            .globals
+            .palette
+            .as_ref()
+            .and_then(|pal| if editing_bg { pal.fg } else { pal.bg });
         let global_opposite = if editing_bg {
             self.config.globals.fg
         } else {
@@ -1739,7 +1750,9 @@ impl WorkbenchApp {
                     Some(InspectorTarget::TitleWidget { widget_index }) => {
                         self.config.title.widgets.get(*widget_index)
                     }
-                    Some(InspectorTarget::GalleryWidget { .. }) => Some(&self.inspector.draft_widget),
+                    Some(InspectorTarget::GalleryWidget { .. }) => {
+                        Some(&self.inspector.draft_widget)
+                    }
                     Some(InspectorTarget::TitleSettings) | None => None,
                 };
                 widget.and_then(|inst| if editing_bg { inst.fg } else { inst.bg })
@@ -2475,8 +2488,8 @@ fn apply_symbol_target_to_widget(
         SymbolPickerTarget::InspectorWidgetSeparator { .. } => {
             inst.separator = value;
         }
-        SymbolPickerTarget::GlobalCap { .. } | SymbolPickerTarget::GlobalDefaultSeparator { .. } => {
-        }
+        SymbolPickerTarget::GlobalCap { .. }
+        | SymbolPickerTarget::GlobalDefaultSeparator { .. } => {}
     }
 }
 

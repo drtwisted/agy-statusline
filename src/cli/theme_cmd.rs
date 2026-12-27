@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn theme_export_supports_active_config_defaults_custom_metadata_presets_formats_and_degraded_refusal()
-    {
+     {
         let dir = unique_temp_dir("export");
         let cfg_path = dir.join("settings.json");
         let out_file = dir.join("exports/my-pill.json");
@@ -678,7 +678,11 @@ mod tests {
             &mut missing_err,
         );
         assert_eq!(missing_code, ExitCode::from(1));
-        assert!(String::from_utf8(missing_err).unwrap().contains("not found"));
+        assert!(
+            String::from_utf8(missing_err)
+                .unwrap()
+                .contains("not found")
+        );
 
         // Degraded active config refuses export with exit code 1.
         fs::write(&cfg_path, b"{not valid json").unwrap();

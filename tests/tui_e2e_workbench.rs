@@ -15,9 +15,7 @@ use agy_statusline::config::{
 use agy_statusline::host::displaced_hooks_sidecar_path;
 use agy_statusline::tui::dialogs::{execute_import_export, open_import_export_dialog};
 use agy_statusline::tui::host_tab::{HostTabRow, build_host_tab_rows};
-use agy_statusline::tui::inspector::{
-    ColorSlot, InspectorRow, TriBoolField, build_inspector_rows,
-};
+use agy_statusline::tui::inspector::{ColorSlot, InspectorRow, TriBoolField, build_inspector_rows};
 use agy_statusline::tui::settings::{SettingsRow, build_settings_rows};
 use agy_statusline::tui::welcome::{WelcomeRow, build_welcome_rows};
 use agy_statusline::tui::{
@@ -156,7 +154,10 @@ fn e2e_journey_first_launch_welcome_to_settings_save_and_relaunch() {
     let welcome_buf = run_headless_events(&mut app, 120, 35, &[]);
     let welcome_text = harness::buffer_text(&welcome_buf);
     assert!(welcome_text.contains("Welcome to agy-statusline Live Workbench"));
-    assert!(welcome_text.contains("Don't show again") && welcome_text.contains("(\u{25cb}\u{2500}) Off"));
+    assert!(
+        welcome_text.contains("Don't show again")
+            && welcome_text.contains("(\u{25cb}\u{2500}) Off")
+    );
     assert!(welcome_text.contains("Starter Preset"));
     assert!(!welcome_text.contains("Starter Preset:"));
     assert!(welcome_text.contains('╭') && welcome_text.contains('╯'));
@@ -1242,8 +1243,18 @@ fn e2e_responsive_viewport_matrix_across_all_screens_and_modals() {
                 assert_layout_non_overlapping(layout, expected_mode);
                 assert!(tab_text.contains(" 1 "));
                 assert!(tab_text.contains(" 2 "));
-                assert!(tab_text.contains('╭') && tab_text.contains('╮') && tab_text.contains('╰') && tab_text.contains('╯'));
-                assert!(!tab_text.contains('┌') && !tab_text.contains('┐') && !tab_text.contains('└') && !tab_text.contains('┘'));
+                assert!(
+                    tab_text.contains('╭')
+                        && tab_text.contains('╮')
+                        && tab_text.contains('╰')
+                        && tab_text.contains('╯')
+                );
+                assert!(
+                    !tab_text.contains('┌')
+                        && !tab_text.contains('┐')
+                        && !tab_text.contains('└')
+                        && !tab_text.contains('┘')
+                );
                 assert!(!tab_text.contains("Wide Split (3-col)"));
                 assert!(!tab_text.contains("Medium Split (2-col)"));
                 assert!(!tab_text.contains("Narrow Overlay (2-col)"));
@@ -2238,8 +2249,14 @@ fn e2e_journey_nerd_font_chrome_and_welcome_layout_color_composition() {
     // Welcome begins in UTF-8 rounded mode with StarterPreset and StarterColor at Keep Current.
     let ascii_welcome = run_headless_events(&mut app, 160, 45, &[]);
     let ascii_welcome_text = harness::buffer_text(&ascii_welcome);
-    assert!(ascii_welcome_text.contains("Starter Preset") && ascii_welcome_text.contains("\u{2039} Keep Current \u{203a}"));
-    assert!(ascii_welcome_text.contains("Starter Color") && ascii_welcome_text.contains("\u{2039} Keep Current \u{203a}"));
+    assert!(
+        ascii_welcome_text.contains("Starter Preset")
+            && ascii_welcome_text.contains("\u{2039} Keep Current \u{203a}")
+    );
+    assert!(
+        ascii_welcome_text.contains("Starter Color")
+            && ascii_welcome_text.contains("\u{2039} Keep Current \u{203a}")
+    );
     assert!(!ascii_welcome_text.contains(nf_icons.tab_status_line));
 
     let rows = build_welcome_rows();
@@ -2397,7 +2414,9 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
 
     let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let init_insp = inspector_pane_text(&app, &init_buf);
-    assert!(init_insp.contains("Icon") && init_insp.contains("\u{2039} Default (\u{f135}) \u{203a}"));
+    assert!(
+        init_insp.contains("Icon") && init_insp.contains("\u{2039} Default (\u{f135}) \u{203a}")
+    );
     assert!(init_insp.contains("\u{f135} WORKING"));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f2db}'));
@@ -2444,8 +2463,7 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
         .position(|r| matches!(r, InspectorRow::OptionGlyph { key: "icon", .. }))
         .expect("reloaded icon row");
     relaunched.inspector.selected_row = r_icon_row;
-    let reloaded_as_buf =
-        run_headless_events(&mut relaunched, 160, 45, &[key(KeyCode::Char('3'))]);
+    let reloaded_as_buf = run_headless_events(&mut relaunched, 160, 45, &[key(KeyCode::Char('3'))]);
     let reloaded_as_insp = inspector_pane_text(&relaunched, &reloaded_as_buf);
     assert!(reloaded_as_insp.contains("\u{2039} None \u{203a}"));
     assert!(!reloaded_as_insp.contains('\u{f135}'));
@@ -2483,7 +2501,10 @@ fn e2e_journey_inspector_three_state_icon_nerd_font_save_reload_and_restore() {
             .contains_key("icon")
     );
     let restored_insp = inspector_pane_text(&relaunched, &restored_buf);
-    assert!(restored_insp.contains("Icon") && restored_insp.contains("\u{2039} Default (\u{f135}) \u{203a}"));
+    assert!(
+        restored_insp.contains("Icon")
+            && restored_insp.contains("\u{2039} Default (\u{f135}) \u{203a}")
+    );
     assert!(restored_insp.contains("\u{f135} WORKING"));
     assert!(
         relaunched.last_rendered_status.lines[0]
@@ -2739,7 +2760,11 @@ fn e2e_visual_color_picker_inspector_and_settings_full_workflow() {
     );
     assert!(app.color_picker.open);
     assert_eq!(app.color_picker.active_tab, ColorPickerTab::Swatches);
-    assert!(app.effective_preview_config().lines[0].widgets[0].fg.is_some());
+    assert!(
+        app.effective_preview_config().lines[0].widgets[0]
+            .fg
+            .is_some()
+    );
     assert_eq!(app.config.lines[0].widgets[0].fg, None);
     assert!(!app.is_dirty());
     assert_eq!(app.history.undo_len(), 0);
@@ -3014,11 +3039,26 @@ fn e2e_phase3_split_edge_forms_right_capped_rows_and_action_buttons_across_viewp
         let rows = build_inspector_rows(&app);
         let fg_idx = rows
             .iter()
-            .position(|r| matches!(r, InspectorRow::ColorRow { slot: ColorSlot::Fg, .. }))
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::ColorRow {
+                        slot: ColorSlot::Fg,
+                        ..
+                    }
+                )
+            })
             .expect("Fg row");
         let hide_idx = rows
             .iter()
-            .position(|r| matches!(r, InspectorRow::HideConditionRow { condition: HideCondition::NoVcs }))
+            .position(|r| {
+                matches!(
+                    r,
+                    InspectorRow::HideConditionRow {
+                        condition: HideCondition::NoVcs
+                    }
+                )
+            })
             .expect("NoVcs row");
 
         // Render with Fg unselected, then Fg selected -> clear rect x must stay identical (zero jitter).
@@ -3041,7 +3081,10 @@ fn e2e_phase3_split_edge_forms_right_capped_rows_and_action_buttons_across_viewp
         let fg_unsel_text: String = (fg_rect_unsel.x..fg_rect_unsel.right())
             .map(|x| buf_unsel[(x, fg_rect_unsel.y)].symbol())
             .collect();
-        assert!(fg_unsel_text.contains('·'), "unselected form row needs dot leader: {fg_unsel_text:?}");
+        assert!(
+            fg_unsel_text.contains('·'),
+            "unselected form row needs dot leader: {fg_unsel_text:?}"
+        );
 
         app.inspector.selected_row = fg_idx;
         let buf_sel = run_headless_events(&mut app, 160, 45, &[]);
@@ -3052,11 +3095,17 @@ fn e2e_phase3_split_edge_forms_right_capped_rows_and_action_buttons_across_viewp
             .find(|(idx, _)| *idx == fg_idx)
             .expect("selected fg clear rect")
             .1;
-        assert_eq!(clear_unsel.x, clear_sel.x, "right-aligned control must not shift on selection ({nf_mode:?})");
+        assert_eq!(
+            clear_unsel.x, clear_sel.x,
+            "right-aligned control must not shift on selection ({nf_mode:?})"
+        );
         let fg_sel_text: String = (fg_rect_unsel.x..fg_rect_unsel.right())
             .map(|x| buf_sel[(x, fg_rect_unsel.y)].symbol())
             .collect();
-        assert!(!fg_sel_text.contains('·'), "selected form row must omit dot leaders: {fg_sel_text:?}");
+        assert!(
+            !fg_sel_text.contains('·'),
+            "selected form row must omit dot leaders: {fg_sel_text:?}"
+        );
         if nf_mode == NerdFontMode::On {
             let cap = &buf_sel[(fg_rect_unsel.right() - 1, fg_rect_unsel.y)];
             assert_eq!(cap.symbol(), "\u{e0b4}");
@@ -3071,7 +3120,13 @@ fn e2e_phase3_split_edge_forms_right_capped_rows_and_action_buttons_across_viewp
         assert_eq!(app.config.lines[0].widgets[0].fg, None);
 
         // Verify flush-right checklist check-circle on HideConditionRow.
-        if let Some((_, hide_rect)) = app.inspector.row_rects.iter().find(|(i, _)| *i == hide_idx).copied() {
+        if let Some((_, hide_rect)) = app
+            .inspector
+            .row_rects
+            .iter()
+            .find(|(i, _)| *i == hide_idx)
+            .copied()
+        {
             let hide_text: String = (hide_rect.x..hide_rect.right())
                 .map(|x| buf_sel[(x, hide_rect.y)].symbol())
                 .collect();
@@ -3111,7 +3166,10 @@ fn e2e_phase3_split_edge_forms_right_capped_rows_and_action_buttons_across_viewp
             // Welcome modal
             let welcome_buf = run_headless_events(&mut app, w, h, &[]);
             if nf_mode == NerdFontMode::Off {
-                assert!(!contains_bmp_pua(&harness::buffer_text(&welcome_buf)), "PUA leak in Welcome at {w}x{h}");
+                assert!(
+                    !contains_bmp_pua(&harness::buffer_text(&welcome_buf)),
+                    "PUA leak in Welcome at {w}x{h}"
+                );
             }
             app.welcome.open = false;
 
@@ -3119,35 +3177,50 @@ fn e2e_phase3_split_edge_forms_right_capped_rows_and_action_buttons_across_viewp
             let settings_buf = run_headless_events(&mut app, w, h, &[key(KeyCode::Char(','))]);
             assert!(app.settings.open);
             if nf_mode == NerdFontMode::Off {
-                assert!(!contains_bmp_pua(&harness::buffer_text(&settings_buf)), "PUA leak in Settings at {w}x{h}");
+                assert!(
+                    !contains_bmp_pua(&harness::buffer_text(&settings_buf)),
+                    "PUA leak in Settings at {w}x{h}"
+                );
             }
             let _ = run_headless_events(&mut app, w, h, &[key(KeyCode::Esc)]);
 
             // Host tab
             let host_buf = run_headless_events(&mut app, w, h, &[key(KeyCode::F(7))]);
             if nf_mode == NerdFontMode::Off {
-                assert!(!contains_bmp_pua(&harness::buffer_text(&host_buf)), "PUA leak in Host at {w}x{h}");
+                assert!(
+                    !contains_bmp_pua(&harness::buffer_text(&host_buf)),
+                    "PUA leak in Host at {w}x{h}"
+                );
             }
 
             // Import/Export modal
             let ie_buf = run_headless_events(&mut app, w, h, &[key(KeyCode::Char('I'))]);
             assert!(matches!(app.dialogs.active, ActiveDialog::ImportExport(_)));
             if nf_mode == NerdFontMode::Off {
-                assert!(!contains_bmp_pua(&harness::buffer_text(&ie_buf)), "PUA leak in ImportExport at {w}x{h}");
+                assert!(
+                    !contains_bmp_pua(&harness::buffer_text(&ie_buf)),
+                    "PUA leak in ImportExport at {w}x{h}"
+                );
             }
             let _ = run_headless_events(&mut app, w, h, &[key(KeyCode::Esc)]);
 
             // Help modal & tight Close button click
             let help_buf = run_headless_events(&mut app, w, h, &[key(KeyCode::Char('?'))]);
             if nf_mode == NerdFontMode::Off {
-                assert!(!contains_bmp_pua(&harness::buffer_text(&help_buf)), "PUA leak in Help at {w}x{h}");
+                assert!(
+                    !contains_bmp_pua(&harness::buffer_text(&help_buf)),
+                    "PUA leak in Help at {w}x{h}"
+                );
             }
             if let ActiveDialog::Help(ref d) = app.dialogs.active
                 && d.close_action_rect.width > 0
             {
                 let close_rect = d.close_action_rect;
                 let _ = run_headless_events(&mut app, w, h, &[click_rect_center(close_rect)]);
-                assert!(!app.dialogs.is_open(), "Help close button click failed at {w}x{h}");
+                assert!(
+                    !app.dialogs.is_open(),
+                    "Help close button click failed at {w}x{h}"
+                );
             } else {
                 let _ = run_headless_events(&mut app, w, h, &[key(KeyCode::Esc)]);
             }
@@ -3156,7 +3229,10 @@ fn e2e_phase3_split_edge_forms_right_capped_rows_and_action_buttons_across_viewp
             app.add_line();
             let qg_buf0 = run_headless_events(&mut app, w, h, &[key(KeyCode::Char('q'))]);
             if nf_mode == NerdFontMode::Off {
-                assert!(!contains_bmp_pua(&harness::buffer_text(&qg_buf0)), "PUA leak in QuitGuard at {w}x{h}");
+                assert!(
+                    !contains_bmp_pua(&harness::buffer_text(&qg_buf0)),
+                    "PUA leak in QuitGuard at {w}x{h}"
+                );
             }
             let rects0 = match &app.dialogs.active {
                 ActiveDialog::QuitGuard(d) => d.action_rects,
@@ -3167,7 +3243,10 @@ fn e2e_phase3_split_edge_forms_right_capped_rows_and_action_buttons_across_viewp
                 ActiveDialog::QuitGuard(d) => d.action_rects,
                 _ => panic!("expected QuitGuard after Right at {w}x{h}"),
             };
-            assert_eq!(rects0, rects1, "QuitGuard button slots shifted at {w}x{h} ({nf_mode:?})");
+            assert_eq!(
+                rects0, rects1,
+                "QuitGuard button slots shifted at {w}x{h} ({nf_mode:?})"
+            );
         }
     }
 }

@@ -995,7 +995,8 @@ fn normalize_tokens<'a>(
     let mut items: Vec<NormalizedItem<'a>> = Vec::with_capacity(kept_positions.len() * 2);
     let mut flex_count = 0usize;
     let mut content_and_sep_width = 0usize;
-    let mut prev_content_meta: Option<(usize, &'a WidgetInstance, ResolvedStyle, bool, bool)> = None;
+    let mut prev_content_meta: Option<(usize, &'a WidgetInstance, ResolvedStyle, bool, bool)> =
+        None;
     let mut pending_explicit_sep: Option<usize> = None;
 
     for (slot_idx, &pos) in kept_positions.iter().enumerate() {
@@ -2145,18 +2146,10 @@ mod tests {
                 .with_terminal_width(width);
 
             let off = render_status_line(&make_cfg(CenterMode::Off, true), &ctx, &registry, &opts);
-            let lit = render_status_line(
-                &make_cfg(CenterMode::Literal, true),
-                &ctx,
-                &registry,
-                &opts,
-            );
-            let mir = render_status_line(
-                &make_cfg(CenterMode::Mirror, true),
-                &ctx,
-                &registry,
-                &opts,
-            );
+            let lit =
+                render_status_line(&make_cfg(CenterMode::Literal, true), &ctx, &registry, &opts);
+            let mir =
+                render_status_line(&make_cfg(CenterMode::Mirror, true), &ctx, &registry, &opts);
 
             let flex_spaces = " ".repeat(width - (6 + 5));
             assert_eq!(
@@ -2334,7 +2327,10 @@ mod tests {
                 w,
                 "flex guide width mismatch for {w}: {guide:?}"
             );
-            assert!(!has_bmp_pua(&guide), "unexpected PUA in flex guide: {guide:?}");
+            assert!(
+                !has_bmp_pua(&guide),
+                "unexpected PUA in flex guide: {guide:?}"
+            );
         }
         assert_eq!(format_flex_guide(0), "");
         assert_eq!(format_flex_guide(1), "↔");
@@ -2363,12 +2359,12 @@ mod tests {
             lines: vec![LineConfig {
                 widgets: vec![
                     sep_widget(" \u{e0b1} "), // 0: orphaned leading explicit separator
-                    text_widget("LEFT"),       // 1: visible widget
-                    hidden_git,                // 2: hidden widget
-                    hidden_sep,                // 3: hidden explicit separator
+                    text_widget("LEFT"),      // 1: visible widget
+                    hidden_git,               // 2: hidden widget
+                    hidden_sep,               // 3: hidden explicit separator
                     WidgetInstance::new(widget_ids::FLEX_SPACER), // 4: expanding flex spacer
-                    empty_text,                // 5: empty visible custom_text
-                    text_widget("RIGHT"),      // 6: visible widget
+                    empty_text,               // 5: empty visible custom_text
+                    text_widget("RIGHT"),     // 6: visible widget
                 ],
                 ..LineConfig::default()
             }],
@@ -2408,9 +2404,21 @@ mod tests {
         );
         let line = &edit_wide.lines[0];
         assert_eq!(line.display_width, 80);
-        assert!(line.plain.contains("\u{25cc} sep"), "plain: {:?}", line.plain);
-        assert!(line.plain.contains("\u{25cc} git"), "plain: {:?}", line.plain);
-        assert!(line.plain.contains("\u{25cc} text"), "plain: {:?}", line.plain);
+        assert!(
+            line.plain.contains("\u{25cc} sep"),
+            "plain: {:?}",
+            line.plain
+        );
+        assert!(
+            line.plain.contains("\u{25cc} git"),
+            "plain: {:?}",
+            line.plain
+        );
+        assert!(
+            line.plain.contains("\u{25cc} text"),
+            "plain: {:?}",
+            line.plain
+        );
         assert!(line.plain.contains("flex"), "plain: {:?}", line.plain);
         assert!(line.plain.contains('\u{21e0}') && line.plain.contains('\u{21e2}'));
         assert!(!has_bmp_pua(&line.plain));
@@ -2463,7 +2471,10 @@ mod tests {
         );
         assert_eq!(med_flex.lines[0].display_width, 18);
         assert!(med_flex.lines[0].plain.contains("\u{21e0}\u{2500}\u{2194}"));
-        assert_eq!(med_flex.lines[0].hit_test(6).map(|s| s.widget_index), Some(1));
+        assert_eq!(
+            med_flex.lines[0].hit_test(6).map(|s| s.widget_index),
+            Some(1)
+        );
 
         let tight_flex = render_status_line(
             &simple_flex_cfg,
@@ -2475,7 +2486,10 @@ mod tests {
         );
         assert_eq!(tight_flex.lines[0].display_width, 13);
         assert!(tight_flex.lines[0].plain.contains('\u{2194}'));
-        assert_eq!(tight_flex.lines[0].hit_test(6).map(|s| s.widget_index), Some(1));
+        assert_eq!(
+            tight_flex.lines[0].hit_test(6).map(|s| s.widget_index),
+            Some(1)
+        );
     }
 
     #[test]
@@ -2509,7 +2523,9 @@ mod tests {
                 .with_edit_mode(true),
         );
         assert!(
-            !cascaded.lines[0].plain.contains("DEP_VISIBLE_ONLY_IF_TARGET_SHOWN"),
+            !cascaded.lines[0]
+                .plain
+                .contains("DEP_VISIBLE_ONLY_IF_TARGET_SHOWN"),
             "dependent widget must remain hidden via merge_target_hidden cascade: {:?}",
             cascaded.lines[0].plain
         );

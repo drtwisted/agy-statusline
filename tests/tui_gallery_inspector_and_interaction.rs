@@ -4,9 +4,7 @@ use agy_statusline::config::{
     ColorSpec, Config, ConfigStatus, HideCondition, WidgetInstance, widget_ids,
 };
 use agy_statusline::render::RenderOptions;
-use agy_statusline::tui::inspector::{
-    ColorSlot, InspectorRow, TriBoolField, build_inspector_rows,
-};
+use agy_statusline::tui::inspector::{ColorSlot, InspectorRow, TriBoolField, build_inspector_rows};
 use agy_statusline::tui::{
     ActiveItem, LayoutMode, WorkbenchApp, WorkbenchPrefs, WorkbenchSection, WorkbenchTab,
     render_workbench_frame, run_headless_events,
@@ -1377,7 +1375,10 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
 
     let default_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let default_insp = inspector_pane_text(&app, &default_buf);
-    assert!(default_insp.contains("Icon") && default_insp.contains("\u{2039} Default (\u{f135}) \u{203a}"));
+    assert!(
+        default_insp.contains("Icon")
+            && default_insp.contains("\u{2039} Default (\u{f135}) \u{203a}")
+    );
     assert!(default_insp.contains("\u{f135} WORKING"));
     assert!(default_insp.contains("Default uses Nerd Font glyph when enabled"));
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
@@ -1452,7 +1453,9 @@ fn inspector_three_state_icon_stepping_nerd_font_suppression_and_undo_redo() {
 
     let redo_default = run_headless_events(&mut app, 160, 45, &[ctrl_key('y')]);
     assert!(!app.config.lines[0].widgets[0].options.contains_key("icon"));
-    assert!(inspector_pane_text(&app, &redo_default).contains("\u{2039} Default (\u{f135}) \u{203a}"));
+    assert!(
+        inspector_pane_text(&app, &redo_default).contains("\u{2039} Default (\u{f135}) \u{203a}")
+    );
     assert!(app.last_rendered_status.lines[0].plain.contains('\u{f135}'));
 
     // 6. `context_bar` (no default_nerd_icon) shows `Default` even with NerdFontMode::On;
@@ -1574,8 +1577,18 @@ fn option_a_rounded_gallery_and_semantic_inspector_controls_with_colors() {
     // 1. Verify Gallery rounded cards, `⌕` search, soft pill category bar, and Window Title Strip.
     let buf_sl = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3'))]);
     let text_sl = harness::buffer_text(&buf_sl);
-    assert!(text_sl.contains('╭') && text_sl.contains('╮') && text_sl.contains('╰') && text_sl.contains('╯'));
-    assert!(!text_sl.contains('┌') && !text_sl.contains('┐') && !text_sl.contains('└') && !text_sl.contains('┘'));
+    assert!(
+        text_sl.contains('╭')
+            && text_sl.contains('╮')
+            && text_sl.contains('╰')
+            && text_sl.contains('╯')
+    );
+    assert!(
+        !text_sl.contains('┌')
+            && !text_sl.contains('┐')
+            && !text_sl.contains('└')
+            && !text_sl.contains('┘')
+    );
     assert!(text_sl.contains("\u{2315} Search (/):"));
     assert!(text_sl.contains("\u{25cf} All"));
     assert!(text_sl.contains("\u{2500}\u{2500} Git Status Options"));
@@ -1652,19 +1665,31 @@ fn option_a_rounded_gallery_and_semantic_inspector_controls_with_colors() {
         &mut app,
         160,
         45,
-        &[key(KeyCode::Char('3')), key(KeyCode::Enter), key(KeyCode::Char('2'))],
+        &[
+            key(KeyCode::Char('3')),
+            key(KeyCode::Enter),
+            key(KeyCode::Char('2')),
+        ],
     );
     let on_x = (bold_rect.x..bold_rect.right())
         .find(|&x| tri_on_buf[(x, bold_rect.y)].symbol() == "\u{25cf}")
         .expect("● glyph on Bold=On");
     assert_eq!(tri_on_buf[(on_x, bold_rect.y)].fg, Color::Green);
-    assert!(tri_on_buf[(on_x, bold_rect.y)].modifier.contains(Modifier::BOLD));
+    assert!(
+        tri_on_buf[(on_x, bold_rect.y)]
+            .modifier
+            .contains(Modifier::BOLD)
+    );
 
     let tri_off_buf = run_headless_events(
         &mut app,
         160,
         45,
-        &[key(KeyCode::Char('3')), key(KeyCode::Enter), key(KeyCode::Char('2'))],
+        &[
+            key(KeyCode::Char('3')),
+            key(KeyCode::Enter),
+            key(KeyCode::Char('2')),
+        ],
     );
     let off_x = (bold_rect.x..bold_rect.right())
         .find(|&x| tri_off_buf[(x, bold_rect.y)].symbol() == "\u{25cb}")
@@ -1704,14 +1729,7 @@ fn inspector_preview_borderless_margins_and_compaction_across_viewports() {
     use agy_statusline::config::NerdFontMode;
     use agy_statusline::tui::symbol_picker::CapSide;
 
-    let sizes: &[(u16, u16)] = &[
-        (160, 45),
-        (120, 35),
-        (80, 24),
-        (60, 20),
-        (40, 16),
-        (40, 12),
-    ];
+    let sizes: &[(u16, u16)] = &[(160, 45), (120, 35), (80, 24), (60, 20), (40, 16), (40, 12)];
 
     for &(w, h) in sizes {
         for nf in [NerdFontMode::On, NerdFontMode::Off] {
@@ -1865,7 +1883,12 @@ fn inspector_symbol_picker_caps_separator_cap_colors_live_preview_and_undo() {
 
     // 1. Fast preset stepping (`l`) on OptionGlyph does NOT open Symbol Picker.
     app.inspector.selected_row = icon_row;
-    let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Char('3')), key(KeyCode::Char('l'))]);
+    let _ = run_headless_events(
+        &mut app,
+        160,
+        45,
+        &[key(KeyCode::Char('3')), key(KeyCode::Char('l'))],
+    );
     assert!(!app.symbol_picker.open);
     assert_eq!(
         app.config.lines[0].widgets[0].options.get("icon"),
@@ -1962,10 +1985,7 @@ fn inspector_symbol_picker_caps_separator_cap_colors_live_preview_and_undo() {
             key(KeyCode::Enter),
         ],
     );
-    assert_eq!(
-        app.config.lines[0].widgets[0].end_cap.as_deref(),
-        Some(")")
-    );
+    assert_eq!(app.config.lines[0].widgets[0].end_cap.as_deref(), Some(")"));
     let _ = run_headless_events(&mut app, 160, 45, &[key(KeyCode::Delete)]);
     assert_eq!(app.config.lines[0].widgets[0].end_cap, None);
 

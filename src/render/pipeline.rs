@@ -510,12 +510,8 @@ impl SeparatorRenderer for StandardSeparatorRenderer {
             let style = segment.spans.first().map_or_else(
                 || resolve_separator_style_for_capsule_mode(ctx.globals, ctx.capsule_mode),
                 |span| {
-                    let mut style = resolve_span_style(
-                        span,
-                        instance,
-                        ctx.globals,
-                        InheritedColors::default(),
-                    );
+                    let mut style =
+                        resolve_span_style(span, instance, ctx.globals, InheritedColors::default());
                     if ctx.capsule_mode && instance.bg.is_none() {
                         style.bg = outer_bar_bg(ctx.globals);
                     }

@@ -125,12 +125,14 @@ fn click_rendered_widget(app: &WorkbenchApp, line_index: usize, widget_index: us
 }
 
 #[test]
-fn live_preview_edit_and_in_use_toggle_header_geometry_and_pua_parity_across_all_canonical_sizes()
-{
+fn live_preview_edit_and_in_use_toggle_header_geometry_and_pua_parity_across_all_canonical_sizes() {
     for nerd_font in [NerdFontMode::On, NerdFontMode::Off] {
         for (w, h) in CANONICAL_VIEWPORTS {
             let mut app = make_edit_mode_app(nerd_font);
-            assert!(app.preview_edit_mode, "default preview_edit_mode must be true");
+            assert!(
+                app.preview_edit_mode,
+                "default preview_edit_mode must be true"
+            );
 
             // Initial Edit mode draw.
             let edit_buf = run_headless_events(&mut app, w, h, &[]);
@@ -308,7 +310,10 @@ fn hotkey_e_is_suppressed_in_text_capture_modals_and_window_title_and_ref_bar_st
     let text = harness::buffer_text(&buf);
     let layout = app.last_layout.as_ref().unwrap();
     assert_eq!(layout.edit_mode_toggle_rect.width, 0);
-    assert!(app.preview_edit_mode, "'e' must not toggle on WindowTitle tab");
+    assert!(
+        app.preview_edit_mode,
+        "'e' must not toggle on WindowTitle tab"
+    );
     assert!(text.contains("Ref Bar │"));
     assert!(
         !app.last_rendered_status.lines[0].plain.contains('\u{25cc}'),
@@ -452,8 +457,16 @@ fn edit_mode_full_interaction_parity_inspect_swap_reorder_and_delete_for_flex_hi
         &[ctrl_key('z'), ctrl_key('z'), ctrl_key('z')],
     );
     assert_eq!(app.config.lines[0].widgets.len(), 5);
-    assert!(app.last_rendered_status.lines[0].plain.contains("\u{25cc} sep"));
-    assert!(app.last_rendered_status.lines[0].plain.contains("\u{25cc} confirm"));
+    assert!(
+        app.last_rendered_status.lines[0]
+            .plain
+            .contains("\u{25cc} sep")
+    );
+    assert!(
+        app.last_rendered_status.lines[0]
+            .plain
+            .contains("\u{25cc} confirm")
+    );
     assert!(app.last_rendered_status.lines[0].plain.contains("flex"));
 
     // 5. Switch to In-Use mode via 'e' -> all edit-only guides and chips disappear immediately.

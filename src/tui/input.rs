@@ -10,10 +10,6 @@ use crate::tui::app::{
 use crate::tui::color_picker::{
     ColorPickerTab, TruecolorFocus, map_hue_slider_click, map_sl_canvas_click,
 };
-use crate::tui::shape_picker::ShapePickerFooterFocus;
-use crate::tui::symbol_picker::{
-    CapSide, SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerTab, SymbolPickerTarget,
-};
 use crate::tui::dialogs::{
     commit_dialog_text_capture, handle_dialog_click, handle_dialog_key, handle_dialog_scroll,
     open_help_dialog, open_import_export_dialog, open_quit_guard_dialog,
@@ -34,10 +30,14 @@ use crate::tui::settings::{
     commit_settings_text_capture, handle_settings_click, jump_settings_bottom, jump_settings_top,
     move_settings_row,
 };
-use crate::tui::themes::{handle_themes_click, handle_themes_key, move_theme_selection};
+use crate::tui::shape_picker::ShapePickerFooterFocus;
+use crate::tui::symbol_picker::{
+    CapSide, SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerTab, SymbolPickerTarget,
+};
 use crate::tui::theme_dialogs::{
     commit_theme_dialog_text_capture, handle_theme_import_direct_paste,
 };
+use crate::tui::themes::{handle_themes_click, handle_themes_key, move_theme_selection};
 use crate::tui::welcome::{
     apply_welcome_row, dismiss_welcome, handle_welcome_click, move_welcome_row,
 };
@@ -315,10 +315,7 @@ fn handle_text_capture_key(app: &mut WorkbenchApp, key: KeyEvent, ctrl: bool, al
 }
 
 fn handle_paste_event(app: &mut WorkbenchApp, text: &str) {
-    let clean: String = text
-        .chars()
-        .filter(|&c| c != '\r' && c != '\n')
-        .collect();
+    let clean: String = text.chars().filter(|&c| c != '\r' && c != '\n').collect();
     if clean.is_empty() {
         return;
     }
@@ -1740,10 +1737,7 @@ mod tests {
             .expect("draw open picker");
 
         // Navigate Swatches -> stages color in effective_preview_config without dirtying app.config.
-        handle_key_event(
-            &mut app,
-            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
-        );
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         assert_eq!(
             app.effective_preview_config().globals.fg,
             Some(ColorSpec::Basic(BasicColor::Red))
@@ -1772,10 +1766,7 @@ mod tests {
                 KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
             );
         }
-        handle_key_event(
-            &mut app,
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        );
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.color_picker.hex_input_active);
         assert!(app.color_picker.hex_error.is_some());
         assert_eq!(
@@ -1798,10 +1789,7 @@ mod tests {
                 KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
             );
         }
-        handle_key_event(
-            &mut app,
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        );
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.color_picker.hex_input_active);
         assert_eq!(
             app.effective_preview_config().globals.fg,
@@ -1856,7 +1844,10 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             },
         );
-        assert_eq!(app.color_picker.staged_color(), Some(ColorSpec::Ansi256(196)));
+        assert_eq!(
+            app.color_picker.staged_color(),
+            Some(ColorSpec::Ansi256(196))
+        );
 
         // Switch to Truecolor via tab pill click, click S×L canvas and Hue slider, then Enter to apply.
         let truecolor_tab_rect = app.color_picker.layout_rects.tab_rects[2].1;
@@ -1897,10 +1888,7 @@ mod tests {
         let chosen = app.color_picker.staged_color().expect("staged rgb");
         assert!(matches!(chosen, ColorSpec::Rgb { .. }));
 
-        handle_key_event(
-            &mut app,
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        );
+        handle_key_event(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.color_picker.open);
         assert_eq!(app.config.globals.fg, Some(chosen));
         assert!(app.is_dirty());
@@ -1962,7 +1950,10 @@ mod tests {
             .expect("draw open shape picker");
 
         // Navigate up from "none" (bottom) or jump top to "pill" -> live preview updates without mutating config.
-        handle_key_event(&mut app, KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+        );
         assert_eq!(
             app.shape_picker.selected_recipe().map(|r| r.id),
             Some("pill")
@@ -1979,7 +1970,10 @@ mod tests {
         assert_eq!(app.history.undo_len(), 0);
 
         // Toggle Keep Spacing via 's' -> staged preview preserves custom spacing.
-        handle_key_event(&mut app, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+        );
         assert!(app.shape_picker.keep_spacing);
         assert_eq!(
             app.effective_preview_config().globals.default_padding,
@@ -2031,7 +2025,10 @@ mod tests {
         // Open again, move to "powerline", and cancel with Esc -> zero history added.
         let undo_before_cancel = app.history.undo_len();
         app.open_shape_picker();
-        handle_key_event(&mut app, KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+        );
         handle_key_event(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.shape_picker.open);
         assert_eq!(app.history.undo_len(), undo_before_cancel);

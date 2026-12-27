@@ -1323,7 +1323,10 @@ fn element_shapes_standalone_cutout_and_chained_powerline_end_to_end() {
         .with_home_dir("/Users/dev");
     let standalone_transparent = render_status_line(&standalone_cfg, &ctx, &registry, &opts_on);
     let st_line = &standalone_transparent.lines[0];
-    assert_eq!(st_line.plain, "\u{e0b6} ALPHA \u{e0b4} \u{e0b6} BETA \u{e0b4}");
+    assert_eq!(
+        st_line.plain,
+        "\u{e0b6} ALPHA \u{e0b4} \u{e0b6} BETA \u{e0b4}"
+    );
     assert_eq!(strip_ansi(&st_line.ansi), st_line.plain);
     assert_eq!(display_width(&st_line.ansi), st_line.display_width);
     assert_eq!(

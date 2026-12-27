@@ -317,7 +317,11 @@ fn run_caps_show<W: Write, E: Write>(
             "end_cap:           {}",
             format_cap_value(report.end_cap.as_deref())
         )?;
-        writeln!(stdout, "capsule_fill:      {}", report.capsule_fill.as_str())?;
+        writeln!(
+            stdout,
+            "capsule_fill:      {}",
+            report.capsule_fill.as_str()
+        )?;
         writeln!(stdout, "cap_join:          {}", report.cap_join.as_str())?;
         writeln!(stdout, "center_mode:       {}", report.center_mode.as_str())?;
         writeln!(
@@ -635,7 +639,8 @@ mod tests {
     fn caps_list_supports_plain_and_json_without_config_io() {
         let env = CliEnv::default().with_tty(false, false);
 
-        let (plain_code, plain_out, plain_err) = run_args(&env, &["agy-statusline", "caps", "list"]);
+        let (plain_code, plain_out, plain_err) =
+            run_args(&env, &["agy-statusline", "caps", "list"]);
         assert_eq!(plain_code, ExitCode::SUCCESS);
         assert!(plain_err.is_empty());
         assert!(plain_out.contains("Standalone Solids"));
@@ -672,8 +677,17 @@ mod tests {
         // Missing file reports default `none` and creates zero files/dirs.
         let missing = dir.join("nested/settings.json");
         let missing_str = missing.to_str().unwrap();
-        let (code, out, err) =
-            run_args(&env, &["agy-statusline", "--config", missing_str, "caps", "show", "--json"]);
+        let (code, out, err) = run_args(
+            &env,
+            &[
+                "agy-statusline",
+                "--config",
+                missing_str,
+                "caps",
+                "show",
+                "--json",
+            ],
+        );
         assert_eq!(code, ExitCode::SUCCESS);
         assert!(err.is_empty());
         let parsed: Value = serde_json::from_str(&out).expect("valid show json");
@@ -706,8 +720,10 @@ mod tests {
         .unwrap();
         fs::write(&cfg, &custom_bytes).unwrap();
 
-        let (plain_code, plain_out, plain_err) =
-            run_args(&env, &["agy-statusline", "--config", cfg_str, "caps", "show"]);
+        let (plain_code, plain_out, plain_err) = run_args(
+            &env,
+            &["agy-statusline", "--config", cfg_str, "caps", "show"],
+        );
         assert_eq!(plain_code, ExitCode::SUCCESS);
         assert!(plain_err.is_empty());
         assert!(plain_out.contains("recipe:            custom"));
@@ -720,8 +736,10 @@ mod tests {
         // Corrupt file fails with exit 1 and leaves disk untouched.
         let corrupt = b"{not-json";
         fs::write(&cfg, corrupt).unwrap();
-        let (bad_code, bad_out, bad_err) =
-            run_args(&env, &["agy-statusline", "--config", cfg_str, "caps", "show"]);
+        let (bad_code, bad_out, bad_err) = run_args(
+            &env,
+            &["agy-statusline", "--config", cfg_str, "caps", "show"],
+        );
         assert_eq!(bad_code, ExitCode::from(1));
         assert!(bad_out.is_empty());
         assert!(bad_err.contains("degraded"));
@@ -762,7 +780,14 @@ mod tests {
         let before = fs::read(&cfg).unwrap();
         let (unk_code, _, unk_err) = run_args(
             &env,
-            &["agy-statusline", "--config", cfg_str, "caps", "apply", "bogus"],
+            &[
+                "agy-statusline",
+                "--config",
+                cfg_str,
+                "caps",
+                "apply",
+                "bogus",
+            ],
         );
         assert_eq!(unk_code, ExitCode::from(1));
         assert!(unk_err.contains("unknown cap shape recipe"));
@@ -798,8 +823,10 @@ mod tests {
         assert_eq!(json_val["globals"]["default_separator"], json!(" :: "));
 
         // caps set with no mutation flags fails exit 1.
-        let (empty_code, _, empty_err) =
-            run_args(&env, &["agy-statusline", "--config", cfg_str, "caps", "set"]);
+        let (empty_code, _, empty_err) = run_args(
+            &env,
+            &["agy-statusline", "--config", cfg_str, "caps", "set"],
+        );
         assert_eq!(empty_code, ExitCode::from(1));
         assert!(empty_err.contains("requires at least one"));
 
@@ -881,8 +908,10 @@ mod tests {
         assert_eq!(s4_json["globals"]["end_cap"], json!("]"));
 
         // caps clear resets caps, cap fg overrides, fill, join, center_mode, and spacing.
-        let (clr_code, _, clr_err) =
-            run_args(&env, &["agy-statusline", "--config", cfg_str, "caps", "clear"]);
+        let (clr_code, _, clr_err) = run_args(
+            &env,
+            &["agy-statusline", "--config", cfg_str, "caps", "clear"],
+        );
         assert_eq!(clr_code, ExitCode::SUCCESS, "stderr={clr_err}");
         let clr_json: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
         assert_eq!(clr_json[LOCAL_METADATA_KEY]["machine"], json!("dev-box"));
@@ -901,7 +930,14 @@ mod tests {
         let corrupt = b"{corrupt";
         fs::write(&cfg, corrupt).unwrap();
         for argv in [
-            vec!["agy-statusline", "--config", cfg_str, "caps", "apply", "pill"],
+            vec![
+                "agy-statusline",
+                "--config",
+                cfg_str,
+                "caps",
+                "apply",
+                "pill",
+            ],
             vec![
                 "agy-statusline",
                 "--config",

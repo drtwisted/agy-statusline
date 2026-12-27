@@ -130,7 +130,9 @@ pub fn advance_subagents_tracker(
 
         let folded_total = state.batch_total.max(state.batch_ids.len());
         state.stale = state.stale.saturating_add(folded_total);
-        state.archived_ids.extend(std::mem::take(&mut state.batch_ids));
+        state
+            .archived_ids
+            .extend(std::mem::take(&mut state.batch_ids));
         state.batch_total = 0;
     } else {
         let mut unseen_completed = 0_usize;
@@ -341,8 +343,7 @@ mod tests {
             }
         );
 
-        let (state, snap) =
-            advance_subagents_tracker(Some(state), &[sub(None, Some("WORKING"))]);
+        let (state, snap) = advance_subagents_tracker(Some(state), &[sub(None, Some("WORKING"))]);
         assert_eq!(
             snap,
             SubagentsTrackerSnapshot {

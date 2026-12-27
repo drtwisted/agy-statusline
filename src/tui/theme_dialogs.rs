@@ -32,8 +32,7 @@ use crate::tui::style::{
     split_form_row_line, stepper_text,
 };
 use crate::tui::themes::{
-    apply_preset_preserving_local, ensure_theme_visible, reload_themes_catalog,
-    stage_theme_preview,
+    apply_preset_preserving_local, ensure_theme_visible, reload_themes_catalog, stage_theme_preview,
 };
 
 const STANDARD_BASE64_ALPHABET: &[u8; 64] =
@@ -74,10 +73,7 @@ pub fn encode_standard_base64(input: &[u8]) -> String {
 /// Formats a best-effort OSC 52 clipboard write sequence (`\x1b]52;c;<std-base64>\x07`).
 #[must_use]
 pub fn encode_osc52_clipboard(text: &str) -> String {
-    format!(
-        "\x1b]52;c;{}\x07",
-        encode_standard_base64(text.as_bytes())
-    )
+    format!("\x1b]52;c;{}\x07", encode_standard_base64(text.as_bytes()))
 }
 
 /// Export source selector inside [`ThemeExportDialog`].
@@ -230,7 +226,10 @@ fn theme_kind_name(kind: ThemeKind) -> &'static str {
     }
 }
 
-fn build_export_theme(app: &WorkbenchApp, dlg: &ThemeExportDialog) -> Result<ShareableTheme, String> {
+fn build_export_theme(
+    app: &WorkbenchApp,
+    dlg: &ThemeExportDialog,
+) -> Result<ShareableTheme, String> {
     match dlg.source {
         ThemeExportSource::SelectedPreset => {
             let preset = app
@@ -976,7 +975,10 @@ pub fn handle_theme_dialog_scroll(app: &mut WorkbenchApp, delta: isize) {
     match app.dialogs.active {
         ActiveDialog::ThemeExport(ref mut dlg) => {
             if delta > 0 {
-                dlg.scroll_offset = dlg.scroll_offset.saturating_add(delta.unsigned_abs()).min(6);
+                dlg.scroll_offset = dlg
+                    .scroll_offset
+                    .saturating_add(delta.unsigned_abs())
+                    .min(6);
             } else if delta < 0 {
                 dlg.scroll_offset = dlg.scroll_offset.saturating_sub(delta.unsigned_abs());
             }
@@ -1168,30 +1170,28 @@ pub fn render_theme_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp,
     let key_style = Style::default().fg(Color::Gray);
     let editable = dlg.source == ThemeExportSource::ActiveConfig;
 
-    let text_span = |active: bool, value: &str, placeholder: &str, is_editable: bool| -> Span<'static> {
-        if active {
-            Span::styled(
-                format!("{typed_buf}_"),
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else if value.is_empty() {
-            Span::styled(
-                placeholder.to_owned(),
-                Style::default().fg(Color::DarkGray),
-            )
-        } else if is_editable {
-            Span::styled(
-                value.to_owned(),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            Span::styled(value.to_owned(), Style::default().fg(Color::Gray))
-        }
-    };
+    let text_span =
+        |active: bool, value: &str, placeholder: &str, is_editable: bool| -> Span<'static> {
+            if active {
+                Span::styled(
+                    format!("{typed_buf}_"),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else if value.is_empty() {
+                Span::styled(placeholder.to_owned(), Style::default().fg(Color::DarkGray))
+            } else if is_editable {
+                Span::styled(
+                    value.to_owned(),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                Span::styled(value.to_owned(), Style::default().fg(Color::Gray))
+            }
+        };
 
     let sel0 = dlg.selected_row == 0;
     let is_active = dlg.source == ThemeExportSource::ActiveConfig;
@@ -1212,8 +1212,16 @@ pub fn render_theme_export_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp,
     source_spans.push(Span::raw(" "));
     source_spans.extend(soft_pill_spans_on_bg(
         preset_lbl,
-        if !is_active { Color::Black } else { Color::Gray },
-        if !is_active { Color::Cyan } else { Color::Reset },
+        if !is_active {
+            Color::Black
+        } else {
+            Color::Gray
+        },
+        if !is_active {
+            Color::Cyan
+        } else {
+            Color::Reset
+        },
         !is_active,
         !is_active,
         sel0.then_some(Color::DarkGray),

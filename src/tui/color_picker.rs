@@ -329,8 +329,12 @@ pub fn evaluate_contrast(
     theme_opposite: Option<ColorSpec>,
 ) -> ContrastReadout {
     let staged_rgb = color_spec_to_rgb(staged);
-    let (reference_rgb, source) =
-        resolve_reference_color(editing_bg, explicit_opposite, global_opposite, theme_opposite);
+    let (reference_rgb, source) = resolve_reference_color(
+        editing_bg,
+        explicit_opposite,
+        global_opposite,
+        theme_opposite,
+    );
     let ratio = contrast_ratio(staged_rgb, reference_rgb);
     let grade = ContrastGrade::from_ratio(ratio);
     ContrastReadout {
@@ -378,10 +382,7 @@ pub fn format_color_spec_label(color: Option<ColorSpec>) -> String {
 /// Formats a compact downsampling notice for `staged` under `level`, or `None` when the color
 /// renders at full fidelity.
 #[must_use]
-pub fn downsampling_notice(
-    staged: Option<ColorSpec>,
-    level: ResolvedColorLevel,
-) -> Option<String> {
+pub fn downsampling_notice(staged: Option<ColorSpec>, level: ResolvedColorLevel) -> Option<String> {
     match level {
         ResolvedColorLevel::None => Some("NO_COLOR active".to_owned()),
         ResolvedColorLevel::Truecolor => None,
@@ -1263,11 +1264,10 @@ pub fn render_color_picker_modal(
 
     frame.render_widget(Clear, window_rect);
 
-    let title = app
-        .color_picker
-        .target
-        .as_ref()
-        .map_or_else(|| " Color Picker ".to_owned(), |t| format!(" {} ", t.title()));
+    let title = app.color_picker.target.as_ref().map_or_else(
+        || " Color Picker ".to_owned(),
+        |t| format!(" {} ", t.title()),
+    );
     let block = rounded_block(
         title,
         Style::default()
@@ -1538,7 +1538,11 @@ fn swatch_short_label(label: &str, compact: bool) -> String {
         return label.to_owned();
     }
     let stripped = label.strip_prefix("Bright").unwrap_or(label);
-    let prefix = if label.starts_with("Bright") { "B." } else { "" };
+    let prefix = if label.starts_with("Bright") {
+        "B."
+    } else {
+        ""
+    };
     let short: String = stripped.chars().take(4).collect();
     format!("{prefix}{short}")
 }
@@ -1636,10 +1640,7 @@ fn render_grid256_body(
                     }
                     let idx = match band {
                         0 => grid256_index(Grid256Row::System(col)),
-                        1..=6 => grid256_index(Grid256Row::Cube {
-                            row: band - 1,
-                            col,
-                        }),
+                        1..=6 => grid256_index(Grid256Row::Cube { row: band - 1, col }),
                         _ => grid256_index(Grid256Row::Grayscale(col)),
                     };
                     let cell_rect = Rect {
@@ -1762,7 +1763,11 @@ fn render_truecolor_body(
                     } else {
                         Color::White
                     };
-                    let glyph = if canvas_focused { "\u{25c6}" } else { "\u{25cb}" };
+                    let glyph = if canvas_focused {
+                        "\u{25c6}"
+                    } else {
+                        "\u{25cb}"
+                    };
                     spans.push(Span::styled(
                         glyph,
                         Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
@@ -1879,7 +1884,11 @@ fn render_truecolor_body(
     // 3. H/S/L and R/G/B live readout row.
     let (h, s, l) = picker.hsl;
     let (r, g, b) = picker.truecolor_rgb;
-    let focus_hint = if hue_focused { "Space: S\u{00d7}L" } else { "Space: Hue" };
+    let focus_hint = if hue_focused {
+        "Space: S\u{00d7}L"
+    } else {
+        "Space: Hue"
+    };
     let full_readout = format!(
         "H:{:3.0}\u{00b0} S:{:3.0}% L:{:3.0}%  R:{r:3} G:{g:3} B:{b:3}  ({focus_hint})",
         h.round(),
@@ -2476,10 +2485,7 @@ mod tests {
             downsampling_notice(Some(rgb), ResolvedColorLevel::None),
             Some("NO_COLOR active".to_owned())
         );
-        assert_eq!(
-            downsampling_notice(None, ResolvedColorLevel::Basic16),
-            None
-        );
+        assert_eq!(downsampling_notice(None, ResolvedColorLevel::Basic16), None);
 
         // Labels
         assert_eq!(format_color_spec_label(None), "Inherit");
@@ -2542,7 +2548,10 @@ mod tests {
 
         picker.move_swatch(0, 1);
         assert_eq!(picker.swatch_group_idx, 1);
-        assert_eq!(picker.staged_color(), Some(ColorSpec::Basic(BasicColor::Red)));
+        assert_eq!(
+            picker.staged_color(),
+            Some(ColorSpec::Basic(BasicColor::Red))
+        );
 
         // Inherit clears staged color cleanly
         picker.select_inherit();
@@ -2628,7 +2637,10 @@ mod tests {
 
                 let buf = terminal.backend().buffer();
                 // Rounded corners on modal frame
-                assert_eq!(buf[(rects.window_rect.x, rects.window_rect.y)].symbol(), "╭");
+                assert_eq!(
+                    buf[(rects.window_rect.x, rects.window_rect.y)].symbol(),
+                    "╭"
+                );
                 assert_eq!(
                     buf[(rects.window_rect.right() - 1, rects.window_rect.y)].symbol(),
                     "╮"
@@ -2638,7 +2650,11 @@ mod tests {
                     "╰"
                 );
                 assert_eq!(
-                    buf[(rects.window_rect.right() - 1, rects.window_rect.bottom() - 1)].symbol(),
+                    buf[(
+                        rects.window_rect.right() - 1,
+                        rects.window_rect.bottom() - 1
+                    )]
+                        .symbol(),
                     "╯"
                 );
 
@@ -2711,7 +2727,10 @@ mod tests {
                 text.contains(expected_text),
                 "expected footer to contain {expected_text:?} for {level:?}"
             );
-            assert!(text.contains("Aa "), "expected WCAG contrast badge in footer");
+            assert!(
+                text.contains("Aa "),
+                "expected WCAG contrast badge in footer"
+            );
         }
     }
 
@@ -2801,6 +2820,9 @@ mod tests {
             }
         }
         assert!(saw_cyan_cap, "expected active Cyan capped swatch");
-        assert!(saw_darkgray_cap, "expected unselected DarkGray capped swatch");
+        assert!(
+            saw_darkgray_cap,
+            "expected unselected DarkGray capped swatch"
+        );
     }
 }

@@ -315,7 +315,10 @@ fn capsule_fill_cap_join_and_surface_tokens_round_trip_under_schema_v1() {
     assert_eq!(serialized["globals"]["center_mode"], json!("literal"));
     assert_eq!(serialized["globals"]["capsule_fill"], json!("on"));
     assert_eq!(serialized["globals"]["cap_join"], json!("chained"));
-    assert_eq!(serialized["globals"]["palette"]["surface"], json!("#2a2a37"));
+    assert_eq!(
+        serialized["globals"]["palette"]["surface"],
+        json!("#2a2a37")
+    );
     assert_eq!(
         serialized["globals"]["palette"]["surface_alt"],
         json!("#363646")

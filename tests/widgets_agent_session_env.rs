@@ -554,9 +554,21 @@ fn subagents_widget_renders_end_to_end_from_ingest_pipeline_with_dim_parens_and_
 
     // Verify dim_parens dims Paren and Muted spans while keeping Value undimmed.
     let inherited = InheritedColors::default();
-    let value_span = seg3.spans.iter().find(|s| s.role == SpanRole::Value).unwrap();
-    let paren_span = seg3.spans.iter().find(|s| s.role == SpanRole::Paren).unwrap();
-    let muted_span = seg3.spans.iter().find(|s| s.role == SpanRole::Muted).unwrap();
+    let value_span = seg3
+        .spans
+        .iter()
+        .find(|s| s.role == SpanRole::Value)
+        .unwrap();
+    let paren_span = seg3
+        .spans
+        .iter()
+        .find(|s| s.role == SpanRole::Paren)
+        .unwrap();
+    let muted_span = seg3
+        .spans
+        .iter()
+        .find(|s| s.role == SpanRole::Muted)
+        .unwrap();
     assert!(!resolve_span_style(value_span, &sub_inst, &globals, inherited).dim);
     assert!(resolve_span_style(paren_span, &sub_inst, &globals, inherited).dim);
     assert!(resolve_span_style(muted_span, &sub_inst, &globals, inherited).dim);
