@@ -26,7 +26,7 @@ Every built-in and user preset SHALL declare a `ThemeKind` (`layout`, `color`, o
 
 #### Scenario: Preserving terminal transparency by default and enabling theme surface background on opt-in
 - **WHEN** a configuration with `globals.palette` containing `bg: Some("#1f1f28")` renders with default `globals.use_theme_bg == false` versus `globals.use_theme_bg == true`
-- **THEN** `use_theme_bg == false` omits `palette.bg` from widget and separator backgrounds (preserving terminal transparency unless explicit `instance.bg` or `globals.bg` is set), whereas `use_theme_bg == true` applies `palette.bg` across widgets and separators
+- **THEN** `use_theme_bg == false` omits `palette.bg` from widget and separator backgrounds (preserving terminal transparency unless explicit `instance.bg`, `globals.bg`, or active capsule surface fill applies), whereas `use_theme_bg == true` applies `palette.bg` across the outer bar canvas and separators
 
 #### Scenario: Round-tripping GlobalConfig with palette, use_theme_bg, and nerd_font under schemaVersion 1
 - **WHEN** a `Config` specifying `globals.palette` (including `surface` and `surface_alt`), `globals.use_theme_bg`, and `globals.nerd_font` is serialized, exported via `export_portable`, and deserialized back alongside legacy `schemaVersion: 1` configs omitting those keys

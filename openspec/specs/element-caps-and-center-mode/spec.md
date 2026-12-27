@@ -36,11 +36,11 @@ Directional glyph reflection SHALL map paired Powerline/pill glyphs, half-blocks
 - **THEN** outputs are `"\u{e0b4}"`, `"\u{e0b2}"`, `"\u{e0ba}"`, `"▐"`, `")"`, `"<]"`, and `"│"`, each preserving exact display width and round-tripping back to the original under double reflection
 
 ### Requirement: Deterministic Nerd Font Off PUA cap and separator degradation
-When Nerd Font is disabled (`nerd_font == false`), PUA degradation SHALL convert outward and inward solid BMP PUA Powerline/pill caps on widgets with a distinct resolved `bg` into 1-cell `widget.bg` spaces, strip solid PUA caps on transparent/same-bg widgets, map thin PUA separators to deterministic UTF-8/ASCII glyphs (`│`, `·`, `/`, `\`), and strip all remaining BMP PUA (`U+E000..=U+F8FF`) codepoints.
+When Nerd Font is disabled (`nerd_font == false`), PUA degradation SHALL convert solid BMP PUA caps on distinct-`bg` widgets into 1-cell `widget.bg` spaces, convert chained transitions into `"│"` (equal `bg`) or clean boundaries (distinct `bg`), strip solid PUA caps on transparent/same-bg widgets, map thin PUA separators to `│`, `·`, `/`, `\`, and strip all other `U+E000..=U+F8FF` codepoints.
 
 #### Scenario: Degrading solid PUA caps, thin PUA separators, and unknown PUA glyphs cleanly
-- **WHEN** Nerd Font Off degradation evaluates outward `"\u{e0b6}"` (with and without distinct widget `bg`), inward cutout `"\u{e0b0}"` on `Start`, `" \u{e0b1} "`, `"\u{e0b5}"`, `"\u{e0b9}"`, `"\u{e0bd}"`, and `"\u{f135}"`
-- **THEN** zero `U+E000..=U+F8FF` codepoints remain, outward and inward solid caps produce a 1-cell `widget.bg` space when `has_distinct_widget_bg` is true and empty when false, and thin PUA separators map deterministically to `"│"`, `"·"`, `"/"`, and `"\\"`
+- **WHEN** Nerd Font Off degradation evaluates outward `"\u{e0b6}"` (with and without distinct widget `bg`), inward cutout `"\u{e0b0}"` on `Start`, chained transitions (distinct vs equal `bg`), `" \u{e0b1} "`, `"\u{e0b5}"`, `"\u{e0b9}"`, `"\u{e0bd}"`, and `"\u{f135}"`
+- **THEN** zero `U+E000..=U+F8FF` codepoints remain, outward and inward solid caps produce a 1-cell `widget.bg` space when `has_distinct_widget_bg` is true and empty when false, equal-bg chained boundaries render `"│"`, and thin PUA separators map deterministically to `"│"`, `"·"`, `"/"`, and `"\\"`
 
 ### Requirement: Outer-capsule cap wrapping for merged widget groups
 When adjacent widgets are joined via `MergeMode::Merge` or `MergeMode::MergeNoPadding`, the layout engine SHALL wrap the contiguous merged group as one outer capsule using the leading widget's resolved `start_cap` on the left edge and the trailing widget's resolved `end_cap` on the right edge, suppressing inner caps at merged boundaries.
@@ -57,15 +57,19 @@ Between two adjacent non-merged content widgets, separator resolution SHALL appl
 - **THEN** no separator renders between A and B, `" :: "` renders between B and C, and an explicit `separator` widget placed between any pair still supersedes the widget override
 
 ### Requirement: Viewport-midpoint center-mode cap orientation
-When `globals.center_mode` is `literal` or `mirror`, each surviving element (or merged capsule) whose rendered horizontal center falls left of the viewport midpoint (`center < width / 2`) SHALL render `<start_cap><body+pad><end_cap>`, while elements at or right of the midpoint (`center >= width / 2`) SHALL swap cap slots to `<end_cap><body+pad><start_cap>`, additionally reflecting known directional glyph pairs only under `mirror`.
+When `globals.center_mode` is `literal` or `mirror`, elements (or merged capsules / chained runs) whose center falls left of the viewport midpoint SHALL render `<start_cap><body+pad><end_cap>`, while right-of-midpoint units SHALL swap outer caps to `<end_cap><body+pad><start_cap>`, re-evaluate cutout styling on the rendered side, and under `mirror` reflect directional glyphs on outer caps and internal chained boundaries.
 
 #### Scenario: Literal versus Mirror orientation across viewport midpoint
 - **WHEN** a bounded line with `start_cap: "\u{e0b6}"`, `end_cap: "\u{e0b0}"`, left widgets, a `flex_spacer`, and right widgets renders under `center_mode: "literal"` versus `center_mode: "mirror"`
-- **THEN** left-of-center elements render `"\u{e0b6}".."\u{e0b0}"` in both modes, right-of-center elements render literal `"\u{e0b0}".."\u{e0b6}"` under `literal` and reflected `"\u{e0b2}".."\u{e0b4}"` under `mirror`, and column bounds remain monotonic and width-invariant
+- **THEN** left-of-center elements render `"\u{e0b6}".."\u{e0b0}"` in both modes, right-of-center elements render literal `"\u{e0b0}".."\u{e0b6}"` under `literal` (with side-aware cutout styling) and reflected `"\u{e0b2}".."\u{e0b4}"` under `mirror`, and column bounds remain monotonic and width-invariant
 
 #### Scenario: Unbounded width fallback using flex_spacer split
 - **WHEN** `center_mode` is active with unbounded terminal width (`effective_width == None`)
 - **THEN** elements before the first `flex_spacer` (or all elements when no `flex_spacer` exists) stay Left (`S..E`) and elements after the last `flex_spacer` resolve as Right
+
+#### Scenario: Right-side chained Powerline run reflects boundaries under center_mode mirror
+- **WHEN** a `cap_join: chained` line with `end_cap: "\u{e0b0}"`, left widgets, a `flex_spacer`, and right widgets renders under `center_mode: "mirror"`
+- **THEN** left-side chained transitions emit right-pointing `"\u{e0b0}"` (`fg = left.bg, bg = right.bg`) while right-side chained transitions emit left-pointing `"\u{e0b2}"` (`fg = right.bg, bg = left.bg`) with mirrored outer run caps
 
 ### Requirement: Theme-wide and per-widget cap and separator override schema
 `GlobalConfig` and `VisualGlobals` SHALL support `start_cap`, `end_cap`, `start_cap_fg`, `end_cap_fg`, `center_mode` (`off`, `literal`, `mirror`, accepting booleans `false`/`true`), `capsule_fill` (`auto`, `on`, `off`), and `cap_join` (`standalone`, `chained`), and `WidgetInstance` SHALL support per-widget `start_cap`, `end_cap`, `separator`, `start_cap_fg`, and `end_cap_fg` overrides under `schemaVersion: 1`.
