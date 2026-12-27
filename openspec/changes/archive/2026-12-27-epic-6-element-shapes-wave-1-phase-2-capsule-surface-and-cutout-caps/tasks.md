@@ -1,0 +1,14 @@
+# Tasks
+
+## 1. Solid-Cap Classification, Cutout Inversion, and Capsule Surface Cascade
+
+- [x] 1.1 Add `is_solid_cap_glyph`, `contains_solid_cap_glyph`, `is_inward_cutout_cap`, `thin_divider_for_solid_cap`, `cutout_fg_for_globals`, `resolve_cap_style_for_symbol`, and `resolve_cap_for_slot_on_side` in `src/render/caps.rs` (re-exporting from `src/render/mod.rs`), covering outward pill-blending, automatic inward cutout inversion (`fg = outer_bar_bg -> palette.bg -> Black`, `bg = widget.bg`), explicit cap fg overrides on cutout vs outward caps, post-mirror cutout evaluation, and PUA-free Nerd Font Off degradation, with unit tests in `src/render/caps.rs` (`cargo test --lib render::caps`).
+- [x] 1.2 Add `DEFAULT_CAPSULE_SURFACE_BG` (`Ansi256(237)`), `DEFAULT_CAPSULE_SURFACE_ALT_BG` (`Ansi256(239)`), `is_capsule_mode_active`, `resolve_element_bg`, `resolve_separator_style_for_capsule_mode`, and `SpanStyleContext::{capsule_active, alt_surface, with_capsule_surface}` in `src/render/style.rs` (re-exporting from `src/render/mod.rs`), preserving exact legacy precedence when capsule mode is inactive and isolating separator `bg` strictly to `outer_bar_bg` when capsule mode is active, with unit tests in `src/render/style.rs` (`cargo test --lib render::style`).
+- [x] 1.3 Add `capsule_mode: bool` to `SeparatorSlotContext` in `src/render/pipeline.rs` (updating `src/render/layout.rs` to pass `false` for now until Phase 3 wires layout integration) so `StandardSeparatorRenderer` isolates default, per-widget override, and uncolored explicit `separator` widget backgrounds to `outer_bar_bg` when `capsule_mode` is `true` while preserving legacy behavior when `false`, with unit tests in `src/render/pipeline.rs` (`cargo test --lib render::pipeline`).
+- [x] 1.4 Add integration tests in `tests/render_width_color_style.rs` verifying capsule-mode surface resolution across dark/light palettes, transparent vs `use_theme_bg`, `globals.bg` override precedence, separator gap isolation, legacy `high-contrast` pixel-identical preservation, outward pills, outline caps under `auto` vs `on`, inward cutout ribbons/parallelograms (including post-mirror orientation), and Nerd Font Off PUA-free parity (`cargo test --test render_width_color_style`).
+- [x] 1.5 Run full targeted and workspace verification (`cargo test --lib render::caps --lib render::style --lib render::pipeline && cargo test --test render_width_color_style && cargo test && cargo clippy --all-targets -- -D warnings`) and confirm zero warnings or regressions.
+
+## Workflow follow-up
+
+- Run independent Step 2 verification and strict decision validation (`decisions.py validate --change epic-6-element-shapes-wave-1-phase-2-capsule-surface-and-cutout-caps --strict`).
+- Sync delta specs, archive `epic-6-element-shapes-wave-1-phase-2-capsule-surface-and-cutout-caps`, sync decisions, and tick task `2.2` in `openspec/changes/epic-6-element-shapes-wave-1-surface-and-shape-engine/tasks.md`.
