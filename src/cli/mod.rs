@@ -7,6 +7,7 @@ pub mod doctor;
 pub mod host_cmd;
 pub mod piped;
 pub mod preview;
+pub mod theme_cmd;
 pub mod transfer_cmd;
 
 use std::collections::BTreeMap;
@@ -36,6 +37,7 @@ use self::doctor::DoctorArgs;
 use self::host_cmd::{InstallArgs, UninstallArgs};
 use self::piped::{DEFAULT_PIPED_DEADLINE, PipedMode, run_piped_borrowed, run_piped_owned};
 use self::preview::PreviewArgs;
+use self::theme_cmd::ThemeArgs;
 use self::transfer_cmd::{ExportArgs, ImportArgs};
 
 const PROCESS_ENV_KEYS: [&str; 16] = [
@@ -91,6 +93,8 @@ pub enum Command {
     Import(ImportArgs),
     /// Preview rendered status line or title output from a mock scenario, JSON file, or `stdin`.
     Preview(PreviewArgs),
+    /// Export or import standalone shareable themes (`.json` or `agyt1z:` share strings).
+    Theme(ThemeArgs),
     /// Run strictly read-only diagnostics across host settings, config, environment, and render timing.
     Doctor(DoctorArgs),
 }
@@ -754,6 +758,9 @@ fn dispatch_subcommand<R: Read, W: Write, E: Write>(
         Command::Preview(args) => {
             preview::run_preview(&args, cli_config, env, stdin, stdout, stderr)
         }
+        Command::Theme(args) => {
+            theme_cmd::run_theme(&args, cli_config, env, stdin, stdout, stderr)
+        }
         Command::Doctor(args) => doctor::run_doctor(&args, cli_config, env, stdout, stderr),
     }
 }
@@ -779,7 +786,7 @@ fn args_have_known_subcommand(args: &[OsString]) -> bool {
         }
         return matches!(
             s,
-            "install" | "uninstall" | "export" | "import" | "preview" | "doctor"
+            "install" | "uninstall" | "export" | "import" | "preview" | "theme" | "doctor"
         );
     }
     false
