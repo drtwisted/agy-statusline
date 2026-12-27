@@ -686,10 +686,10 @@ fn piped_nerd_font_env_override_controls_auto_icons_and_title_safeguard() {
 }
 
 #[test]
-fn preview_supports_all_26_builtin_presets_with_styled_and_plain_modes() {
-    let sandbox = E2eSandbox::new("preview_all_26");
+fn preview_supports_all_31_builtin_presets_with_styled_and_plain_modes() {
+    let sandbox = E2eSandbox::new("preview_all_31");
     let presets = builtin_presets();
-    assert_eq!(presets.len(), 26);
+    assert_eq!(presets.len(), 31);
 
     for preset in &presets {
         let out = sandbox.run_null_stdin(&[
@@ -758,6 +758,11 @@ fn preview_supports_all_26_builtin_presets_with_styled_and_plain_modes() {
         "kanagawa-powerline",
         "tokyo-night-detailed",
         "catppuccin-compact",
+        "pilled",
+        "catppuccin-pilled",
+        "tokyo-night-pilled",
+        "kanagawa-pilled",
+        "center-pilled",
     ];
 
     for id in representative_ids {
@@ -820,6 +825,51 @@ fn preview_supports_all_26_builtin_presets_with_styled_and_plain_modes() {
                 nf_on_str.contains('\u{e0b1}'),
                 "expected powerline separator with AGY_STATUSLINE_NERD_FONT=1 for '{id}': {nf_on_str:?}"
             );
+        }
+        if matches!(
+            id,
+            "pilled"
+                | "catppuccin-pilled"
+                | "tokyo-night-pilled"
+                | "kanagawa-pilled"
+                | "center-pilled"
+        ) {
+            assert!(
+                !plain_str
+                    .chars()
+                    .any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')),
+                "expected Nerd Font Off zero-PUA output for '{id}': {plain_str:?}"
+            );
+            let nf_on = sandbox
+                .base_cmd(&[
+                    "preview",
+                    "--scenario",
+                    "working",
+                    "--preset",
+                    id,
+                    "--width",
+                    "160",
+                    "--plain",
+                ])
+                .env("AGY_STATUSLINE_NERD_FONT", "1")
+                .output()
+                .expect("execute preview with nerd font on");
+            assert_eq!(nf_on.status.code(), Some(0));
+            let nf_on_str = String::from_utf8(nf_on.stdout).unwrap();
+            if id == "center-pilled" {
+                assert!(
+                    nf_on_str.contains('\u{e0b6}')
+                        && nf_on_str.contains('\u{e0b0}')
+                        && nf_on_str.contains('\u{e0b2}')
+                        && nf_on_str.contains('\u{e0b4}'),
+                    "expected mirrored center-pilled caps with AGY_STATUSLINE_NERD_FONT=1: {nf_on_str:?}"
+                );
+            } else {
+                assert!(
+                    nf_on_str.contains('\u{e0b6}') && nf_on_str.contains('\u{e0b4}'),
+                    "expected rounded pill caps with AGY_STATUSLINE_NERD_FONT=1 for '{id}': {nf_on_str:?}"
+                );
+            }
         }
         if id == "tokyo-night-detailed" {
             assert_eq!(plain_str.lines().count(), 2);

@@ -795,14 +795,14 @@ fn e2e_journey_themes_preview_revert_apply_and_undo() {
     let _ = run_headless_events(&mut app, 160, 45, &[ctrl_key('z')]);
     assert_eq!(app.config, original);
 
-    // 5. Return to [Themes], exercise f/F kind filter tabs with live counts (27 total),
+    // 5. Return to [Themes], exercise f/F kind filter tabs with live counts (32 total),
     //    5-dot swatches, `b` Theme BG toggle + undo, and kind-aware Color apply.
     let f4_again = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
     let f4_again_text = harness::buffer_text(&f4_again);
-    assert!(f4_again_text.contains(" \u{25cf} All (27) "));
-    assert!(f4_again_text.contains(" Layout (6) "));
+    assert!(f4_again_text.contains(" \u{25cf} All (32) "));
+    assert!(f4_again_text.contains(" Layout (7) "));
     assert!(f4_again_text.contains(" Color (16) "));
-    assert!(f4_again_text.contains(" Compound (5) "));
+    assert!(f4_again_text.contains(" Compound (9) "));
 
     // Cycle `f` twice: All -> Layout -> Color; verify 5-dot swatches and `[3] Theme Details`.
     let color_buf = run_headless_events(

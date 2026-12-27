@@ -1052,10 +1052,10 @@ fn themes_kind_filtering_five_dot_swatches_bg_toggle_and_color_apply() {
     let init_buf = run_headless_events(&mut app, 160, 45, &[key(KeyCode::F(4))]);
     let init_text = harness::buffer_text(&init_buf);
     assert_eq!(app.themes.filter_kind, ThemeFilterKind::All);
-    assert!(init_text.contains(" \u{25cf} All (26) "));
-    assert!(init_text.contains(" Layout (6) "));
+    assert!(init_text.contains(" \u{25cf} All (31) "));
+    assert!(init_text.contains(" Layout (7) "));
     assert!(init_text.contains(" Color (16) "));
-    assert!(init_text.contains(" Compound (4) "));
+    assert!(init_text.contains(" Compound (8) "));
     assert!(init_text.contains("BG: (\u{25cb}\u{2500}) Transparent"));
 
     // Verify `h`/`l`/`s` still cycle apply scope while `f`/`F` cycle kind filters.

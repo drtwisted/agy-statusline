@@ -206,7 +206,7 @@ fn assert_title_invariants(label: &str, config: &Config, title: &RenderedTitle) 
 fn matrix_all_presets_across_all_mock_scenarios_and_widths() {
     let engine = RenderEngine::with_builtins();
     let presets = builtin_presets();
-    assert_eq!(presets.len(), 26);
+    assert_eq!(presets.len(), 31);
 
     let widths = [Some(40usize), Some(80), Some(160), None];
     let base = Config::default();
@@ -255,7 +255,7 @@ fn matrix_all_presets_across_all_mock_scenarios_and_widths() {
 fn matrix_all_presets_across_all_payload_fixtures() {
     let engine = RenderEngine::with_builtins();
     let presets = builtin_presets();
-    assert_eq!(presets.len(), 26);
+    assert_eq!(presets.len(), 31);
     let fixtures = harness::all_payload_fixture_names();
     assert_eq!(fixtures.len(), 12);
 
@@ -546,6 +546,106 @@ fn golden_snapshots_for_wave3_curated_themes_on_working_scenario() {
 
         assert_status_invariants(&format!("wave3_{snap_file}"), &config, &status, Some(100));
         assert_title_invariants(&format!("wave3_title_{snap_file}"), &config, &title);
+
+        let snap = format_render_snapshot(&status, &title);
+        harness::assert_golden(snapshot_path(snap_file), &snap);
+    }
+}
+
+#[test]
+fn golden_snapshots_for_wave3_pilled_themes_on_working_scenario() {
+    let engine = RenderEngine::with_builtins();
+    let presets = builtin_presets();
+    let ctx = MockScenario::Working.build_context();
+    let base = Config::default();
+
+    let cases = [
+        ("pilled", NerdFontMode::On, "preset_pilled_working_160.snap"),
+        (
+            "pilled",
+            NerdFontMode::Off,
+            "preset_pilled_working_160_nfoff.snap",
+        ),
+        (
+            "catppuccin-pilled",
+            NerdFontMode::On,
+            "preset_catppuccin-pilled_working_160.snap",
+        ),
+        (
+            "catppuccin-pilled",
+            NerdFontMode::Off,
+            "preset_catppuccin-pilled_working_160_nfoff.snap",
+        ),
+        (
+            "tokyo-night-pilled",
+            NerdFontMode::On,
+            "preset_tokyo-night-pilled_working_160.snap",
+        ),
+        (
+            "tokyo-night-pilled",
+            NerdFontMode::Off,
+            "preset_tokyo-night-pilled_working_160_nfoff.snap",
+        ),
+        (
+            "kanagawa-pilled",
+            NerdFontMode::On,
+            "preset_kanagawa-pilled_working_160.snap",
+        ),
+        (
+            "kanagawa-pilled",
+            NerdFontMode::Off,
+            "preset_kanagawa-pilled_working_160_nfoff.snap",
+        ),
+        (
+            "center-pilled",
+            NerdFontMode::On,
+            "preset_center-pilled_working_160.snap",
+        ),
+        (
+            "center-pilled",
+            NerdFontMode::Off,
+            "preset_center-pilled_working_160_nfoff.snap",
+        ),
+    ];
+
+    for (preset_id, nf_mode, snap_file) in cases {
+        let preset = presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .unwrap_or_else(|| panic!("missing built-in preset {preset_id}"));
+
+        let mut config = apply_preset(
+            &base,
+            preset,
+            PresetApplyOptions {
+                scope: PresetApplyScope::LayoutAndVisual,
+                include_title: true,
+            },
+        )
+        .config;
+        config.globals.nerd_font = nf_mode;
+
+        let opts = deterministic_options()
+            .with_color_level(ColorLevel::Truecolor)
+            .with_terminal_width(160);
+        let status = engine.render_status_line(&config, &ctx, &opts);
+        let title = engine.render_title(&config, &ctx, &opts);
+
+        assert_status_invariants(&format!("pilled_{snap_file}"), &config, &status, Some(160));
+        assert_title_invariants(&format!("pilled_title_{snap_file}"), &config, &title);
+
+        let plain = status.to_plain_string();
+        if nf_mode == NerdFontMode::Off {
+            assert!(
+                !plain.chars().any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')),
+                "Nerd Font Off snapshot '{snap_file}' emitted PUA: {plain:?}"
+            );
+        } else if preset_id == "center-pilled" {
+            assert!(plain.contains('\u{e0b6}') && plain.contains('\u{e0b0}'));
+            assert!(plain.contains('\u{e0b2}') && plain.contains('\u{e0b4}'));
+        } else {
+            assert!(plain.contains('\u{e0b6}') && plain.contains('\u{e0b4}'));
+        }
 
         let snap = format_render_snapshot(&status, &title);
         harness::assert_golden(snapshot_path(snap_file), &snap);

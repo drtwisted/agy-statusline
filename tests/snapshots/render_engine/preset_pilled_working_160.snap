@@ -1,0 +1,8 @@
+[plain]
+ WORKING  /Users/shyguy/playground/agy-statusline/src  feat/wave-5-widgets* +2 ~3 ?1 ↑2 ↓1 (+148 -29)  Gemini Neon (high) [====      ] 37%  24m
+
+[ansi]
+<ESC>[38;5;237m<ESC>[0m<ESC>[48;5;237m<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[48;5;237mWORKING<ESC>[0m<ESC>[38;5;237m<ESC>[0m <ESC>[38;5;237m<ESC>[0m<ESC>[48;5;237m<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[48;5;237m/Users/shyguy/playground/agy-statusline/src<ESC>[0m<ESC>[38;5;237m<ESC>[0m <ESC>[38;5;237m<ESC>[0m<ESC>[48;5;237m<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[48;5;237mfeat/wave-5-widgets<ESC>[0m<ESC>[48;5;237m*<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[48;5;237m+2 ~3 ?1<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[2;48;5;237m↑2 ↓1<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[48;5;237m(<ESC>[0m<ESC>[2;48;5;237m+148 -29<ESC>[0m<ESC>[48;5;237m)<ESC>[0m<ESC>[38;5;237m<ESC>[0m <ESC>[38;5;237m<ESC>[0m<ESC>[48;5;237m<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[48;5;237mGemini Neon<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[48;5;237m(<ESC>[0m<ESC>[2;48;5;237mhigh<ESC>[0m<ESC>[48;5;237m)<ESC>[0m<ESC>[38;5;237m<ESC>[0m <ESC>[38;5;237m<ESC>[0m<ESC>[48;5;237m[====      ]<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[48;5;237m37%<ESC>[0m<ESC>[38;5;237m<ESC>[0m <ESC>[38;5;237m<ESC>[0m<ESC>[48;5;237m<ESC>[0m<ESC>[48;5;237m <ESC>[0m<ESC>[48;5;237m24m<ESC>[0m<ESC>[38;5;237m<ESC>[0m
+
+[title]
+> WORKING - /Users/shyguy/playground/agy-statusline/src - Gemini Neon (high)

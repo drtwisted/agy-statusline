@@ -131,7 +131,7 @@ fn all_builtin_presets_resolve_every_widget_and_render_cleanly() {
     let registry = WidgetRegistry::with_builtins();
     let eval = RenderEvalOptions::default().with_home_dir("/Users/shyguy");
     let presets = builtin_presets();
-    assert_eq!(presets.len(), 26);
+    assert_eq!(presets.len(), 31);
 
     for scenario in [MockScenario::Idle, MockScenario::Working] {
         let ctx = scenario.build_context();

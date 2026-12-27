@@ -1,9 +1,9 @@
 mod harness;
 
 use agy_statusline::config::{
-    BasicColor, ColorLevel, ColorSpec, Config, GlobalConfig, MergeMode, PaddingSpec,
+    BasicColor, ColorLevel, ColorSpec, Config, GlobalConfig, MergeMode, NerdFontMode, PaddingSpec,
     PresetApplyOptions, PresetApplyScope, ThemeKind, ThemePalette, WidgetInstance, apply_preset,
-    builtin_presets,
+    builtin_presets, widget_ids,
 };
 use agy_statusline::render::{
     ANSI_RESET, ColorEnv, EffectivePadding, InheritedColors, OSC8_CLOSE, RenderEngine,
@@ -591,9 +591,10 @@ fn all_color_and_compound_palettes_avoid_fg_bg_collapse_at_ansi256_and_basic16()
         .filter(|p| p.visual_globals.palette.is_some())
         .collect();
 
-    // 16 Color presets + 3 palette-bearing Compound showcases (`kanagawa-powerline`,
-    // `tokyo-night-detailed`, `catppuccin-compact`).
-    assert_eq!(palette_presets.len(), 19);
+    // 16 Color presets + 7 palette-bearing Compound showcases (`kanagawa-powerline`,
+    // `tokyo-night-detailed`, `catppuccin-compact`, `catppuccin-pilled`, `tokyo-night-pilled`,
+    // `kanagawa-pilled`, `center-pilled`).
+    assert_eq!(palette_presets.len(), 23);
 
     for preset in palette_presets {
         let palette = preset
@@ -670,7 +671,7 @@ fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes()
         .iter()
         .filter(|p| matches!(p.kind, ThemeKind::Color | ThemeKind::Compound))
         .collect();
-    assert_eq!(color_and_compound.len(), 20);
+    assert_eq!(color_and_compound.len(), 24);
 
     let ctx = MockScenario::Working.build_context();
     let levels = [
@@ -776,7 +777,12 @@ fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes()
 
                 if let Some(palette) = &cfg.globals.palette {
                     let bg = palette.bg.expect("palette.bg");
-                    if !use_theme_bg {
+                    let has_explicit_pill_bg = cfg
+                        .lines
+                        .iter()
+                        .flat_map(|line| line.widgets.iter())
+                        .any(|w| w.bg.is_some());
+                    if !use_theme_bg && !has_explicit_pill_bg {
                         assert!(
                             !full_ansi.contains(";48;") && !full_ansi.contains("[48;"),
                             "use_theme_bg=false emitted 48; bg escape for '{}': {full_ansi:?}",
@@ -789,6 +795,31 @@ fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes()
                         );
                         for line in &rendered.lines {
                             assert!(line.styled_runs.iter().all(|r| r.bg.is_none()));
+                        }
+                    } else if !use_theme_bg && has_explicit_pill_bg {
+                        let down_palette_bg = downsample_color(bg, resolved_level)
+                            .expect("downsampled palette bg");
+                        // Widget pills retain their explicit surface bg while non-pill gaps stay transparent.
+                        for line in &rendered.lines {
+                            assert!(
+                                line.styled_runs.iter().any(|r| r.bg.is_some()),
+                                "expected explicit pill bg run for '{}' (level={resolved_level:?})",
+                                preset.id
+                            );
+                            assert!(
+                                line.styled_runs
+                                    .iter()
+                                    .all(|r| r.bg != Some(down_palette_bg)),
+                                "use_theme_bg=false unexpectedly painted outer bar palette bg for '{}' (level={resolved_level:?})",
+                                preset.id
+                            );
+                            assert!(
+                                line.styled_runs
+                                    .iter()
+                                    .any(|r| r.text == " " && r.bg.is_none()),
+                                "expected transparent separator/flex gap for '{}' with use_theme_bg=false (level={resolved_level:?})",
+                                preset.id
+                            );
                         }
                     } else {
                         match resolved_level {
@@ -825,6 +856,189 @@ fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes()
                         has_basic_bg_sgr(&full_ansi, Some(40)),
                         "high-contrast missing Black (40) bg code at {resolved_level:?}: {full_ansi:?}"
                     );
+                }
+            }
+        }
+    }
+}
+
+fn srgb_linear(channel: u8) -> f64 {
+    let s = f64::from(channel) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn wcag_contrast_ratio(a: ColorSpec, b: ColorSpec) -> f64 {
+    let luminance = |color: ColorSpec| -> f64 {
+        let (r, g, b) = match color {
+            ColorSpec::Rgb { r, g, b } => (r, g, b),
+            ColorSpec::Ansi256(idx) => ansi256_to_rgb(idx),
+            other => panic!("expected RGB/Ansi256 color for contrast check, got {other:?}"),
+        };
+        0.2126 * srgb_linear(r) + 0.7152 * srgb_linear(g) + 0.0722 * srgb_linear(b)
+    };
+    let la = luminance(a);
+    let lb = luminance(b);
+    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+#[test]
+fn pilled_themes_verify_contrast_downsampling_mirroring_and_nerd_font_off_zero_pua() {
+    let engine = RenderEngine::with_builtins();
+    let presets = builtin_presets();
+    let ctx = MockScenario::Working.build_context();
+    let pilled_ids = [
+        "pilled",
+        "catppuccin-pilled",
+        "tokyo-night-pilled",
+        "kanagawa-pilled",
+        "center-pilled",
+    ];
+
+    for id in pilled_ids {
+        let preset = presets
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("missing pilled preset '{id}'"));
+        let pill_bg = preset.lines[0]
+            .widgets
+            .iter()
+            .find(|w| w.widget_type != widget_ids::FLEX_SPACER)
+            .and_then(|w| w.bg)
+            .unwrap_or_else(|| panic!("pilled preset '{id}' missing elevated pill bg"));
+
+        // Verify WCAG contrast + downsampling non-collapse against elevated pill surface bg.
+        if let Some(palette) = &preset.visual_globals.palette {
+            let fg = palette.fg.expect("fg");
+            let fg_ratio = wcag_contrast_ratio(fg, pill_bg);
+            assert!(
+                fg_ratio >= 4.5,
+                "preset '{id}' primary fg contrast {fg_ratio:.2}:1 < 4.5:1 on {pill_bg:?}"
+            );
+
+            let mut checked_tokens = vec![
+                ("fg", fg),
+                ("info", palette.info.expect("info")),
+                ("success", palette.success.expect("success")),
+                ("warning", palette.warning.expect("warning")),
+                ("critical", palette.critical.expect("critical")),
+            ];
+            for widget in preset.lines.iter().flat_map(|l| l.widgets.iter()) {
+                if widget.widget_type == widget_ids::FLEX_SPACER {
+                    continue;
+                }
+                if let Some(&accent) = palette.widgets.get(&widget.widget_type) {
+                    checked_tokens.push((widget.widget_type.as_str(), accent));
+                }
+            }
+
+            for (token_name, token_color) in &checked_tokens {
+                if *token_name != "fg" {
+                    let ratio = wcag_contrast_ratio(*token_color, pill_bg);
+                    assert!(
+                        ratio >= 3.0,
+                        "preset '{id}' token '{token_name}' contrast {ratio:.2}:1 < 3.0:1 on {pill_bg:?}"
+                    );
+                }
+                for level in [
+                    ResolvedColorLevel::Truecolor,
+                    ResolvedColorLevel::Ansi256,
+                    ResolvedColorLevel::Basic16,
+                ] {
+                    let down_fg = downsample_color(*token_color, level).expect("downsampled fg");
+                    let down_bg = downsample_color(pill_bg, level).expect("downsampled pill bg");
+                    assert_ne!(
+                        down_fg, down_bg,
+                        "preset '{id}' token '{token_name}' collapsed onto pill bg at {level:?}"
+                    );
+                }
+            }
+        } else {
+            // Neutral `pilled` layout surface stays dark and distinct from bright Basic16 fg.
+            for level in [
+                ResolvedColorLevel::Truecolor,
+                ResolvedColorLevel::Ansi256,
+                ResolvedColorLevel::Basic16,
+            ] {
+                let down_bg = downsample_color(pill_bg, level).expect("downsampled pill bg");
+                let down_white = downsample_color(ColorSpec::Basic(BasicColor::BrightWhite), level)
+                    .expect("downsampled white");
+                assert_ne!(
+                    down_white, down_bg,
+                    "preset '{id}' BrightWhite collapsed onto pill bg at {level:?}"
+                );
+            }
+        }
+
+        // Verify full render across color levels, use_theme_bg modes, and Nerd Font On/Off.
+        let mut base_cfg = apply_preset(
+            &Config::default(),
+            preset,
+            PresetApplyOptions {
+                scope: PresetApplyScope::LayoutAndVisual,
+                include_title: true,
+            },
+        )
+        .config;
+
+        for use_theme_bg in [false, true] {
+            base_cfg.globals.use_theme_bg = use_theme_bg;
+            for nf_mode in [NerdFontMode::On, NerdFontMode::Off] {
+                base_cfg.globals.nerd_font = nf_mode;
+                for level in [
+                    ColorLevel::Truecolor,
+                    ColorLevel::Ansi256,
+                    ColorLevel::Basic16,
+                    ColorLevel::None,
+                ] {
+                    let opts = RenderOptions::default()
+                        .with_color_level(level)
+                        .with_home_dir("/Users/dev")
+                        .with_terminal_width(160);
+                    let rendered = engine.render_status_line(&base_cfg, &ctx, &opts);
+                    assert_eq!(rendered.lines.len(), 1);
+                    let line = &rendered.lines[0];
+                    assert_eq!(strip_ansi(&line.ansi), line.plain);
+                    assert_eq!(display_width(&line.ansi), line.display_width);
+                    assert_eq!(display_width_plain(&line.plain), line.display_width);
+                    assert!(line.display_width <= 160);
+
+                    let full_ansi = rendered.to_ansi_string();
+                    if level == ColorLevel::None {
+                        assert!(
+                            !full_ansi.contains("\x1b["),
+                            "ColorLevel::None emitted ANSI for '{id}'"
+                        );
+                    }
+
+                    if nf_mode == NerdFontMode::Off {
+                        assert!(
+                            !line.plain.chars().any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')),
+                            "NerdFontMode::Off emitted BMP PUA for '{id}': {:?}",
+                            line.plain
+                        );
+                    } else if id == "center-pilled" {
+                        assert!(
+                            line.plain.contains('\u{e0b6}') && line.plain.contains('\u{e0b0}'),
+                            "center-pilled missing left directional caps: {:?}",
+                            line.plain
+                        );
+                        assert!(
+                            line.plain.contains('\u{e0b2}') && line.plain.contains('\u{e0b4}'),
+                            "center-pilled missing mirrored right caps: {:?}",
+                            line.plain
+                        );
+                    } else {
+                        assert!(
+                            line.plain.contains('\u{e0b6}') && line.plain.contains('\u{e0b4}'),
+                            "pilled preset '{id}' missing rounded caps: {:?}",
+                            line.plain
+                        );
+                    }
                 }
             }
         }

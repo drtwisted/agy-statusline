@@ -42,13 +42,14 @@ impl Drop for TempDirGuard {
     }
 }
 
-const EXPECTED_BUILTIN_IDS: [&str; 26] = [
+const EXPECTED_BUILTIN_IDS: [&str; 31] = [
     "default",
     "minimal",
     "compact",
     "detailed",
     "powerline",
     "nerd-font",
+    "pilled",
     "kanagawa-wave",
     "kanagawa-dragon",
     "kanagawa-lotus",
@@ -69,13 +70,17 @@ const EXPECTED_BUILTIN_IDS: [&str; 26] = [
     "kanagawa-powerline",
     "tokyo-night-detailed",
     "catppuccin-compact",
+    "catppuccin-pilled",
+    "tokyo-night-pilled",
+    "kanagawa-pilled",
+    "center-pilled",
 ];
 
 #[test]
-fn twentysix_builtin_presets_are_canonical_and_deterministic() {
+fn thirtyone_builtin_presets_are_canonical_and_deterministic() {
     let catalog = list_presets(None);
     assert!(catalog.diagnostics.is_empty());
-    assert_eq!(catalog.presets.len(), 26);
+    assert_eq!(catalog.presets.len(), 31);
 
     let ids: Vec<&str> = catalog.presets.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, EXPECTED_BUILTIN_IDS);
@@ -563,6 +568,7 @@ fn builtin_kinds_and_by_kind_filter_preserve_catalog_order() {
             "detailed",
             "powerline",
             "nerd-font",
+            "pilled",
         ]
     );
 
@@ -571,7 +577,7 @@ fn builtin_kinds_and_by_kind_filter_preserve_catalog_order() {
         .into_iter()
         .map(|p| p.id.as_str())
         .collect();
-    assert_eq!(color_ids, &EXPECTED_BUILTIN_IDS[6..22]);
+    assert_eq!(color_ids, &EXPECTED_BUILTIN_IDS[7..23]);
 
     let compound_ids: Vec<&str> = catalog
         .by_kind(ThemeKind::Compound)
@@ -585,6 +591,10 @@ fn builtin_kinds_and_by_kind_filter_preserve_catalog_order() {
             "kanagawa-powerline",
             "tokyo-night-detailed",
             "catppuccin-compact",
+            "catppuccin-pilled",
+            "tokyo-night-pilled",
+            "kanagawa-pilled",
+            "center-pilled",
         ]
     );
 }
