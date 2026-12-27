@@ -1,0 +1,16 @@
+# Tasks
+
+## 1. Wave Investigation Handoff Scaffolding
+
+- [x] 1.1 Scaffold proposal-only Tier 2 Wave handoff changes (`epic-6-element-shapes-wave-1-surface-and-shape-engine`, `epic-6-element-shapes-wave-2-cap-presets-and-cli`, and `epic-6-element-shapes-wave-3-tui-cap-style-ux`) via `openspec new change` and verify all three appear in `openspec list`.
+
+## 2. Wave Investigations and Phase Decomposition
+
+- [ ] 2.1 Investigate `epic-6-element-shapes-wave-1-surface-and-shape-engine` (`ThemePalette.surface` across all 16 built-in Color palettes with contrast verification, `CapsuleFillMode` `auto | on | off`, clean `outer_bar_bg` vs element surface separation fixing separator bg bleed and `use_theme_bg` precedence, inward cutout cap inversion, seamless chained Powerline transitions, `center_mode` & Nerd Font Off PUA-free parity, and `VisualGlobals` / `agyt1z:` share parity), scaffold atomic Tier 3 phase handoffs (`epic-6-element-shapes-wave-1-phase-<P>-<phase-slug>`), and verify `openspec validate epic-6-element-shapes-wave-1-surface-and-shape-engine --strict` and `decisions.py validate --change epic-6-element-shapes-wave-1-surface-and-shape-engine --strict` pass.
+- [ ] 2.2 Investigate `epic-6-element-shapes-wave-2-cap-presets-and-cli` (curated Cap Pair and Single-Symbol shape recipe catalog, refactoring built-in pilled and Powerline presets onto `palette.surface` + `capsule_fill` for orthogonal Color/Layout composition without hardcoded per-widget `bg` stamps, CLI cap-shape quick-apply command, and golden snapshot / contrast / NF-off verification), scaffold atomic Tier 3 phase handoffs (`epic-6-element-shapes-wave-2-phase-<P>-<phase-slug>`), and verify `openspec validate epic-6-element-shapes-wave-2-cap-presets-and-cli --strict` and `decisions.py validate --change epic-6-element-shapes-wave-2-cap-presets-and-cli --strict` pass.
+- [ ] 2.3 Investigate `epic-6-element-shapes-wave-3-tui-cap-style-ux` (unified Option A rounded Element Shape / Cap Style selector and `Capsule Fill` control in TUI Settings with live staged preview and single undoable `HistoryStack` commit, preserving granular `Start Cap` / `End Cap` / `Center Mode` overrides, `Themes` / `Inspector` / `E8` Powerline slot polish, and headless `TestBackend` E2E assertions across `160x45`..`40x12` covering mouse hit rects and Nerd Font On/Off PUA-free parity), scaffold atomic Tier 3 phase handoffs (`epic-6-element-shapes-wave-3-phase-<P>-<phase-slug>`), and verify `openspec validate epic-6-element-shapes-wave-3-tui-cap-style-ux --strict` and `decisions.py validate --change epic-6-element-shapes-wave-3-tui-cap-style-ux --strict` pass.
+
+## Workflow follow-up
+
+- Execute generated Tier 3 phase handoffs (`epic-6-element-shapes-wave-<W>-phase-<P>-<phase-slug>`) via `apply-wave`, verifying `cargo test`, `cargo clippy --all-targets -- -D warnings`, headless `TestBackend` matrices (`160x45`..`40x12`), mouse hit-rect alignment, and Nerd Font On/Off PUA-free parity.
+- Once all wave investigations complete (`2.1` through `2.3` checked), validate `epic-6-element-shapes` strictly, sync `element-shapes-roadmap` specs cleanly, archive `epic-6-element-shapes`, and run `decisions.py sync --change epic-6-element-shapes`.
