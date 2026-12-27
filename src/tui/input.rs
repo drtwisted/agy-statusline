@@ -34,6 +34,9 @@ use crate::tui::settings::{
     move_settings_row,
 };
 use crate::tui::themes::{handle_themes_click, handle_themes_key, move_theme_selection};
+use crate::tui::theme_dialogs::{
+    commit_theme_dialog_text_capture, handle_theme_import_direct_paste,
+};
 use crate::tui::welcome::{
     apply_welcome_row, dismiss_welcome, handle_welcome_click, move_welcome_row,
 };
@@ -46,6 +49,9 @@ pub fn handle_event(app: &mut WorkbenchApp, event: &Event) {
         }
         Event::Mouse(mouse) => {
             handle_mouse_event(app, *mouse);
+        }
+        Event::Paste(text) => {
+            handle_paste_event(app, text);
         }
         _ => {}
     }
@@ -262,6 +268,16 @@ fn handle_text_capture_key(app: &mut WorkbenchApp, key: KeyEvent, ctrl: bool, al
                 sync_inspector_to_gallery(app);
             } else if app.text_capture == TextCapture::DialogPath {
                 commit_dialog_text_capture(app);
+            } else if matches!(
+                app.text_capture,
+                TextCapture::ThemeExportId
+                    | TextCapture::ThemeExportName
+                    | TextCapture::ThemeExportDescription
+                    | TextCapture::ThemeExportPath
+                    | TextCapture::ThemeImportSource
+                    | TextCapture::ThemeImportId
+            ) {
+                commit_theme_dialog_text_capture(app);
             } else if app.text_capture == TextCapture::SettingsDefaultSeparator {
                 commit_settings_text_capture(app);
             } else {
@@ -289,6 +305,26 @@ fn handle_text_capture_key(app: &mut WorkbenchApp, key: KeyEvent, ctrl: bool, al
             }
         }
         _ => {}
+    }
+}
+
+fn handle_paste_event(app: &mut WorkbenchApp, text: &str) {
+    let clean: String = text
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .collect();
+    if clean.is_empty() {
+        return;
+    }
+    if app.text_capture == TextCapture::GallerySearch {
+        app.gallery.search_query.push_str(&clean);
+        app.gallery.selected_index = 0;
+        app.gallery.scroll_row = 0;
+        sync_inspector_to_gallery(app);
+    } else if app.text_capture != TextCapture::None {
+        app.text_buffer.push_str(&clean);
+    } else {
+        let _ = handle_theme_import_direct_paste(app, &clean);
     }
 }
 

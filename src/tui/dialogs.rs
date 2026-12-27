@@ -27,6 +27,11 @@ use crate::tui::style::{
     action_button_slot_spans, action_pill_span, rounded_block, selected_action_pill_spans,
     selected_row_line, soft_pill_spans_on_bg, soft_pill_width, split_form_row_line,
 };
+use crate::tui::theme_dialogs::{
+    handle_theme_dialog_scroll, handle_theme_export_click, handle_theme_export_key,
+    handle_theme_import_click, handle_theme_import_key, render_theme_export_dialog,
+    render_theme_import_dialog,
+};
 
 /// Opens the Import/Export modal (`F6`, `I`, or `E`).
 pub fn open_import_export_dialog(app: &mut WorkbenchApp, mode: TransferDialogMode) {
@@ -195,6 +200,8 @@ pub fn handle_dialog_key(app: &mut WorkbenchApp, code: KeyCode) {
     match app.dialogs.active {
         ActiveDialog::None => {}
         ActiveDialog::ImportExport(_) => handle_import_export_key(app, code),
+        ActiveDialog::ThemeExport(_) => handle_theme_export_key(app, code),
+        ActiveDialog::ThemeImport(_) => handle_theme_import_key(app, code),
         ActiveDialog::CorruptOverwrite(_) => handle_corrupt_overwrite_key(app, code),
         ActiveDialog::QuitGuard(_) => handle_quit_guard_key(app, code),
         ActiveDialog::Help(_) => handle_help_key(app, code),
@@ -490,6 +497,8 @@ fn handle_help_key(app: &mut WorkbenchApp, code: KeyCode) {
 pub fn handle_dialog_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
     match app.dialogs.active.clone() {
         ActiveDialog::None => false,
+        ActiveDialog::ThemeExport(_) => handle_theme_export_click(app, col, row),
+        ActiveDialog::ThemeImport(_) => handle_theme_import_click(app, col, row),
         ActiveDialog::ImportExport(dlg) => {
             if rect_contains(dlg.close_button_rect, col, row) {
                 app.dialogs.close();
@@ -576,6 +585,9 @@ pub fn handle_dialog_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
 /// Handles mouse scroll wheel inside the active dialog.
 pub fn handle_dialog_scroll(app: &mut WorkbenchApp, delta: isize) {
     match app.dialogs.active {
+        ActiveDialog::ThemeExport(_) | ActiveDialog::ThemeImport(_) => {
+            handle_theme_dialog_scroll(app, delta);
+        }
         ActiveDialog::ImportExport(ref mut dlg) => {
             if let Some(ref mut pending) = dlg.pending_safety_confirmation {
                 let max_scroll = pending.result.safety_warnings.len().saturating_sub(1);
@@ -616,6 +628,8 @@ pub fn render_active_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bound
     match app.dialogs.active {
         ActiveDialog::None => {}
         ActiveDialog::ImportExport(_) => render_import_export_dialog(frame, app, bounds),
+        ActiveDialog::ThemeExport(_) => render_theme_export_dialog(frame, app, bounds),
+        ActiveDialog::ThemeImport(_) => render_theme_import_dialog(frame, app, bounds),
         ActiveDialog::CorruptOverwrite(_) => render_corrupt_overwrite_dialog(frame, app, bounds),
         ActiveDialog::QuitGuard(_) => render_quit_guard_dialog(frame, app, bounds),
         ActiveDialog::Help(_) => render_help_dialog(frame, app, bounds),
@@ -1241,7 +1255,7 @@ fn render_help_dialog(frame: &mut Frame<'_>, app: &mut WorkbenchApp, bounds: Rec
         "Global Shortcuts:",
         "  - Ctrl+S: Safe save · Ctrl+Z / Ctrl+Y: Undo / Redo · v: Toggle Ref Preview",
         "  - F4: Themes · F6 / I / E: Import / Export · F7: Host: agy · F8: Corrupt recovery",
-        "  - Themes: f / F: Filter kind · h / l / s: Apply scope · b: Theme BG · Enter: Apply",
+        "  - Themes: f / F: Filter · h/l/s: Scope · b: Theme BG · y / p: Export / Import",
         "  - , : Settings · m / M: Cycle mock scenario · ? : Toggle Help · q: Quit",
     ];
 
@@ -1631,6 +1645,8 @@ mod tests {
             let buf = terminal.backend().buffer().clone();
             let (win, close) = match &app.dialogs.active {
                 ActiveDialog::ImportExport(d) => (d.window_rect, d.close_button_rect),
+                ActiveDialog::ThemeExport(d) => (d.window_rect, d.close_button_rect),
+                ActiveDialog::ThemeImport(d) => (d.window_rect, d.close_button_rect),
                 ActiveDialog::CorruptOverwrite(d) => (d.window_rect, d.close_button_rect),
                 ActiveDialog::QuitGuard(d) => (d.window_rect, d.close_button_rect),
                 ActiveDialog::HostForceOverwrite(d) => (d.window_rect, d.close_button_rect),

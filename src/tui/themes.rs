@@ -21,6 +21,7 @@ use crate::tui::style::{
     action_pill_span, section_divider_line, selected_row_line, semantic_switch_spans,
     soft_pill_spans, soft_pill_width,
 };
+use crate::tui::theme_dialogs::{open_theme_export_dialog, open_theme_import_dialog};
 
 /// Applies `preset` onto `current` using `mode` while preserving `_local` metadata.
 #[must_use]
@@ -209,7 +210,7 @@ pub fn move_theme_selection(app: &mut WorkbenchApp, delta: isize) {
     stage_theme_preview(app, next);
 }
 
-fn ensure_theme_visible(app: &mut WorkbenchApp) {
+pub(crate) fn ensure_theme_visible(app: &mut WorkbenchApp) {
     let filtered = filtered_preset_indices(app);
     let total = filtered.len();
     let vis = app.themes.last_visible_rows.max(1);
@@ -277,6 +278,8 @@ pub fn handle_themes_key(app: &mut WorkbenchApp, code: KeyCode) {
             reload_themes_catalog(app);
             stage_theme_preview(app, app.themes.selected_preset);
         }
+        KeyCode::Char('y') => open_theme_export_dialog(app),
+        KeyCode::Char('p') => open_theme_import_dialog(app),
         KeyCode::Char(' ') => stage_theme_preview(app, app.themes.selected_preset),
         _ => {}
     }
@@ -333,6 +336,14 @@ pub fn handle_themes_click(app: &mut WorkbenchApp, col: u16, row: u16) -> bool {
         stage_theme_preview(app, app.themes.selected_preset);
         return true;
     }
+    if rect_contains(app.themes.export_button_rect, col, row) {
+        open_theme_export_dialog(app);
+        return true;
+    }
+    if rect_contains(app.themes.import_button_rect, col, row) {
+        open_theme_import_dialog(app);
+        return true;
+    }
     if rect_contains(app.themes.bg_toggle_rect, col, row) {
         toggle_theme_bg(app);
         return true;
@@ -359,6 +370,8 @@ pub fn render_themes_pane(frame: &mut Frame<'_>, app: &mut WorkbenchApp, area: R
     app.themes.apply_button_rect = Rect::default();
     app.themes.revert_button_rect = Rect::default();
     app.themes.reload_button_rect = Rect::default();
+    app.themes.export_button_rect = Rect::default();
+    app.themes.import_button_rect = Rect::default();
     app.themes.bg_toggle_rect = Rect::default();
 
     if area.width < 8 || area.height < 1 {
@@ -798,47 +811,92 @@ fn render_scope_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
 fn render_action_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
     let icons = app.icons();
     let use_theme_bg = app.effective_preview_config().globals.use_theme_bg;
-    let switch_spans = semantic_switch_spans(use_theme_bg, "Solid", "Transparent", icons);
-    let switch_w: usize = switch_spans
-        .iter()
-        .map(|s| display_width_plain(s.content.as_ref()))
-        .sum();
+    let full_switch_spans = semantic_switch_spans(use_theme_bg, "Solid", "Transparent", icons);
+    let short_switch_spans = semantic_switch_spans(use_theme_bg, "On", "Off", icons);
+    let bare_switch_spans = vec![Span::styled(
+        icons.toggle_switch(use_theme_bg),
+        if use_theme_bg {
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        },
+    )];
+    let spans_width = |spans: &[Span<'_>]| -> usize {
+        spans
+            .iter()
+            .map(|s| display_width_plain(s.content.as_ref()))
+            .sum()
+    };
+    let full_switch_w = spans_width(&full_switch_spans);
+    let short_switch_w = spans_width(&short_switch_spans);
+    let bare_switch_w = spans_width(&bare_switch_spans);
     let prefix_w = display_width_plain("BG: ");
-    let bg_full_w = prefix_w + switch_w;
+    let bg_full_w = prefix_w + full_switch_w;
 
-    let full_buttons: [(&str, Color, usize); 3] = [
+    let full_buttons: [(&str, Color, usize); 5] = [
         ("\u{2713} Apply (Enter)", Color::Green, 0),
         ("Revert (r)", Color::Yellow, 1),
         ("Reload (R)", Color::Cyan, 2),
+        ("Export (y)", Color::Magenta, 3),
+        ("Import (p)", Color::Blue, 4),
     ];
-    let med_buttons: [(&str, Color, usize); 3] = [
+    let med_buttons: [(&str, Color, usize); 5] = [
         ("\u{2713} Apply", Color::Green, 0),
         ("Revert", Color::Yellow, 1),
         ("Reload", Color::Cyan, 2),
+        ("Export", Color::Magenta, 3),
+        ("Import", Color::Blue, 4),
     ];
-    let short_buttons: [(&str, Color, usize); 3] = [
-        ("App", Color::Green, 0),
+    let compact_buttons: [(&str, Color, usize); 5] = [
+        ("Apply", Color::Green, 0),
         ("Rev", Color::Yellow, 1),
         ("Rel", Color::Cyan, 2),
+        ("Exp", Color::Magenta, 3),
+        ("Imp", Color::Blue, 4),
+    ];
+    let ultra_buttons: [(&str, Color, usize); 5] = [
+        ("\u{2713}", Color::Green, 0),
+        ("r", Color::Yellow, 1),
+        ("R", Color::Cyan, 2),
+        ("y", Color::Magenta, 3),
+        ("p", Color::Blue, 4),
     ];
 
-    let buttons_width = |btns: &[(&str, Color, usize); 3]| -> usize {
+    let buttons_width = |btns: &[(&str, Color, usize); 5]| -> usize {
         btns.iter()
             .map(|(l, _, _)| display_width_plain(l) + 4)
             .sum::<usize>()
             + btns.len().saturating_sub(1)
     };
 
+    #[derive(Clone, Copy)]
+    enum BgDisplay {
+        FullWithPrefix,
+        Full,
+        Short,
+        Bare,
+    }
+
     let row_w = usize::from(row.width);
-    let (buttons, include_bg_prefix): (&[(&str, Color, usize); 3], bool) =
+    let (buttons, bg_mode): (&[(&str, Color, usize); 5], BgDisplay) =
         if buttons_width(&full_buttons) + 1 + bg_full_w <= row_w {
-            (&full_buttons, true)
+            (&full_buttons, BgDisplay::FullWithPrefix)
         } else if buttons_width(&med_buttons) + 1 + bg_full_w <= row_w {
-            (&med_buttons, true)
-        } else if buttons_width(&med_buttons) + 1 + switch_w <= row_w {
-            (&med_buttons, false)
+            (&med_buttons, BgDisplay::FullWithPrefix)
+        } else if buttons_width(&med_buttons) + 1 + full_switch_w <= row_w {
+            (&med_buttons, BgDisplay::Full)
+        } else if buttons_width(&compact_buttons) + 1 + full_switch_w <= row_w {
+            (&compact_buttons, BgDisplay::Full)
+        } else if buttons_width(&compact_buttons) + 1 + short_switch_w <= row_w {
+            (&compact_buttons, BgDisplay::Short)
+        } else if buttons_width(&compact_buttons) + 1 + bare_switch_w <= row_w {
+            (&compact_buttons, BgDisplay::Bare)
+        } else if buttons_width(&ultra_buttons) + 1 + short_switch_w <= row_w {
+            (&ultra_buttons, BgDisplay::Short)
         } else {
-            (&short_buttons, false)
+            (&ultra_buttons, BgDisplay::Bare)
         };
 
     let mut cursor = row.x;
@@ -860,7 +918,9 @@ fn render_action_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
         match kind {
             0 => app.themes.apply_button_rect = rect,
             1 => app.themes.revert_button_rect = rect,
-            _ => app.themes.reload_button_rect = rect,
+            2 => app.themes.reload_button_rect = rect,
+            3 => app.themes.export_button_rect = rect,
+            _ => app.themes.import_button_rect = rect,
         }
         frame.render_widget(Paragraph::new(span), rect);
         cursor = cursor.saturating_add(w).saturating_add(1).min(right);
@@ -868,15 +928,18 @@ fn render_action_row(frame: &mut Frame<'_>, app: &mut WorkbenchApp, row: Rect) {
 
     let bg_avail = right.saturating_sub(cursor);
     if bg_avail > 0 {
-        let mut bg_spans = Vec::with_capacity(switch_spans.len() + 1);
-        if include_bg_prefix {
-            bg_spans.push(Span::styled("BG: ", Style::default().fg(Color::DarkGray)));
-        }
-        bg_spans.extend(switch_spans);
-        let total_bg_w: usize = bg_spans
-            .iter()
-            .map(|s| display_width_plain(s.content.as_ref()))
-            .sum();
+        let bg_spans = match bg_mode {
+            BgDisplay::FullWithPrefix => {
+                let mut out = Vec::with_capacity(full_switch_spans.len() + 1);
+                out.push(Span::styled("BG: ", Style::default().fg(Color::DarkGray)));
+                out.extend(full_switch_spans);
+                out
+            }
+            BgDisplay::Full => full_switch_spans,
+            BgDisplay::Short => short_switch_spans,
+            BgDisplay::Bare => bare_switch_spans,
+        };
+        let total_bg_w = spans_width(&bg_spans);
         let bg_w = u16::try_from(total_bg_w).unwrap_or(0).min(bg_avail);
         let bg_x = right.saturating_sub(bg_w).max(cursor);
         let bg_rect = Rect {

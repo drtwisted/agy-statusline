@@ -1063,7 +1063,13 @@ pub fn commit_text_capture(app: &mut WorkbenchApp) -> bool {
         TextCapture::None
         | TextCapture::GallerySearch
         | TextCapture::SettingsDefaultSeparator
-        | TextCapture::DialogPath => false,
+        | TextCapture::DialogPath
+        | TextCapture::ThemeExportId
+        | TextCapture::ThemeExportName
+        | TextCapture::ThemeExportDescription
+        | TextCapture::ThemeExportPath
+        | TextCapture::ThemeImportSource
+        | TextCapture::ThemeImportId => false,
         TextCapture::InspectorText { row_index } => {
             let rows = build_inspector_rows(app);
             match rows.get(row_index) {

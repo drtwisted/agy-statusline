@@ -23,6 +23,7 @@ use crate::render::{
 };
 use crate::tui::color_picker::{ColorPickerState, ColorPickerTarget};
 use crate::tui::symbol_picker::{CapSide, SymbolPickerState, SymbolPickerTarget};
+use crate::tui::theme_dialogs::{ThemeExportDialog, ThemeImportDialog};
 use crate::tui::gallery::GalleryState;
 use crate::tui::icons::TuiIcons;
 use crate::tui::inspector::{ColorSlot, InspectorState, InspectorTarget};
@@ -415,6 +416,18 @@ pub enum TextCapture {
     SettingsDefaultSeparator,
     /// Typing a file path inside the Import/Export modal dialog.
     DialogPath,
+    /// Typing theme ID inside the Theme Export modal dialog.
+    ThemeExportId,
+    /// Typing theme display name inside the Theme Export modal dialog.
+    ThemeExportName,
+    /// Typing theme description inside the Theme Export modal dialog.
+    ThemeExportDescription,
+    /// Typing optional `.json` output path inside the Theme Export modal dialog.
+    ThemeExportPath,
+    /// Typing or pasting an `agyt1z:` share string or `.json` path inside Theme Import.
+    ThemeImportSource,
+    /// Typing target preset ID inside the Theme Import modal dialog.
+    ThemeImportId,
 }
 
 /// Target global color slot edited inside the Settings window.
@@ -811,6 +824,10 @@ pub struct ThemesState {
     pub revert_button_rect: Rect,
     /// Hit rectangle for `[Reload]`.
     pub reload_button_rect: Rect,
+    /// Hit rectangle for `( Export )`.
+    pub export_button_rect: Rect,
+    /// Hit rectangle for `( Import )`.
+    pub import_button_rect: Rect,
     /// Hit rectangle for `[BG: Transparent]` / `[BG: Solid]` live toggle.
     pub bg_toggle_rect: Rect,
     /// Cached visible preset list rows from the last draw.
@@ -837,6 +854,8 @@ impl Default for ThemesState {
             apply_button_rect: Rect::default(),
             revert_button_rect: Rect::default(),
             reload_button_rect: Rect::default(),
+            export_button_rect: Rect::default(),
+            import_button_rect: Rect::default(),
             bg_toggle_rect: Rect::default(),
             last_visible_rows: 1,
         }
@@ -1041,6 +1060,10 @@ pub enum ActiveDialog {
     None,
     /// Import / Export portable JSON modal (`F6` / `I` / `E`).
     ImportExport(Box<ImportExportDialog>),
+    /// Option A rounded Theme Export modal (`y` on `[Themes]`).
+    ThemeExport(Box<ThemeExportDialog>),
+    /// Option A rounded Theme Import modal (`p` on `[Themes]`).
+    ThemeImport(Box<ThemeImportDialog>),
     /// Mandatory `F8` corrupt-config overwrite confirmation modal.
     CorruptOverwrite(CorruptOverwriteDialog),
     /// Dirty-state quit guard modal (`q`).
@@ -1160,6 +1183,8 @@ pub struct WorkbenchApp {
     pub last_rendered_title: RenderedTitle,
     /// Optional transient status/feedback message.
     pub status_message: Option<String>,
+    /// Queued best-effort OSC 52 clipboard escape sequences flushed by `run_workbench`.
+    pub pending_osc52: Vec<String>,
     /// Set to `true` when the TUI should exit cleanly.
     pub should_quit: bool,
 }
@@ -1236,6 +1261,7 @@ impl WorkbenchApp {
             last_rendered_status: RenderedStatusLine::default(),
             last_rendered_title: RenderedTitle::default(),
             status_message: None,
+            pending_osc52: Vec::new(),
             should_quit: false,
         };
         app.refresh_previews(80);
@@ -1333,6 +1359,16 @@ impl WorkbenchApp {
     #[must_use]
     pub fn active_theme_palette(&self) -> Option<&ThemePalette> {
         self.config.globals.palette.as_ref()
+    }
+
+    /// Queues an OSC 52 clipboard escape sequence to be written by `run_workbench`.
+    pub fn queue_osc52(&mut self, sequence: String) {
+        self.pending_osc52.push(sequence);
+    }
+
+    /// Drains and returns all queued OSC 52 clipboard escape sequences.
+    pub fn take_pending_osc52(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_osc52)
     }
 
     /// Opens the shared Visual Color Picker modal for `target` starting from `current`,

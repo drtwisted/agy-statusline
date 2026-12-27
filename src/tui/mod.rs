@@ -18,6 +18,7 @@ pub mod render_bridge;
 pub mod settings;
 pub mod style;
 pub mod symbol_picker;
+pub mod theme_dialogs;
 pub mod themes;
 pub mod welcome;
 
@@ -66,6 +67,10 @@ pub use settings::SettingsRow;
 pub use symbol_picker::{
     CapSide, SymbolEntry, SymbolPickerFooterFocus, SymbolPickerInputMode, SymbolPickerLayoutRects,
     SymbolPickerState, SymbolPickerTab, SymbolPickerTarget, render_symbol_picker_modal,
+};
+pub use theme_dialogs::{
+    PendingThemeSafetyConfirmation, ThemeExportDialog, ThemeExportSource, ThemeImportDialog,
+    encode_osc52_clipboard, encode_standard_base64,
 };
 
 type PanicHook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send + 'static>;
@@ -215,6 +220,14 @@ pub fn run_workbench(config_override: Option<&Path>, env: &CliEnv) -> io::Result
         if event::poll(Duration::from_millis(100))? {
             let ev = event::read()?;
             handle_event(&mut app, &ev);
+            let osc52_sequences = app.take_pending_osc52();
+            if !osc52_sequences.is_empty() {
+                let mut stdout = io::stdout();
+                for seq in osc52_sequences {
+                    stdout.write_all(seq.as_bytes())?;
+                }
+                stdout.flush()?;
+            }
         }
     }
 
