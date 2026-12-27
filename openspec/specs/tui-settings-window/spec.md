@@ -40,11 +40,11 @@ The Settings window SHALL present a Global Status Line Styling (`E9`) section ed
 - **THEN** `config.globals.fg` or `config.globals.bg` updates accordingly, invalid hex input displays an error without mutating config, and clearing resets the color to `None`
 
 ### Requirement: Read-only v2 global extension slots
-The Settings window SHALL display clean, read-only placeholder rows for future v2 global Gradient (`E4`) and Powerline (`E8`) defaults without mutating `config.globals` or `config.extra`.
+The Settings window SHALL display a clean, read-only placeholder row for future v2 global Gradient (`E4`) defaults without mutating `config.globals` or `config.extra`, removing the superseded `Powerline (E8)` placeholder now that Chained Powerline is live via `Element Shape` and `Cap Join`.
 
 #### Scenario: Viewing v2 global placeholders in Settings
 - **WHEN** the user scrolls through the Settings window
-- **THEN** read-only placeholders for v2 Gradient (`E4`) and Powerline (`E8`) global defaults are visible and activating them does not mutate the configuration
+- **THEN** the read-only placeholder for v2 Gradient (`E4`) is visible without mutating config when activated, and the superseded `Powerline (E8)` placeholder row is no longer shown
 
 ### Requirement: Keyboard parity, mouse interaction, text capture safety, and responsive rendering
 The Settings window SHALL support `hjkl`/arrow navigation, `g`/`G`, `Enter`/`Space`, `+`/`-`, mouse clicks, and scroll-wheel routing across all supported breakpoints (`160x45`, `120x35`, `80x24`, `60x20`). While an inline Settings text field (`default_separator` or `#RRGGBB` hex) captures keystrokes, literal characters (`h`/`j`/`k`/`l`, `1`–`4`, `,`, `q`) SHALL insert without triggering hotkeys.
@@ -91,3 +91,10 @@ All new Settings cap, cap-color, and `Center Mode` rows SHALL use split-edge for
 #### Scenario: Verifying Settings new rows across responsive viewports and Nerd Font modes
 - **WHEN** the Settings modal renders at `(160, 45)`, `(120, 35)`, `(80, 24)`, `(60, 20)`, `(40, 16)`, and `(40, 12)` under `NerdFontMode::On` and `NerdFontMode::Off`
 - **THEN** scrolling keeps all rows reachable with exact row and `( × )` clear hit rects, zero square-bracket chrome renders, and `NerdFontMode::Off` emits zero `U+E000..=U+F8FF` codepoints
+
+### Requirement: Element Shape, Capsule Fill, and Cap Join controls in Settings
+The Settings window SHALL expose split-edge `Element Shape` (inline `←`/`→` stepper across `builtin_cap_shapes()` plus `Enter`/click opening the Option A Element Shape Picker modal), `Capsule Fill` (`Auto | On | Off`), and `Cap Join` (`Standalone | Chained`) controls above `Start Cap` / `End Cap`, updating `[4] Live Preview` immediately with single-step `HistoryStack` undo/redo while preserving fine-grained cap and `Center Mode` rows underneath.
+
+#### Scenario: Stepping Element Shape, Capsule Fill, and Cap Join inline and opening Shape Picker
+- **WHEN** the user opens Settings (`,`), steps `Element Shape`, `Capsule Fill`, and `Cap Join` via keyboard or click, presses `Enter` on `Element Shape`, and runs `Ctrl+Z`
+- **THEN** inline stepping mutates `config.globals` as undoable edits updating `[4] Live Preview` immediately, `Enter` opens the Option A rounded Element Shape Picker modal, and all row and stepper hit rects stay aligned across `160x45`..`40x12`
