@@ -1,18 +1,23 @@
 mod harness;
 
 use agy_statusline::config::{
-    BasicColor, ColorLevel, ColorSpec, Config, GlobalConfig, MergeMode, NerdFontMode, PaddingSpec,
-    PresetApplyOptions, PresetApplyScope, ThemeKind, ThemePalette, WidgetInstance, apply_preset,
-    builtin_presets, widget_ids,
+    BasicColor, CapJoinMode, CapsuleFillMode, ColorLevel, ColorSpec, Config, GlobalConfig,
+    MergeMode, NerdFontMode, PaddingSpec, PresetApplyOptions, PresetApplyScope, ThemeKind,
+    ThemePalette, WidgetInstance, apply_preset, builtin_presets, widget_ids,
 };
 use agy_statusline::render::{
-    ANSI_RESET, ColorEnv, EffectivePadding, InheritedColors, OSC8_CLOSE, RenderEngine,
-    RenderOptions, ResolvedColorLevel, ResolvedStyle, SpanStyleContext, TruncateResult,
-    ansi256_to_rgb, display_width, display_width_plain, downsample_color, effective_merge_mode,
-    format_styled_text, grapheme_width, resolve_color_level, resolve_separator_style,
-    resolve_slot_padding, resolve_span_style, resolve_span_style_with_context,
-    resolve_widget_base_style, resolve_widget_base_style_with_context, rgb_to_ansi256,
-    rgb_to_basic16, strip_ansi, suppresses_separator, truncate_to_width, write_osc8_open,
+    ANSI_RESET, CapSide, ColorEnv, DEFAULT_CAPSULE_SURFACE_ALT_BG, DEFAULT_CAPSULE_SURFACE_BG,
+    EffectivePadding, InheritedColors, OSC8_CLOSE, RenderEngine, RenderOptions, ResolvedCap,
+    ResolvedColorLevel, ResolvedStyle, SeparatorRenderer, SeparatorSlotContext, SpanStyleContext,
+    StandardSeparatorRenderer, TruncateResult, ansi256_to_rgb, contains_solid_cap_glyph,
+    cutout_fg_for_globals, display_width, display_width_plain, downsample_color,
+    effective_merge_mode, format_styled_text, grapheme_width, is_capsule_mode_active,
+    is_inward_cutout_cap, outer_bar_bg, resolve_cap_for_slot_on_side, resolve_cap_style_for_symbol,
+    resolve_color_level, resolve_element_bg, resolve_separator_style,
+    resolve_separator_style_for_capsule_mode, resolve_slot_padding, resolve_span_style,
+    resolve_span_style_with_context, resolve_widget_base_style,
+    resolve_widget_base_style_with_context, rgb_to_ansi256, rgb_to_basic16, strip_ansi,
+    suppresses_separator, thin_divider_for_solid_cap, truncate_to_width, write_osc8_open,
     write_sgr_open,
 };
 use agy_statusline::widgets::{
@@ -1043,4 +1048,344 @@ fn pilled_themes_verify_contrast_downsampling_mirroring_and_nerd_font_off_zero_p
             }
         }
     }
+}
+
+#[test]
+fn capsule_surface_resolution_and_separator_isolation_across_dark_light_palettes_and_legacy() {
+    let presets = builtin_presets();
+
+    // Test both dark (catppuccin-mocha) and light (catppuccin-latte) built-in palettes
+    for preset_id in ["catppuccin-mocha", "catppuccin-latte"] {
+        let preset = presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .unwrap_or_else(|| panic!("missing palette preset '{preset_id}'"));
+        let palette = preset
+            .visual_globals
+            .palette
+            .clone()
+            .expect("palette present");
+        let palette_bg = palette.bg.expect("palette.bg");
+        let surface = palette.surface.expect("palette.surface");
+        let surface_alt = palette.surface_alt.expect("palette.surface_alt");
+        assert_ne!(surface, palette_bg);
+        assert_ne!(surface_alt, palette_bg);
+        assert_ne!(surface, surface_alt);
+
+        let inst = WidgetInstance::new("git_status");
+        let span = OutputSpan::value("main");
+        let base_ctx =
+            SpanStyleContext::new("git_status", Some(WidgetCategory::GitVcs), Severity::Normal);
+        let capsule_even = base_ctx.with_capsule_surface(true, false);
+        let capsule_odd = base_ctx.with_capsule_surface(true, true);
+
+        for use_theme_bg in [false, true] {
+            let expected_bar_bg = use_theme_bg.then_some(palette_bg);
+            let mut globals = GlobalConfig {
+                palette: Some(palette.clone()),
+                use_theme_bg,
+                default_separator: Some(" | ".to_owned()),
+                ..GlobalConfig::default()
+            };
+
+            // 1. Default capsule mode fills widgets with palette.surface / surface_alt
+            assert_eq!(
+                resolve_widget_base_style_with_context(
+                    &inst,
+                    &globals,
+                    InheritedColors::default(),
+                    capsule_even,
+                )
+                .bg,
+                Some(surface)
+            );
+            assert_eq!(
+                resolve_span_style_with_context(
+                    &span,
+                    &inst,
+                    &globals,
+                    InheritedColors::default(),
+                    capsule_odd,
+                )
+                .bg,
+                Some(surface_alt)
+            );
+
+            // 2. globals.bg overrides element surface in capsule mode (even when use_theme_bg=true)
+            //    while separator gaps stay strictly isolated to outer_bar_bg.
+            let custom_bg = ColorSpec::Ansi256(60);
+            globals.bg = Some(custom_bg);
+            assert_eq!(
+                resolve_element_bg(&inst, &globals, InheritedColors::default(), true, false),
+                Some(custom_bg)
+            );
+            assert_eq!(outer_bar_bg(&globals), expected_bar_bg);
+            assert_eq!(
+                resolve_separator_style_for_capsule_mode(&globals, true).bg,
+                expected_bar_bg
+            );
+
+            // StandardSeparatorRenderer isolates default, override, and uncolored explicit separators
+            let right = WidgetInstance::new("cwd");
+            let explicit_sep = WidgetInstance::new("separator");
+            let explicit_seg = RenderedSegment::separator(vec![OutputSpan::muted("::")]);
+            let slot_ctx = SeparatorSlotContext {
+                line_index: 0,
+                globals: &globals,
+                explicit_widget_index: None,
+                explicit_instance: None,
+                explicit_segment: None,
+                left_widget_index: 0,
+                left_instance: &inst,
+                left_style: ResolvedStyle::NONE,
+                right_widget_index: 1,
+                right_instance: &right,
+                right_style: ResolvedStyle::NONE,
+                nerd_font: true,
+                capsule_mode: true,
+            };
+            assert_eq!(
+                StandardSeparatorRenderer
+                    .render_separator(&slot_ctx)
+                    .expect("default sep")
+                    .style
+                    .bg,
+                expected_bar_bg
+            );
+            assert_eq!(
+                StandardSeparatorRenderer
+                    .render_separator(&SeparatorSlotContext {
+                        explicit_widget_index: Some(1),
+                        explicit_instance: Some(&explicit_sep),
+                        explicit_segment: Some(&explicit_seg),
+                        right_widget_index: 2,
+                        ..slot_ctx
+                    })
+                    .expect("explicit sep")
+                    .style
+                    .bg,
+                expected_bar_bg
+            );
+        }
+    }
+
+    // Bare config (no palette) falls back to Ansi256(237) / Ansi256(239) in capsule mode
+    let bare_globals = GlobalConfig::default();
+    let inst = WidgetInstance::new("model");
+    assert_eq!(
+        resolve_element_bg(&inst, &bare_globals, InheritedColors::default(), true, false),
+        Some(DEFAULT_CAPSULE_SURFACE_BG)
+    );
+    assert_eq!(
+        resolve_element_bg(&inst, &bare_globals, InheritedColors::default(), true, true),
+        Some(DEFAULT_CAPSULE_SURFACE_ALT_BG)
+    );
+
+    // Outline brackets under auto keep capsule mode inactive; capsule_fill: on activates it
+    assert!(!contains_solid_cap_glyph("("));
+    assert!(!contains_solid_cap_glyph(")"));
+    assert!(!is_capsule_mode_active(&bare_globals, false));
+    assert!(is_capsule_mode_active(
+        &GlobalConfig {
+            capsule_fill: CapsuleFillMode::On,
+            ..GlobalConfig::default()
+        },
+        false
+    ));
+    assert!(is_capsule_mode_active(
+        &GlobalConfig {
+            cap_join: CapJoinMode::Chained,
+            capsule_fill: CapsuleFillMode::Off,
+            ..GlobalConfig::default()
+        },
+        false
+    ));
+
+    // Legacy `high-contrast` preset (no solid caps, globals.bg = Black) stays pixel-identical
+    let hc = presets
+        .iter()
+        .find(|p| p.id == "high-contrast")
+        .expect("high-contrast preset");
+    let mut hc_globals = GlobalConfig::default();
+    hc.visual_globals.apply_to(&mut hc_globals);
+    let hc_has_solid = hc_globals
+        .start_cap
+        .as_deref()
+        .is_some_and(contains_solid_cap_glyph)
+        || hc_globals
+            .end_cap
+            .as_deref()
+            .is_some_and(contains_solid_cap_glyph);
+    assert!(!hc_has_solid);
+    assert!(!is_capsule_mode_active(&hc_globals, hc_has_solid));
+    assert_eq!(
+        resolve_separator_style(&hc_globals).bg,
+        Some(ColorSpec::Basic(BasicColor::Black))
+    );
+    assert_eq!(
+        resolve_element_bg(
+            &hc.lines[0].widgets[0],
+            &hc_globals,
+            InheritedColors::default(),
+            false,
+            false,
+        ),
+        Some(ColorSpec::Basic(BasicColor::Black))
+    );
+}
+
+#[test]
+fn outward_pills_inward_cutout_ribbons_parallelograms_mirror_and_nerd_font_off_parity() {
+    let presets = builtin_presets();
+    let mocha = presets
+        .iter()
+        .find(|p| p.id == "catppuccin-mocha")
+        .expect("catppuccin-mocha");
+    let palette = mocha.visual_globals.palette.clone().expect("palette");
+    let palette_bg = palette.bg.expect("palette.bg");
+    let surface = palette.surface.expect("palette.surface");
+    let fg = palette.fg.expect("palette.fg");
+
+    let widget_style = ResolvedStyle {
+        fg: Some(fg),
+        bg: Some(surface),
+        bold: false,
+        dim: false,
+    };
+
+    for use_theme_bg in [false, true] {
+        let globals = GlobalConfig {
+            palette: Some(palette.clone()),
+            use_theme_bg,
+            ..GlobalConfig::default()
+        };
+        let expected_bar_bg = use_theme_bg.then_some(palette_bg);
+
+        // Outward pill caps: U+E0B6 on Start, U+E0B4 on End -> fg = surface, bg = outer_bar_bg
+        assert!(!is_inward_cutout_cap("\u{e0b6}", CapSide::Start));
+        assert!(!is_inward_cutout_cap("\u{e0b4}", CapSide::End));
+        assert_eq!(
+            resolve_cap_style_for_symbol("\u{e0b6}", CapSide::Start, None, &globals, widget_style),
+            ResolvedStyle {
+                fg: Some(surface),
+                bg: expected_bar_bg,
+                bold: false,
+                dim: false,
+            }
+        );
+
+        // Inward cutout ribbon (U+E0B0 on Start, U+E0B0 on End) and parallelogram (U+E0B8 / U+E0BC)
+        for glyph in ["\u{e0b0}", "\u{e0b8}", "\u{e0bc}"] {
+            assert!(is_inward_cutout_cap(glyph, CapSide::Start));
+            assert!(!is_inward_cutout_cap(glyph, CapSide::End));
+
+            // Start cuts inward: fg = cutout_fg (palette.bg), bg = surface
+            let start_cap = resolve_cap_for_slot_on_side(
+                glyph,
+                CapSide::Start,
+                None,
+                &globals,
+                widget_style,
+                false,
+                true,
+            )
+            .expect("start cutout cap");
+            assert_eq!(start_cap.text, glyph);
+            assert_eq!(
+                start_cap.style,
+                ResolvedStyle {
+                    fg: Some(palette_bg),
+                    bg: Some(surface),
+                    bold: false,
+                    dim: false,
+                }
+            );
+
+            // End protrudes outward: fg = surface, bg = outer_bar_bg
+            let end_cap = resolve_cap_for_slot_on_side(
+                glyph,
+                CapSide::End,
+                None,
+                &globals,
+                widget_style,
+                false,
+                true,
+            )
+            .expect("end outward cap");
+            assert_eq!(end_cap.text, glyph);
+            assert_eq!(
+                end_cap.style,
+                ResolvedStyle {
+                    fg: Some(surface),
+                    bg: expected_bar_bg,
+                    bold: false,
+                    dim: false,
+                }
+            );
+
+            // Post-mirror evaluation (right half of CenterMode::Mirror):
+            // Raw glyph mirrored onto Start becomes outward; mirrored onto End becomes inward cutout!
+            let mirrored_start = resolve_cap_for_slot_on_side(
+                glyph,
+                CapSide::Start,
+                None,
+                &globals,
+                widget_style,
+                true,
+                true,
+            )
+            .expect("mirrored start");
+            assert_eq!(mirrored_start.style.fg, Some(surface));
+            assert_eq!(mirrored_start.style.bg, expected_bar_bg);
+
+            let mirrored_end = resolve_cap_for_slot_on_side(
+                glyph,
+                CapSide::End,
+                None,
+                &globals,
+                widget_style,
+                true,
+                true,
+            )
+            .expect("mirrored end");
+            assert_eq!(mirrored_end.style.fg, Some(palette_bg));
+            assert_eq!(mirrored_end.style.bg, Some(surface));
+
+            // Nerd Font Off degrades solid PUA outward & inward caps to 1-cell widget.bg space with zero PUA
+            for side in [CapSide::Start, CapSide::End] {
+                let degraded = resolve_cap_for_slot_on_side(
+                    glyph,
+                    side,
+                    None,
+                    &globals,
+                    widget_style,
+                    false,
+                    false,
+                )
+                .expect("NF off solid cap degrades to space");
+                assert_eq!(
+                    degraded,
+                    ResolvedCap::new(
+                        " ",
+                        ResolvedStyle {
+                            fg: Some(fg),
+                            bg: Some(surface),
+                            bold: false,
+                            dim: false,
+                        }
+                    )
+                );
+                assert!(!degraded.text.chars().any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')));
+            }
+        }
+    }
+
+    // Transparent bar without palette falls back to BasicColor::Black for cutout fg
+    assert_eq!(
+        cutout_fg_for_globals(&GlobalConfig::default()),
+        ColorSpec::Basic(BasicColor::Black)
+    );
+    assert_eq!(thin_divider_for_solid_cap("\u{e0b0}"), "\u{e0b1}");
+    assert_eq!(thin_divider_for_solid_cap("\u{e0bc}"), "\u{e0bd}");
+    assert_eq!(thin_divider_for_solid_cap("▌"), "│");
 }
