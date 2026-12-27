@@ -13,7 +13,10 @@ use agy_statusline::config::{
     export_portable, export_theme_json, import_config, inspect_import_safety, list_presets,
     presets_dir_for_config, save_theme_preset, widget_ids,
 };
-use agy_statusline::widgets::WidgetCategory;
+use agy_statusline::render::{
+    DEFAULT_CAPSULE_SURFACE_ALT_BG, DEFAULT_CAPSULE_SURFACE_BG, RenderEngine, RenderOptions,
+};
+use agy_statusline::widgets::{MockScenario, WidgetCategory};
 use serde_json::{Value, json};
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -137,21 +140,53 @@ fn thirtyone_builtin_presets_are_canonical_and_deterministic() {
         }
     }
 
-    // powerline layout uses universal icons (no hardcoded options.icon) and \u{e0b1} separator.
+    // powerline layout uses chained \u{e0b0} transitions with zero hardcoded bg or options.icon.
     let powerline = catalog.get("powerline").expect("powerline preset exists");
     assert_eq!(powerline.kind, ThemeKind::Layout);
     assert!(powerline.tags.iter().any(|t| t == "powerline"));
+    assert_eq!(powerline.visual_globals.cap_join, CapJoinMode::Chained);
+    assert_eq!(powerline.visual_globals.start_cap, None);
     assert_eq!(
-        powerline.visual_globals.default_separator.as_deref(),
-        Some(" \u{e0b1} ")
+        powerline.visual_globals.end_cap.as_deref(),
+        Some("\u{e0b0}")
+    );
+    assert_eq!(
+        powerline.visual_globals.default_padding,
+        PaddingSpec::uniform(1)
+    );
+    assert_eq!(powerline.visual_globals.default_separator, None);
+    assert_eq!(
+        powerline.visual_globals.capsule_fill,
+        CapsuleFillMode::Auto
     );
     assert!(
         powerline
             .lines
             .iter()
             .flat_map(|l| l.widgets.iter())
-            .all(|w| !w.options.contains_key("icon"))
+            .all(|w| !w.options.contains_key("icon") && w.bg.is_none())
     );
+
+    // All 5 pilled and 2 powerline presets must leave every widget's bg unset.
+    for id in [
+        "powerline",
+        "kanagawa-powerline",
+        "pilled",
+        "catppuccin-pilled",
+        "tokyo-night-pilled",
+        "kanagawa-pilled",
+        "center-pilled",
+    ] {
+        let preset = catalog.get(id).expect("surface-backed preset exists");
+        assert!(
+            preset
+                .lines
+                .iter()
+                .flat_map(|l| l.widgets.iter())
+                .all(|w| w.bg.is_none()),
+            "preset '{id}' must not stamp hardcoded per-widget bg overrides"
+        );
+    }
 
     // nerd-font preset is reclassified to Layout, explicitly tagged, and keeps Nerd Font icons.
     let nerd_font = catalog.get("nerd-font").expect("nerd-font preset exists");
@@ -626,9 +661,18 @@ fn orthogonal_powerline_nerd_font_and_compound_showcases_compose_cleanly() {
 
     let with_powerline = apply_preset(&with_color.config, powerline, PresetApplyOptions::default());
     assert_eq!(with_powerline.config.lines, powerline.lines);
+    assert_eq!(with_powerline.config.globals.default_separator, None);
     assert_eq!(
-        with_powerline.config.globals.default_separator.as_deref(),
-        Some(" \u{e0b1} ")
+        with_powerline.config.globals.default_padding,
+        PaddingSpec::uniform(1)
+    );
+    assert_eq!(
+        with_powerline.config.globals.end_cap.as_deref(),
+        Some("\u{e0b0}")
+    );
+    assert_eq!(
+        with_powerline.config.globals.cap_join,
+        CapJoinMode::Chained
     );
     assert_eq!(with_powerline.config.globals.palette, expected_palette);
     assert!(
@@ -637,7 +681,7 @@ fn orthogonal_powerline_nerd_font_and_compound_showcases_compose_cleanly() {
             .lines
             .iter()
             .flat_map(|l| l.widgets.iter())
-            .all(|w| !w.options.contains_key("icon"))
+            .all(|w| !w.options.contains_key("icon") && w.bg.is_none())
     );
 
     let with_nerd_font = apply_preset(&with_color.config, nerd_font, PresetApplyOptions::default());
@@ -1116,4 +1160,121 @@ fn shareable_theme_round_trips_capsule_fill_cap_join_and_surfaces_in_json_and_sh
             .theme,
         color_only
     );
+}
+
+#[test]
+fn surface_backed_pilled_and_powerline_compose_with_all_color_palettes_and_new_widgets() {
+    let catalog = list_presets(None);
+    let engine = RenderEngine::with_builtins();
+    let ctx = MockScenario::Working.build_context();
+    let color_presets = catalog.by_kind(ThemeKind::Color);
+    assert_eq!(color_presets.len(), 16);
+
+    let pilled = catalog.get("pilled").expect("pilled preset");
+    let powerline = catalog.get("powerline").expect("powerline preset");
+    let opts = RenderOptions::default()
+        .with_color_level(ColorLevel::Truecolor)
+        .with_nerd_font(true)
+        .with_home_dir("/Users/dev")
+        .with_terminal_width(180);
+
+    // Unstyled `pilled` (no palette) falls back to neutral Ansi256(237) even for a newly added widget.
+    let mut unstyled_pilled = apply_preset(&Config::default(), pilled, PresetApplyOptions::default()).config;
+    let mut new_widget = WidgetInstance::new(widget_ids::CUSTOM_TEXT);
+    new_widget.options.insert("text".to_owned(), json!("NEW"));
+    unstyled_pilled.lines[0].widgets.push(new_widget.clone());
+    assert!(
+        unstyled_pilled.lines[0]
+            .widgets
+            .iter()
+            .all(|w| w.bg.is_none())
+    );
+    let rendered_unstyled_pilled = engine.render_status_line(&unstyled_pilled, &ctx, &opts);
+    let new_run = rendered_unstyled_pilled.lines[0]
+        .styled_runs
+        .iter()
+        .find(|r| r.text.contains("NEW"))
+        .expect("NEW widget run present in unstyled pilled");
+    assert_eq!(new_run.bg, Some(DEFAULT_CAPSULE_SURFACE_BG));
+
+    // Unstyled `powerline` (no palette) falls back to neutral Ansi256(237) / Ansi256(239).
+    let mut unstyled_pl = apply_preset(&Config::default(), powerline, PresetApplyOptions::default()).config;
+    unstyled_pl.lines[0].widgets.push(new_widget.clone());
+    let rendered_unstyled_pl = engine.render_status_line(&unstyled_pl, &ctx, &opts);
+    let pl_bgs: Vec<ColorSpec> = rendered_unstyled_pl.lines[0]
+        .styled_runs
+        .iter()
+        .filter(|r| r.text.contains("WORKING") || r.text.contains("/Users/") || r.text.contains("NEW"))
+        .filter_map(|r| r.bg)
+        .collect();
+    assert!(pl_bgs.contains(&DEFAULT_CAPSULE_SURFACE_BG));
+    assert!(pl_bgs.contains(&DEFAULT_CAPSULE_SURFACE_ALT_BG));
+
+    // Every Color preset composes orthogonally with both `pilled` and `powerline`,
+    // and newly added widgets automatically inherit the active palette surface.
+    for color in color_presets {
+        let palette = color
+            .visual_globals
+            .palette
+            .as_ref()
+            .expect("color preset palette");
+        let surface = palette.surface.expect("palette surface");
+        let surface_alt = palette.surface_alt.expect("palette surface_alt");
+
+        for layout in [pilled, powerline] {
+            let layout_then_color = apply_preset(
+                &apply_preset(&Config::default(), layout, PresetApplyOptions::default()).config,
+                color,
+                PresetApplyOptions::default(),
+            )
+            .config;
+            let color_then_layout = apply_preset(
+                &apply_preset(&Config::default(), color, PresetApplyOptions::default()).config,
+                layout,
+                PresetApplyOptions::default(),
+            )
+            .config;
+            assert_eq!(
+                layout_then_color, color_then_layout,
+                "composition order mismatch for '{}' x '{}'",
+                layout.id, color.id
+            );
+            assert!(
+                layout_then_color
+                    .lines
+                    .iter()
+                    .flat_map(|l| l.widgets.iter())
+                    .all(|w| w.bg.is_none())
+            );
+
+            let mut with_new = layout_then_color;
+            with_new.lines[0].widgets.push(new_widget.clone());
+            let rendered = engine.render_status_line(&with_new, &ctx, &opts);
+            let run = rendered.lines[0]
+                .styled_runs
+                .iter()
+                .find(|r| r.text.contains("NEW"))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "NEW widget missing for '{}' x '{}': {:?}",
+                        layout.id, color.id, rendered.lines[0].plain
+                    )
+                });
+            if layout.id == "pilled" {
+                assert_eq!(
+                    run.bg,
+                    Some(surface),
+                    "pilled x '{}' NEW widget must inherit palette.surface",
+                    color.id
+                );
+            } else {
+                assert!(
+                    run.bg == Some(surface) || run.bg == Some(surface_alt),
+                    "powerline x '{}' NEW widget must inherit surface or surface_alt, got {:?}",
+                    color.id,
+                    run.bg
+                );
+            }
+        }
+    }
 }

@@ -800,7 +800,7 @@ fn preview_supports_all_31_builtin_presets_with_styled_and_plain_modes() {
         harness::assert_lines_fit_width(&plain_str, 100).unwrap();
         assert_eq!(plain_str, harness::strip_ansi(&styled_str));
 
-        if matches!(id, "powerline" | "nerd-font" | "kanagawa-powerline") {
+        if id == "nerd-font" {
             assert!(
                 plain_str.contains('│') && !plain_str.contains('\u{e0b1}'),
                 "expected Nerd Font Off degraded '│' separator for '{id}': {plain_str:?}"
@@ -824,6 +824,44 @@ fn preview_supports_all_31_builtin_presets_with_styled_and_plain_modes() {
             assert!(
                 nf_on_str.contains('\u{e0b1}'),
                 "expected powerline separator with AGY_STATUSLINE_NERD_FONT=1 for '{id}': {nf_on_str:?}"
+            );
+        }
+        if matches!(id, "powerline" | "kanagawa-powerline") {
+            assert!(
+                !plain_str
+                    .chars()
+                    .any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')),
+                "expected Nerd Font Off zero-PUA output for '{id}': {plain_str:?}"
+            );
+            // Distinct alternating surfaces render as clean adjacent color blocks when NF is off.
+            let (bg_a, bg_b) = if id == "powerline" {
+                ("48;5;237", "48;5;239")
+            } else {
+                ("48;2;42;42;55", "48;2;54;54;70")
+            };
+            assert!(
+                styled_str.contains(bg_a) && styled_str.contains(bg_b),
+                "expected alternating chained surface backgrounds ({bg_a}, {bg_b}) for '{id}': {styled_str:?}"
+            );
+            let nf_on = sandbox
+                .base_cmd(&[
+                    "preview",
+                    "--scenario",
+                    "working",
+                    "--preset",
+                    id,
+                    "--width",
+                    "100",
+                    "--plain",
+                ])
+                .env("AGY_STATUSLINE_NERD_FONT", "1")
+                .output()
+                .expect("execute preview with nerd font on");
+            assert_eq!(nf_on.status.code(), Some(0));
+            let nf_on_str = String::from_utf8(nf_on.stdout).unwrap();
+            assert!(
+                nf_on_str.contains('\u{e0b0}') && !nf_on_str.contains('\u{e0b1}'),
+                "expected chained U+E0B0 arrows without legacy U+E0B1 with AGY_STATUSLINE_NERD_FONT=1 for '{id}': {nf_on_str:?}"
             );
         }
         if matches!(

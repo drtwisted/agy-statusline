@@ -782,12 +782,24 @@ fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes()
 
                 if let Some(palette) = &cfg.globals.palette {
                     let bg = palette.bg.expect("palette.bg");
-                    let has_explicit_pill_bg = cfg
-                        .lines
-                        .iter()
-                        .flat_map(|line| line.widgets.iter())
-                        .any(|w| w.bg.is_some());
-                    if !use_theme_bg && !has_explicit_pill_bg {
+                    let has_solid_caps = cfg
+                        .globals
+                        .start_cap
+                        .as_deref()
+                        .is_some_and(contains_solid_cap_glyph)
+                        || cfg
+                            .globals
+                            .end_cap
+                            .as_deref()
+                            .is_some_and(contains_solid_cap_glyph);
+                    let has_capsule_surface =
+                        is_capsule_mode_active(&cfg.globals, has_solid_caps)
+                            || cfg
+                                .lines
+                                .iter()
+                                .flat_map(|line| line.widgets.iter())
+                                .any(|w| w.bg.is_some());
+                    if !use_theme_bg && !has_capsule_surface {
                         assert!(
                             !full_ansi.contains(";48;") && !full_ansi.contains("[48;"),
                             "use_theme_bg=false emitted 48; bg escape for '{}': {full_ansi:?}",
@@ -801,14 +813,15 @@ fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes()
                         for line in &rendered.lines {
                             assert!(line.styled_runs.iter().all(|r| r.bg.is_none()));
                         }
-                    } else if !use_theme_bg && has_explicit_pill_bg {
+                    } else if !use_theme_bg && has_capsule_surface {
                         let down_palette_bg = downsample_color(bg, resolved_level)
                             .expect("downsampled palette bg");
-                        // Widget pills retain their explicit surface bg while non-pill gaps stay transparent.
+                        let is_chained = cfg.globals.cap_join == CapJoinMode::Chained;
+                        // Capsule/Powerline surfaces stay filled while outer bar palette bg stays unpainted.
                         for line in &rendered.lines {
                             assert!(
                                 line.styled_runs.iter().any(|r| r.bg.is_some()),
-                                "expected explicit pill bg run for '{}' (level={resolved_level:?})",
+                                "expected capsule/powerline surface bg run for '{}' (level={resolved_level:?})",
                                 preset.id
                             );
                             assert!(
@@ -818,13 +831,15 @@ fn all_color_and_compound_themes_render_across_color_levels_and_theme_bg_modes()
                                 "use_theme_bg=false unexpectedly painted outer bar palette bg for '{}' (level={resolved_level:?})",
                                 preset.id
                             );
-                            assert!(
-                                line.styled_runs
-                                    .iter()
-                                    .any(|r| r.text == " " && r.bg.is_none()),
-                                "expected transparent separator/flex gap for '{}' with use_theme_bg=false (level={resolved_level:?})",
-                                preset.id
-                            );
+                            if !is_chained {
+                                assert!(
+                                    line.styled_runs
+                                        .iter()
+                                        .any(|r| r.text == " " && r.bg.is_none()),
+                                    "expected transparent separator/flex gap for '{}' with use_theme_bg=false (level={resolved_level:?})",
+                                    preset.id
+                                );
+                            }
                         }
                     } else {
                         match resolved_level {
@@ -896,35 +911,61 @@ fn pilled_themes_verify_contrast_downsampling_mirroring_and_nerd_font_off_zero_p
     let engine = RenderEngine::with_builtins();
     let presets = builtin_presets();
     let ctx = MockScenario::Working.build_context();
-    let pilled_ids = [
+    let themed_ids = [
         "pilled",
         "catppuccin-pilled",
         "tokyo-night-pilled",
         "kanagawa-pilled",
         "center-pilled",
+        "powerline",
+        "kanagawa-powerline",
     ];
 
-    for id in pilled_ids {
+    for id in themed_ids {
         let preset = presets
             .iter()
             .find(|p| p.id == id)
-            .unwrap_or_else(|| panic!("missing pilled preset '{id}'"));
-        let pill_bg = preset.lines[0]
-            .widgets
-            .iter()
-            .find(|w| w.widget_type != widget_ids::FLEX_SPACER)
-            .and_then(|w| w.bg)
-            .unwrap_or_else(|| panic!("pilled preset '{id}' missing elevated pill bg"));
+            .unwrap_or_else(|| panic!("missing preset '{id}'"));
+        assert!(
+            preset
+                .lines
+                .iter()
+                .flat_map(|l| l.widgets.iter())
+                .all(|w| w.bg.is_none()),
+            "preset '{id}' must rely on surface fills with zero hardcoded widget bg overrides"
+        );
+        let is_chained = preset.visual_globals.cap_join == CapJoinMode::Chained;
 
-        // Verify WCAG contrast + downsampling non-collapse against elevated pill surface bg.
+        let surfaces: Vec<(&str, ColorSpec)> = match &preset.visual_globals.palette {
+            Some(palette) => {
+                let surface = palette.surface.expect("palette.surface");
+                if is_chained {
+                    vec![
+                        ("surface", surface),
+                        (
+                            "surface_alt",
+                            palette.surface_alt.expect("palette.surface_alt"),
+                        ),
+                    ]
+                } else {
+                    vec![("surface", surface)]
+                }
+            }
+            None => {
+                if is_chained {
+                    vec![
+                        ("default_surface", DEFAULT_CAPSULE_SURFACE_BG),
+                        ("default_surface_alt", DEFAULT_CAPSULE_SURFACE_ALT_BG),
+                    ]
+                } else {
+                    vec![("default_surface", DEFAULT_CAPSULE_SURFACE_BG)]
+                }
+            }
+        };
+
+        // Verify WCAG contrast + downsampling non-collapse against active surface fill(s).
         if let Some(palette) = &preset.visual_globals.palette {
             let fg = palette.fg.expect("fg");
-            let fg_ratio = wcag_contrast_ratio(fg, pill_bg);
-            assert!(
-                fg_ratio >= 4.5,
-                "preset '{id}' primary fg contrast {fg_ratio:.2}:1 < 4.5:1 on {pill_bg:?}"
-            );
-
             let mut checked_tokens = vec![
                 ("fg", fg),
                 ("info", palette.info.expect("info")),
@@ -941,41 +982,54 @@ fn pilled_themes_verify_contrast_downsampling_mirroring_and_nerd_font_off_zero_p
                 }
             }
 
-            for (token_name, token_color) in &checked_tokens {
-                if *token_name != "fg" {
-                    let ratio = wcag_contrast_ratio(*token_color, pill_bg);
-                    assert!(
-                        ratio >= 3.0,
-                        "preset '{id}' token '{token_name}' contrast {ratio:.2}:1 < 3.0:1 on {pill_bg:?}"
-                    );
+            for (surface_name, pill_bg) in &surfaces {
+                let fg_ratio = wcag_contrast_ratio(fg, *pill_bg);
+                assert!(
+                    fg_ratio >= 4.5,
+                    "preset '{id}' primary fg contrast {fg_ratio:.2}:1 < 4.5:1 on {surface_name} {pill_bg:?}"
+                );
+
+                for (token_name, token_color) in &checked_tokens {
+                    if *token_name != "fg" {
+                        let ratio = wcag_contrast_ratio(*token_color, *pill_bg);
+                        assert!(
+                            ratio >= 3.0,
+                            "preset '{id}' token '{token_name}' contrast {ratio:.2}:1 < 3.0:1 on {surface_name} {pill_bg:?}"
+                        );
+                    }
+                    for level in [
+                        ResolvedColorLevel::Truecolor,
+                        ResolvedColorLevel::Ansi256,
+                        ResolvedColorLevel::Basic16,
+                    ] {
+                        let down_fg =
+                            downsample_color(*token_color, level).expect("downsampled fg");
+                        let down_bg =
+                            downsample_color(*pill_bg, level).expect("downsampled pill bg");
+                        assert_ne!(
+                            down_fg, down_bg,
+                            "preset '{id}' token '{token_name}' collapsed onto {surface_name} at {level:?}"
+                        );
+                    }
                 }
+            }
+        } else {
+            // Neutral `pilled` / `powerline` fallback surfaces stay dark and distinct from Basic16 white.
+            for (surface_name, pill_bg) in &surfaces {
                 for level in [
                     ResolvedColorLevel::Truecolor,
                     ResolvedColorLevel::Ansi256,
                     ResolvedColorLevel::Basic16,
                 ] {
-                    let down_fg = downsample_color(*token_color, level).expect("downsampled fg");
-                    let down_bg = downsample_color(pill_bg, level).expect("downsampled pill bg");
+                    let down_bg = downsample_color(*pill_bg, level).expect("downsampled pill bg");
+                    let down_white =
+                        downsample_color(ColorSpec::Basic(BasicColor::BrightWhite), level)
+                            .expect("downsampled white");
                     assert_ne!(
-                        down_fg, down_bg,
-                        "preset '{id}' token '{token_name}' collapsed onto pill bg at {level:?}"
+                        down_white, down_bg,
+                        "preset '{id}' BrightWhite collapsed onto {surface_name} at {level:?}"
                     );
                 }
-            }
-        } else {
-            // Neutral `pilled` layout surface stays dark and distinct from bright Basic16 fg.
-            for level in [
-                ResolvedColorLevel::Truecolor,
-                ResolvedColorLevel::Ansi256,
-                ResolvedColorLevel::Basic16,
-            ] {
-                let down_bg = downsample_color(pill_bg, level).expect("downsampled pill bg");
-                let down_white = downsample_color(ColorSpec::Basic(BasicColor::BrightWhite), level)
-                    .expect("downsampled white");
-                assert_ne!(
-                    down_white, down_bg,
-                    "preset '{id}' BrightWhite collapsed onto pill bg at {level:?}"
-                );
             }
         }
 
@@ -1035,6 +1089,12 @@ fn pilled_themes_verify_contrast_downsampling_mirroring_and_nerd_font_off_zero_p
                         assert!(
                             line.plain.contains('\u{e0b2}') && line.plain.contains('\u{e0b4}'),
                             "center-pilled missing mirrored right caps: {:?}",
+                            line.plain
+                        );
+                    } else if is_chained {
+                        assert!(
+                            line.plain.contains('\u{e0b0}') && !line.plain.contains('\u{e0b1}'),
+                            "chained powerline preset '{id}' must emit U+E0B0 without legacy U+E0B1: {:?}",
                             line.plain
                         );
                     } else {
