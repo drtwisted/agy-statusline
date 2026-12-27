@@ -844,8 +844,8 @@ mod tests {
 
     use super::*;
     use crate::config::{
-        BasicColor, CenterMode, ColorSpec, PaddingSpec, WidgetInstance, list_presets,
-        palette_catppuccin_mocha, widget_ids,
+        BasicColor, CapJoinMode, CapsuleFillMode, CenterMode, ColorSpec, PaddingSpec,
+        WidgetInstance, list_presets, palette_catppuccin_mocha, widget_ids,
     };
 
     fn unique_temp_dir(label: &str) -> PathBuf {
@@ -873,6 +873,8 @@ mod tests {
             b: 0x44,
         });
         cfg.globals.center_mode = CenterMode::Mirror;
+        cfg.globals.capsule_fill = CapsuleFillMode::On;
+        cfg.globals.cap_join = CapJoinMode::Chained;
         cfg.globals.palette = Some(palette_catppuccin_mocha());
         cfg.lines = vec![LineConfig {
             widgets: vec![
@@ -912,8 +914,18 @@ mod tests {
         assert!(raw_val.get(LOCAL_METADATA_KEY).is_none());
         assert!(raw_val.get("source").is_none());
         assert_eq!(raw_val["visual_globals"]["center_mode"], json!("mirror"));
+        assert_eq!(raw_val["visual_globals"]["capsule_fill"], json!("on"));
+        assert_eq!(raw_val["visual_globals"]["cap_join"], json!("chained"));
         assert_eq!(raw_val["visual_globals"]["start_cap"], json!("\u{e0b6}"));
         assert_eq!(raw_val["visual_globals"]["end_cap"], json!("\u{e0b4}"));
+        assert_eq!(
+            raw_val["visual_globals"]["palette"]["surface"],
+            json!("#313244")
+        );
+        assert_eq!(
+            raw_val["visual_globals"]["palette"]["surface_alt"],
+            json!("#45475a")
+        );
 
         let decoded_json = decode_theme(&json_str).expect("decode json");
         assert_eq!(decoded_json.format, ThemeInputFormat::Json);
@@ -985,6 +997,14 @@ mod tests {
         assert!(parsed.get("lines").is_none());
         assert!(parsed.get("title").is_none());
         assert!(parsed["visual_globals"]["palette"].is_object());
+        assert_eq!(
+            parsed["visual_globals"]["palette"]["surface"],
+            json!("#313244")
+        );
+        assert_eq!(
+            parsed["visual_globals"]["palette"]["surface_alt"],
+            json!("#45475a")
+        );
 
         let round_trip = decode_theme(&json_str).expect("decode color json");
         assert_eq!(round_trip.theme, color_theme);

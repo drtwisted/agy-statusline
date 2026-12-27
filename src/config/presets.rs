@@ -13,8 +13,9 @@ use super::palettes::{
     builtin_color_presets, palette_catppuccin_mocha, palette_kanagawa_wave, palette_tokyo_night,
 };
 use super::schema::{
-    BasicColor, CURRENT_SCHEMA_VERSION, CenterMode, ColorSpec, Config, GlobalConfig, HideCondition,
-    LineConfig, PaddingSpec, ThemePalette, TitleConfig, WidgetInstance, widget_ids,
+    BasicColor, CURRENT_SCHEMA_VERSION, CapJoinMode, CapsuleFillMode, CenterMode, ColorSpec,
+    Config, GlobalConfig, HideCondition, LineConfig, PaddingSpec, ThemePalette, TitleConfig,
+    WidgetInstance, widget_ids,
 };
 
 /// Classification of a [`Preset`] controlling which configuration dimensions it updates.
@@ -79,6 +80,12 @@ pub struct VisualGlobals {
     /// Cap orientation mode for capsules on the right half of a status line.
     #[serde(skip_serializing_if = "CenterMode::is_off")]
     pub center_mode: CenterMode,
+    /// Capsule surface fill behavior (`auto`, `on`, or `off`).
+    #[serde(skip_serializing_if = "CapsuleFillMode::is_auto")]
+    pub capsule_fill: CapsuleFillMode,
+    /// Adjacent element cap join mode (`standalone` or `chained`).
+    #[serde(skip_serializing_if = "CapJoinMode::is_standalone")]
+    pub cap_join: CapJoinMode,
     /// Optional global foreground color override for leading caps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_cap_fg: Option<ColorSpec>,
@@ -107,6 +114,8 @@ impl From<&GlobalConfig> for VisualGlobals {
             start_cap: globals.start_cap.clone(),
             end_cap: globals.end_cap.clone(),
             center_mode: globals.center_mode,
+            capsule_fill: globals.capsule_fill,
+            cap_join: globals.cap_join,
             start_cap_fg: globals.start_cap_fg,
             end_cap_fg: globals.end_cap_fg,
         }
@@ -115,8 +124,8 @@ impl From<&GlobalConfig> for VisualGlobals {
 
 impl VisualGlobals {
     /// Applies structural layout defaults (`default_padding`, `default_separator`, `minimalist`,
-    /// `start_cap`, `end_cap`, `center_mode`) onto `globals` while preserving color, palette, and
-    /// non-visual preferences.
+    /// `start_cap`, `end_cap`, `center_mode`, `capsule_fill`, `cap_join`) onto `globals` while
+    /// preserving color, palette, and non-visual preferences.
     pub fn apply_layout_to(&self, globals: &mut GlobalConfig) {
         globals.default_padding = self.default_padding;
         globals
@@ -126,6 +135,8 @@ impl VisualGlobals {
         globals.start_cap.clone_from(&self.start_cap);
         globals.end_cap.clone_from(&self.end_cap);
         globals.center_mode = self.center_mode;
+        globals.capsule_fill = self.capsule_fill;
+        globals.cap_join = self.cap_join;
     }
 
     /// Applies color and palette defaults (`palette`, `fg`, `bg`, `inherit_colors`, `global_bold`,
@@ -2009,6 +2020,8 @@ mod tests {
                 start_cap: Some("\u{e0b6}".to_owned()),
                 end_cap: Some("\u{e0b4}".to_owned()),
                 center_mode: CenterMode::Mirror,
+                capsule_fill: CapsuleFillMode::On,
+                cap_join: CapJoinMode::Chained,
                 start_cap_fg: Some(ColorSpec::Basic(BasicColor::Red)),
                 end_cap_fg: Some(ColorSpec::Basic(BasicColor::Red)),
                 ..VisualGlobals::default()
@@ -2029,6 +2042,8 @@ mod tests {
                 start_cap: Some("WRONG".to_owned()),
                 end_cap: Some("WRONG".to_owned()),
                 center_mode: CenterMode::Literal,
+                capsule_fill: CapsuleFillMode::Off,
+                cap_join: CapJoinMode::Standalone,
                 start_cap_fg: Some(ColorSpec::Rgb {
                     r: 0x7a,
                     g: 0xa2,
@@ -2044,6 +2059,8 @@ mod tests {
         assert_eq!(after_layout.config.globals.start_cap.as_deref(), Some("\u{e0b6}"));
         assert_eq!(after_layout.config.globals.end_cap.as_deref(), Some("\u{e0b4}"));
         assert_eq!(after_layout.config.globals.center_mode, CenterMode::Mirror);
+        assert_eq!(after_layout.config.globals.capsule_fill, CapsuleFillMode::On);
+        assert_eq!(after_layout.config.globals.cap_join, CapJoinMode::Chained);
         assert_eq!(after_layout.config.globals.start_cap_fg, None);
         assert_eq!(after_layout.config.globals.end_cap_fg, None);
 
@@ -2065,6 +2082,14 @@ mod tests {
             CenterMode::Mirror
         );
         assert_eq!(
+            layout_then_color.config.globals.capsule_fill,
+            CapsuleFillMode::On
+        );
+        assert_eq!(
+            layout_then_color.config.globals.cap_join,
+            CapJoinMode::Chained
+        );
+        assert_eq!(
             layout_then_color.config.globals.start_cap_fg,
             color_preset.visual_globals.start_cap_fg
         );
@@ -2076,12 +2101,38 @@ mod tests {
             layout_then_color.config.globals.palette,
             Some(palette_tokyo_night())
         );
+        assert!(
+            layout_then_color
+                .config
+                .globals
+                .palette
+                .as_ref()
+                .and_then(|p| p.surface)
+                .is_some()
+        );
+        assert!(
+            layout_then_color
+                .config
+                .globals
+                .palette
+                .as_ref()
+                .and_then(|p| p.surface_alt)
+                .is_some()
+        );
 
         // Apply Color first, then Layout: must produce identical caps, center_mode, and colors.
         let after_color = apply_preset(&base, &color_preset, PresetApplyOptions::default());
         assert_eq!(after_color.config.globals.start_cap, None);
         assert_eq!(after_color.config.globals.end_cap, None);
         assert_eq!(after_color.config.globals.center_mode, CenterMode::Off);
+        assert_eq!(
+            after_color.config.globals.capsule_fill,
+            CapsuleFillMode::Auto
+        );
+        assert_eq!(
+            after_color.config.globals.cap_join,
+            CapJoinMode::Standalone
+        );
         assert_eq!(
             after_color.config.globals.start_cap_fg,
             color_preset.visual_globals.start_cap_fg
@@ -2122,6 +2173,8 @@ mod tests {
                 start_cap: Some("(".to_owned()),
                 end_cap: Some(")".to_owned()),
                 center_mode: CenterMode::Literal,
+                capsule_fill: CapsuleFillMode::Off,
+                cap_join: CapJoinMode::Chained,
                 start_cap_fg: Some(ColorSpec::Basic(BasicColor::Yellow)),
                 end_cap_fg: Some(ColorSpec::Basic(BasicColor::Green)),
                 palette: Some(palette_kanagawa_wave()),
@@ -2133,6 +2186,11 @@ mod tests {
             VisualGlobals::from(&applied_compound.config.globals),
             compound.visual_globals
         );
+
+        // Default VisualGlobals omits capsule_fill and cap_join in serialized JSON.
+        let default_vg_val = serde_json::to_value(VisualGlobals::default()).unwrap();
+        assert!(default_vg_val.get("capsule_fill").is_none());
+        assert!(default_vg_val.get("cap_join").is_none());
 
         // UserPresetFile deserializes cap fields and JSON boolean center_mode automatically.
         let dir = make_temp_dir("caps_user_preset");

@@ -645,6 +645,65 @@ pub enum CenterMode {
     Mirror,
 }
 
+/// Controls whether capped elements automatically receive elevated capsule surface fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapsuleFillMode {
+    /// Fill elements automatically when solid shape caps are active.
+    #[default]
+    Auto,
+    /// Always apply capsule surface fills to elements.
+    On,
+    /// Never automatically apply capsule surface fills.
+    Off,
+}
+
+impl CapsuleFillMode {
+    /// Returns `true` when `self` is [`CapsuleFillMode::Auto`].
+    #[must_use]
+    pub const fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// Returns the canonical lowercase `snake_case` name of this mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// Controls how adjacent elements join when caps or Powerline transitions are enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapJoinMode {
+    /// Render each element as a standalone capsule with its own leading and trailing caps.
+    #[default]
+    Standalone,
+    /// Chain contiguous elements seamlessly with alternating surfaces and bg-to-bg transitions.
+    Chained,
+}
+
+impl CapJoinMode {
+    /// Returns `true` when `self` is [`CapJoinMode::Standalone`].
+    #[must_use]
+    pub const fn is_standalone(&self) -> bool {
+        matches!(self, Self::Standalone)
+    }
+
+    /// Returns the canonical lowercase `snake_case` name of this mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standalone => "standalone",
+            Self::Chained => "chained",
+        }
+    }
+}
+
 impl CenterMode {
     /// Returns `true` when `self` is [`CenterMode::Off`].
     #[must_use]
@@ -709,6 +768,12 @@ pub struct ThemePalette {
     /// Default background color for the status bar surface.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bg: Option<ColorSpec>,
+    /// Elevated capsule/segment background color for capped elements and even chained segments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<ColorSpec>,
+    /// Alternate elevated background color for odd chained Powerline segments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface_alt: Option<ColorSpec>,
     /// Muted foreground color for labels, units, and secondary metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<ColorSpec>,
@@ -741,6 +806,8 @@ impl ThemePalette {
     pub fn is_empty(&self) -> bool {
         self.fg.is_none()
             && self.bg.is_none()
+            && self.surface.is_none()
+            && self.surface_alt.is_none()
             && self.muted.is_none()
             && self.separator.is_none()
             && self.info.is_none()
@@ -799,6 +866,12 @@ pub struct GlobalConfig {
     /// Cap orientation mode for capsules on the right half of a status line.
     #[serde(skip_serializing_if = "CenterMode::is_off")]
     pub center_mode: CenterMode,
+    /// Capsule surface fill behavior (`auto`, `on`, or `off`).
+    #[serde(skip_serializing_if = "CapsuleFillMode::is_auto")]
+    pub capsule_fill: CapsuleFillMode,
+    /// Adjacent element cap join mode (`standalone` or `chained`).
+    #[serde(skip_serializing_if = "CapJoinMode::is_standalone")]
+    pub cap_join: CapJoinMode,
     /// Forward-compatible container for unrecognized v2+ global fields.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
@@ -824,6 +897,8 @@ impl Default for GlobalConfig {
             start_cap_fg: None,
             end_cap_fg: None,
             center_mode: CenterMode::Off,
+            capsule_fill: CapsuleFillMode::Auto,
+            cap_join: CapJoinMode::Standalone,
             extra: BTreeMap::new(),
         }
     }
@@ -1273,6 +1348,16 @@ mod tests {
                         g: 0x1e,
                         b: 0x2e,
                     }),
+                    surface: Some(ColorSpec::Rgb {
+                        r: 0x31,
+                        g: 0x32,
+                        b: 0x44,
+                    }),
+                    surface_alt: Some(ColorSpec::Rgb {
+                        r: 0x45,
+                        g: 0x47,
+                        b: 0x5a,
+                    }),
                     muted: Some(ColorSpec::Ansi256(245)),
                     separator: Some(ColorSpec::Basic(BasicColor::BrightBlack)),
                     info: Some(ColorSpec::Basic(BasicColor::BrightCyan)),
@@ -1297,6 +1382,8 @@ mod tests {
                     b: 0xcc,
                 }),
                 center_mode: CenterMode::Mirror,
+                capsule_fill: CapsuleFillMode::On,
+                cap_join: CapJoinMode::Chained,
                 extra: BTreeMap::new(),
             },
             extra: BTreeMap::new(),
@@ -1770,5 +1857,86 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn capsule_fill_cap_join_and_surface_tokens_round_trip_and_omit_defaults() {
+        assert_eq!(CapsuleFillMode::default(), CapsuleFillMode::Auto);
+        assert!(CapsuleFillMode::Auto.is_auto());
+        assert!(!CapsuleFillMode::On.is_auto());
+        assert!(!CapsuleFillMode::Off.is_auto());
+        for (mode, expected) in [
+            (CapsuleFillMode::Auto, "\"auto\""),
+            (CapsuleFillMode::On, "\"on\""),
+            (CapsuleFillMode::Off, "\"off\""),
+        ] {
+            assert_eq!(serde_json::to_string(&mode).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_str::<CapsuleFillMode>(expected).unwrap(),
+                mode
+            );
+            assert_eq!(format!("\"{}\"", mode.as_str()), expected);
+        }
+        assert!(serde_json::from_str::<CapsuleFillMode>("\"always\"").is_err());
+
+        assert_eq!(CapJoinMode::default(), CapJoinMode::Standalone);
+        assert!(CapJoinMode::Standalone.is_standalone());
+        assert!(!CapJoinMode::Chained.is_standalone());
+        for (mode, expected) in [
+            (CapJoinMode::Standalone, "\"standalone\""),
+            (CapJoinMode::Chained, "\"chained\""),
+        ] {
+            assert_eq!(serde_json::to_string(&mode).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_str::<CapJoinMode>(expected).unwrap(),
+                mode
+            );
+            assert_eq!(format!("\"{}\"", mode.as_str()), expected);
+        }
+        assert!(serde_json::from_str::<CapJoinMode>("\"merged\"").is_err());
+
+        // Default Config omits capsule_fill and cap_join.
+        let default_val = serde_json::to_value(Config::default()).unwrap();
+        let default_globals = default_val["globals"].as_object().unwrap();
+        assert!(!default_globals.contains_key("capsule_fill"));
+        assert!(!default_globals.contains_key("cap_join"));
+
+        // Legacy schemaVersion: 1 JSON deserializes to defaults.
+        let legacy: Config = serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "globals": {
+                "palette": { "fg": "#dcd7ba", "bg": "#1f1f28" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(legacy.globals.capsule_fill, CapsuleFillMode::Auto);
+        assert_eq!(legacy.globals.cap_join, CapJoinMode::Standalone);
+        let legacy_palette = legacy.globals.palette.as_ref().unwrap();
+        assert_eq!(legacy_palette.surface, None);
+        assert_eq!(legacy_palette.surface_alt, None);
+
+        // ThemePalette::is_empty() accounts for surface and surface_alt.
+        let surface_only = ThemePalette {
+            surface: Some(ColorSpec::Rgb {
+                r: 0x2a,
+                g: 0x2a,
+                b: 0x37,
+            }),
+            ..ThemePalette::default()
+        };
+        assert!(!surface_only.is_empty());
+        let surface_alt_only = ThemePalette {
+            surface_alt: Some(ColorSpec::Rgb {
+                r: 0x36,
+                g: 0x36,
+                b: 0x46,
+            }),
+            ..ThemePalette::default()
+        };
+        assert!(!surface_alt_only.is_empty());
+
+        // Invalid surface colors fail cleanly.
+        assert!(serde_json::from_str::<ThemePalette>(r#"{"surface":"bad"}"#).is_err());
+        assert!(serde_json::from_str::<ThemePalette>(r#"{"surface_alt":999}"#).is_err());
     }
 }

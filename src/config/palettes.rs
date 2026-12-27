@@ -14,6 +14,8 @@ const fn rgb(r: u8, g: u8, b: u8) -> ColorSpec {
 struct PaletteSpec {
     fg: ColorSpec,
     bg: ColorSpec,
+    surface: ColorSpec,
+    surface_alt: ColorSpec,
     muted: ColorSpec,
     separator: ColorSpec,
     info: ColorSpec,
@@ -60,6 +62,8 @@ const KANAGAWA_WAVE: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xdc, 0xd7, 0xba),
         bg: rgb(0x1f, 0x1f, 0x28),
+        surface: rgb(0x2a, 0x2a, 0x37),
+        surface_alt: rgb(0x36, 0x36, 0x46),
         muted: rgb(0x72, 0x71, 0x69),
         separator: rgb(0x54, 0x54, 0x6d),
         info: rgb(0x7f, 0xb4, 0xca),
@@ -98,6 +102,8 @@ const KANAGAWA_DRAGON: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xc5, 0xc9, 0xc5),
         bg: rgb(0x18, 0x16, 0x16),
+        surface: rgb(0x28, 0x27, 0x27),
+        surface_alt: rgb(0x39, 0x38, 0x36),
         muted: rgb(0x73, 0x7c, 0x73),
         separator: rgb(0x62, 0x5e, 0x5a),
         info: rgb(0x8b, 0xa4, 0xb0),
@@ -127,6 +133,8 @@ const KANAGAWA_DRAGON: ColorThemeEntry = ColorThemeEntry {
     },
 };
 
+// Deepens lotusGreen (#6f894e -> #5e7542) and lotusOrange (#cc6d00 -> #b05b00) so all accents
+// meet >= 3.0:1 WCAG contrast on both Lotus elevated parchment surfaces (#e8e2b2, #ded7a7).
 const KANAGAWA_LOTUS: ColorThemeEntry = ColorThemeEntry {
     id: "kanagawa-lotus",
     name: "Kanagawa Lotus",
@@ -136,29 +144,31 @@ const KANAGAWA_LOTUS: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0x54, 0x54, 0x64),
         bg: rgb(0xf2, 0xec, 0xbc),
+        surface: rgb(0xe8, 0xe2, 0xb2),
+        surface_alt: rgb(0xde, 0xd7, 0xa7),
         muted: rgb(0x71, 0x6e, 0x61),
         separator: rgb(0x8a, 0x89, 0x80),
         info: rgb(0x4d, 0x69, 0x9b),
-        success: rgb(0x6f, 0x89, 0x4e),
-        warning: rgb(0xcc, 0x6d, 0x00),
+        success: rgb(0x5e, 0x75, 0x42),
+        warning: rgb(0xb0, 0x5b, 0x00),
         critical: rgb(0xc8, 0x40, 0x53),
         cat_agent_runtime: rgb(0x4d, 0x69, 0x9b),
         cat_modes_control: rgb(0x62, 0x4c, 0x83),
         cat_session_identity: rgb(0x5d, 0x57, 0xa3),
         cat_workspace_host: rgb(0x4d, 0x69, 0x9b),
         cat_model_context: rgb(0x62, 0x4c, 0x83),
-        cat_usage_budget: rgb(0xcc, 0x6d, 0x00),
-        cat_git_vcs: rgb(0x6f, 0x89, 0x4e),
+        cat_usage_budget: rgb(0xb0, 0x5b, 0x00),
+        cat_git_vcs: rgb(0x5e, 0x75, 0x42),
         cat_layout_composition: rgb(0x71, 0x6e, 0x61),
         w_agent_state: rgb(0x4d, 0x69, 0x9b),
         w_cwd: rgb(0x4d, 0x69, 0x9b),
         w_memory: rgb(0x59, 0x7b, 0x75),
-        w_git_status: rgb(0x6f, 0x89, 0x4e),
+        w_git_status: rgb(0x5e, 0x75, 0x42),
         w_git_worktree: rgb(0x59, 0x7b, 0x75),
         w_model: rgb(0x62, 0x4c, 0x83),
         w_context_window: rgb(0x5d, 0x57, 0xa3),
         w_context_bar: rgb(0x4d, 0x69, 0x9b),
-        w_quota: rgb(0xcc, 0x6d, 0x00),
+        w_quota: rgb(0xb0, 0x5b, 0x00),
         w_cost: rgb(0x77, 0x71, 0x3f),
         w_tokens: rgb(0xb3, 0x5b, 0x79),
         w_session_clock: rgb(0x54, 0x54, 0x64),
@@ -174,6 +184,8 @@ const CATPPUCCIN_MOCHA: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xcd, 0xd6, 0xf4),
         bg: rgb(0x1e, 0x1e, 0x2e),
+        surface: rgb(0x31, 0x32, 0x44),
+        surface_alt: rgb(0x45, 0x47, 0x5a),
         muted: rgb(0x6c, 0x70, 0x86),
         separator: rgb(0x58, 0x5b, 0x70),
         info: rgb(0x89, 0xdc, 0xeb),
@@ -212,6 +224,8 @@ const CATPPUCCIN_MACCHIATO: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xca, 0xd3, 0xf5),
         bg: rgb(0x24, 0x27, 0x3a),
+        surface: rgb(0x36, 0x3a, 0x4f),
+        surface_alt: rgb(0x49, 0x4d, 0x64),
         muted: rgb(0x6e, 0x73, 0x8d),
         separator: rgb(0x5b, 0x60, 0x78),
         info: rgb(0x91, 0xd7, 0xe3),
@@ -241,8 +255,9 @@ const CATPPUCCIN_MACCHIATO: ColorThemeEntry = ColorThemeEntry {
     },
 };
 
-// Uses official Catppuccin Latte Blue (#1e66f5), Teal (#179299), and Maroon (#e64553) for
-// Sky/Green/Yellow/Peach roles so every accent meets >= 3.0:1 WCAG contrast on Latte Base (#eff1f5).
+// Uses official Catppuccin Latte Mantle (#e6e9ef) / Crust (#dce0e8) surfaces and deepens
+// Teal (#179299 -> #15848b), Maroon (#e64553 -> #df3e4c), and Subtext0 (#6c6f85) so every accent
+// meets >= 3.0:1 WCAG contrast on Base (#eff1f5), surface, and surface_alt.
 const CATPPUCCIN_LATTE: ColorThemeEntry = ColorThemeEntry {
     id: "catppuccin-latte",
     name: "Catppuccin Latte",
@@ -252,29 +267,31 @@ const CATPPUCCIN_LATTE: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0x4c, 0x4f, 0x69),
         bg: rgb(0xef, 0xf1, 0xf5),
+        surface: rgb(0xe6, 0xe9, 0xef),
+        surface_alt: rgb(0xdc, 0xe0, 0xe8),
         muted: rgb(0x6c, 0x6f, 0x85),
         separator: rgb(0x9c, 0xa0, 0xb0),
         info: rgb(0x1e, 0x66, 0xf5),
-        success: rgb(0x17, 0x92, 0x99),
-        warning: rgb(0xe6, 0x45, 0x53),
+        success: rgb(0x15, 0x84, 0x8b),
+        warning: rgb(0xdf, 0x3e, 0x4c),
         critical: rgb(0xd2, 0x0f, 0x39),
         cat_agent_runtime: rgb(0x1e, 0x66, 0xf5),
         cat_modes_control: rgb(0x88, 0x39, 0xef),
         cat_session_identity: rgb(0x6c, 0x6f, 0x85),
         cat_workspace_host: rgb(0x1e, 0x66, 0xf5),
         cat_model_context: rgb(0x88, 0x39, 0xef),
-        cat_usage_budget: rgb(0xe6, 0x45, 0x53),
-        cat_git_vcs: rgb(0x17, 0x92, 0x99),
-        cat_layout_composition: rgb(0x7c, 0x7f, 0x93),
+        cat_usage_budget: rgb(0xdf, 0x3e, 0x4c),
+        cat_git_vcs: rgb(0x15, 0x84, 0x8b),
+        cat_layout_composition: rgb(0x6c, 0x6f, 0x85),
         w_agent_state: rgb(0x1e, 0x66, 0xf5),
         w_cwd: rgb(0x1e, 0x66, 0xf5),
         w_memory: rgb(0x5c, 0x5f, 0x77),
-        w_git_status: rgb(0x17, 0x92, 0x99),
-        w_git_worktree: rgb(0x7c, 0x7f, 0x93),
+        w_git_status: rgb(0x15, 0x84, 0x8b),
+        w_git_worktree: rgb(0x6c, 0x6f, 0x85),
         w_model: rgb(0x88, 0x39, 0xef),
         w_context_window: rgb(0x5c, 0x5f, 0x77),
         w_context_bar: rgb(0x1e, 0x66, 0xf5),
-        w_quota: rgb(0xe6, 0x45, 0x53),
+        w_quota: rgb(0xdf, 0x3e, 0x4c),
         w_cost: rgb(0xd2, 0x0f, 0x39),
         w_tokens: rgb(0x6c, 0x6f, 0x85),
         w_session_clock: rgb(0x4c, 0x4f, 0x69),
@@ -290,6 +307,8 @@ const TOKYO_NIGHT: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xc0, 0xca, 0xf5),
         bg: rgb(0x1a, 0x1b, 0x26),
+        surface: rgb(0x29, 0x2e, 0x42),
+        surface_alt: rgb(0x36, 0x3c, 0x56),
         muted: rgb(0x56, 0x5f, 0x89),
         separator: rgb(0x41, 0x48, 0x68),
         info: rgb(0x0d, 0xb9, 0xd7),
@@ -328,6 +347,8 @@ const TOKYO_NIGHT_STORM: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xc0, 0xca, 0xf5),
         bg: rgb(0x24, 0x28, 0x3b),
+        surface: rgb(0x2f, 0x35, 0x4d),
+        surface_alt: rgb(0x39, 0x3f, 0x5a),
         muted: rgb(0x56, 0x5f, 0x89),
         separator: rgb(0x41, 0x48, 0x68),
         info: rgb(0x0d, 0xb9, 0xd7),
@@ -366,6 +387,8 @@ const GRUVBOX_DARK: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xeb, 0xdb, 0xb2),
         bg: rgb(0x28, 0x28, 0x28),
+        surface: rgb(0x32, 0x30, 0x2f),
+        surface_alt: rgb(0x3c, 0x38, 0x36),
         muted: rgb(0x92, 0x83, 0x74),
         separator: rgb(0x66, 0x5c, 0x54),
         info: rgb(0x83, 0xa5, 0x98),
@@ -395,6 +418,8 @@ const GRUVBOX_DARK: ColorThemeEntry = ColorThemeEntry {
     },
 };
 
+// Deepens amber warning/cost (#b57614 -> #a4690e) so all accents meet >= 3.0:1 WCAG contrast
+// on both Gruvbox Light elevated surfaces (bg0_s #f2e5bc and soft step #e8dbb2).
 const GRUVBOX_LIGHT: ColorThemeEntry = ColorThemeEntry {
     id: "gruvbox-light",
     name: "Gruvbox Light",
@@ -404,11 +429,13 @@ const GRUVBOX_LIGHT: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0x3c, 0x38, 0x36),
         bg: rgb(0xfb, 0xf1, 0xc7),
+        surface: rgb(0xf2, 0xe5, 0xbc),
+        surface_alt: rgb(0xe8, 0xdb, 0xb2),
         muted: rgb(0x7c, 0x6f, 0x64),
         separator: rgb(0xa8, 0x99, 0x84),
         info: rgb(0x07, 0x66, 0x78),
         success: rgb(0x79, 0x74, 0x0e),
-        warning: rgb(0xb5, 0x76, 0x14),
+        warning: rgb(0xa4, 0x69, 0x0e),
         critical: rgb(0x9d, 0x00, 0x06),
         cat_agent_runtime: rgb(0x42, 0x7b, 0x58),
         cat_modes_control: rgb(0x8f, 0x3f, 0x71),
@@ -427,12 +454,14 @@ const GRUVBOX_LIGHT: ColorThemeEntry = ColorThemeEntry {
         w_context_window: rgb(0x50, 0x49, 0x45),
         w_context_bar: rgb(0x07, 0x66, 0x78),
         w_quota: rgb(0xaf, 0x3a, 0x03),
-        w_cost: rgb(0xb5, 0x76, 0x14),
+        w_cost: rgb(0xa4, 0x69, 0x0e),
         w_tokens: rgb(0x8f, 0x3f, 0x71),
         w_session_clock: rgb(0x50, 0x49, 0x45),
     },
 };
 
+// Uses official Rose Pine surface (#1f1d2e) / overlay (#26233a) and Moon Pine (#3e8fb0) for
+// w_memory/w_git_worktree so every accent meets >= 3.0:1 WCAG contrast on both elevated surfaces.
 const ROSE_PINE: ColorThemeEntry = ColorThemeEntry {
     id: "rose-pine",
     name: "Rose Pine",
@@ -442,6 +471,8 @@ const ROSE_PINE: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xe0, 0xde, 0xf4),
         bg: rgb(0x19, 0x17, 0x24),
+        surface: rgb(0x1f, 0x1d, 0x2e),
+        surface_alt: rgb(0x26, 0x23, 0x3a),
         muted: rgb(0x6e, 0x6a, 0x86),
         separator: rgb(0x52, 0x4f, 0x67),
         info: rgb(0x9c, 0xcf, 0xd8),
@@ -458,9 +489,9 @@ const ROSE_PINE: ColorThemeEntry = ColorThemeEntry {
         cat_layout_composition: rgb(0x6e, 0x6a, 0x86),
         w_agent_state: rgb(0x9c, 0xcf, 0xd8),
         w_cwd: rgb(0x9c, 0xcf, 0xd8),
-        w_memory: rgb(0x31, 0x74, 0x8f),
+        w_memory: rgb(0x3e, 0x8f, 0xb0),
         w_git_status: rgb(0xeb, 0xbc, 0xba),
-        w_git_worktree: rgb(0x31, 0x74, 0x8f),
+        w_git_worktree: rgb(0x3e, 0x8f, 0xb0),
         w_model: rgb(0xc4, 0xa7, 0xe7),
         w_context_window: rgb(0x90, 0x8c, 0xaa),
         w_context_bar: rgb(0x9c, 0xcf, 0xd8),
@@ -480,6 +511,8 @@ const ROSE_PINE_MOON: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xe0, 0xde, 0xf4),
         bg: rgb(0x23, 0x21, 0x36),
+        surface: rgb(0x2a, 0x27, 0x3f),
+        surface_alt: rgb(0x39, 0x35, 0x52),
         muted: rgb(0x6e, 0x6a, 0x86),
         separator: rgb(0x56, 0x52, 0x6e),
         info: rgb(0x9c, 0xcf, 0xd8),
@@ -509,6 +542,8 @@ const ROSE_PINE_MOON: ColorThemeEntry = ColorThemeEntry {
     },
 };
 
+// Uses official Nord Polar Night nord1 (#3b4252) / nord2 (#434c5e) surfaces and lifts aurora
+// critical red (#bf616a -> #db838c) to maintain >= 3.0:1 WCAG contrast on both elevated surfaces.
 const NORD: ColorThemeEntry = ColorThemeEntry {
     id: "nord",
     name: "Nord",
@@ -518,12 +553,14 @@ const NORD: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xd8, 0xde, 0xe9),
         bg: rgb(0x2e, 0x34, 0x40),
+        surface: rgb(0x3b, 0x42, 0x52),
+        surface_alt: rgb(0x43, 0x4c, 0x5e),
         muted: rgb(0x61, 0x6e, 0x88),
         separator: rgb(0x4c, 0x56, 0x6a),
         info: rgb(0x88, 0xc0, 0xd0),
         success: rgb(0xa3, 0xbe, 0x8c),
         warning: rgb(0xeb, 0xcb, 0x8b),
-        critical: rgb(0xbf, 0x61, 0x6a),
+        critical: rgb(0xdb, 0x83, 0x8c),
         cat_agent_runtime: rgb(0x88, 0xc0, 0xd0),
         cat_modes_control: rgb(0xb4, 0x8e, 0xad),
         cat_session_identity: rgb(0xec, 0xef, 0xf4),
@@ -556,6 +593,8 @@ const DRACULA: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xf8, 0xf8, 0xf2),
         bg: rgb(0x28, 0x2a, 0x36),
+        surface: rgb(0x34, 0x37, 0x46),
+        surface_alt: rgb(0x3f, 0x42, 0x54),
         muted: rgb(0x62, 0x72, 0xa4),
         separator: rgb(0x44, 0x47, 0x5a),
         info: rgb(0x8b, 0xe9, 0xfd),
@@ -594,6 +633,8 @@ const EVERFOREST_DARK: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xd3, 0xc6, 0xaa),
         bg: rgb(0x2d, 0x35, 0x3b),
+        surface: rgb(0x34, 0x3f, 0x44),
+        surface_alt: rgb(0x3d, 0x48, 0x4d),
         muted: rgb(0x85, 0x92, 0x89),
         separator: rgb(0x56, 0x63, 0x5f),
         info: rgb(0x7f, 0xbb, 0xb3),
@@ -632,6 +673,8 @@ const ONE_DARK: ColorThemeEntry = ColorThemeEntry {
     palette: PaletteSpec {
         fg: rgb(0xab, 0xb2, 0xbf),
         bg: rgb(0x28, 0x2c, 0x34),
+        surface: rgb(0x31, 0x35, 0x3f),
+        surface_alt: rgb(0x3e, 0x44, 0x51),
         muted: rgb(0x5c, 0x63, 0x70),
         separator: rgb(0x4b, 0x52, 0x63),
         info: rgb(0x56, 0xb6, 0xc2),
@@ -729,6 +772,8 @@ fn build_palette(spec: &PaletteSpec) -> ThemePalette {
     ThemePalette {
         fg: Some(spec.fg),
         bg: Some(spec.bg),
+        surface: Some(spec.surface),
+        surface_alt: Some(spec.surface_alt),
         muted: Some(spec.muted),
         separator: Some(spec.separator),
         info: Some(spec.info),
@@ -994,6 +1039,8 @@ mod tests {
             for (name, token) in [
                 ("fg", palette.fg),
                 ("bg", palette.bg),
+                ("surface", palette.surface),
+                ("surface_alt", palette.surface_alt),
                 ("muted", palette.muted),
                 ("separator", palette.separator),
                 ("info", palette.info),
@@ -1096,8 +1143,28 @@ mod tests {
                 .expect("palette present");
             let fg = palette.fg.expect("fg present");
             let bg = palette.bg.expect("bg present");
+            let surface = palette.surface.expect("surface present");
+            let surface_alt = palette.surface_alt.expect("surface_alt present");
             let bg_lum = relative_luminance(bg);
+            let surface_lum = relative_luminance(surface);
+            let surface_alt_lum = relative_luminance(surface_alt);
             let fg_lum = relative_luminance(fg);
+
+            assert_ne!(
+                bg, surface,
+                "preset '{}' bg and surface must be distinct",
+                preset.id
+            );
+            assert_ne!(
+                bg, surface_alt,
+                "preset '{}' bg and surface_alt must be distinct",
+                preset.id
+            );
+            assert_ne!(
+                surface, surface_alt,
+                "preset '{}' surface and surface_alt must be distinct",
+                preset.id
+            );
 
             if preset.tags.iter().any(|t| t == "light") {
                 assert!(
@@ -1106,8 +1173,13 @@ mod tests {
                     preset.id
                 );
                 assert!(
-                    fg_lum < bg_lum,
-                    "light preset '{}' fg must be darker than bg",
+                    bg_lum > surface_lum && surface_lum > surface_alt_lum,
+                    "light preset '{}' must satisfy lum(bg) > lum(surface) > lum(surface_alt) ({bg_lum:.4}, {surface_lum:.4}, {surface_alt_lum:.4})",
+                    preset.id
+                );
+                assert!(
+                    fg_lum < surface_alt_lum,
+                    "light preset '{}' fg must be darker than surface_alt",
                     preset.id
                 );
             } else {
@@ -1117,40 +1189,51 @@ mod tests {
                     preset.id
                 );
                 assert!(
-                    fg_lum > bg_lum,
-                    "dark preset '{}' fg must be lighter than bg",
+                    bg_lum < surface_lum && surface_lum < surface_alt_lum,
+                    "dark preset '{}' must satisfy lum(bg) < lum(surface) < lum(surface_alt) ({bg_lum:.4}, {surface_lum:.4}, {surface_alt_lum:.4})",
+                    preset.id
+                );
+                assert!(
+                    fg_lum > surface_alt_lum,
+                    "dark preset '{}' fg must be lighter than surface_alt",
                     preset.id
                 );
             }
 
-            let fg_contrast = contrast_ratio(fg, bg);
-            assert!(
-                fg_contrast >= 4.5,
-                "preset '{}' fg/bg contrast {fg_contrast:.2} must be >= 4.5",
-                preset.id
-            );
-
-            for (name, token) in [
-                ("info", palette.info.expect("info")),
-                ("success", palette.success.expect("success")),
-                ("warning", palette.warning.expect("warning")),
-                ("critical", palette.critical.expect("critical")),
+            for (bg_name, bg_color) in [
+                ("bg", bg),
+                ("surface", surface),
+                ("surface_alt", surface_alt),
             ] {
-                let ratio = contrast_ratio(token, bg);
+                let fg_contrast = contrast_ratio(fg, bg_color);
                 assert!(
-                    ratio >= 3.0,
-                    "preset '{}' severity '{name}' contrast {ratio:.2} must be >= 3.0",
+                    fg_contrast >= 4.5,
+                    "preset '{}' fg/{bg_name} contrast {fg_contrast:.2} must be >= 4.5",
                     preset.id
                 );
-            }
 
-            for (widget_id, color) in &palette.widgets {
-                let ratio = contrast_ratio(*color, bg);
-                assert!(
-                    ratio >= 3.0,
-                    "preset '{}' widget '{widget_id}' contrast {ratio:.2} must be >= 3.0",
-                    preset.id
-                );
+                for (name, token) in [
+                    ("info", palette.info.expect("info")),
+                    ("success", palette.success.expect("success")),
+                    ("warning", palette.warning.expect("warning")),
+                    ("critical", palette.critical.expect("critical")),
+                ] {
+                    let ratio = contrast_ratio(token, bg_color);
+                    assert!(
+                        ratio >= 3.0,
+                        "preset '{}' severity '{name}'/{bg_name} contrast {ratio:.2} must be >= 3.0",
+                        preset.id
+                    );
+                }
+
+                for (widget_id, color) in &palette.widgets {
+                    let ratio = contrast_ratio(*color, bg_color);
+                    assert!(
+                        ratio >= 3.0,
+                        "preset '{}' widget '{widget_id}'/{bg_name} contrast {ratio:.2} must be >= 3.0",
+                        preset.id
+                    );
+                }
             }
 
             for (left, right) in adjacent_pairs {
