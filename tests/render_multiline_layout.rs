@@ -3,8 +3,9 @@ mod harness;
 use std::collections::BTreeMap;
 
 use agy_statusline::config::{
-    BasicColor, ColorLevel, ColorSpec, Config, GlobalConfig, HideCondition, LineConfig, MergeMode,
-    PaddingSpec, ThemePalette, WidgetInstance, builtin_presets, widget_ids,
+    BasicColor, CapJoinMode, CapsuleFillMode, CenterMode, ColorLevel, ColorSpec, Config,
+    GlobalConfig, HideCondition, LineConfig, MergeMode, PaddingSpec, ThemePalette, WidgetInstance,
+    builtin_presets, widget_ids,
 };
 use agy_statusline::ingest::{PayloadDecodeStatus, RenderContext, StdinPayload};
 use agy_statusline::render::{
@@ -1263,4 +1264,307 @@ fn layout_palette_cascade_wires_category_severity_roles_and_theme_bg() {
         .find(|r| r.text == "ERROR")
         .expect("ERROR run");
     assert_eq!(err_run.fg, Some(ColorSpec::Basic(BasicColor::Red)));
+}
+
+#[test]
+fn element_shapes_standalone_cutout_and_chained_powerline_end_to_end() {
+    let registry = WidgetRegistry::with_builtins();
+    let ctx = RenderContext::new(
+        StdinPayload {
+            agent_state: Some("WORKING".to_owned()),
+            cwd: Some("/Users/dev/project".to_owned()),
+            model: Some(agy_statusline::ingest::ModelPayload {
+                display_name: Some("Sonnet".to_owned()),
+                ..Default::default()
+            }),
+            ..StdinPayload::default()
+        },
+        PayloadDecodeStatus::Valid,
+        1_700_000_000_000,
+    );
+
+    let mocha = builtin_presets()
+        .into_iter()
+        .find(|p| p.id == "catppuccin-mocha")
+        .expect("catppuccin-mocha palette")
+        .visual_globals
+        .palette
+        .expect("mocha palette");
+    let mocha_bg = mocha.bg.expect("mocha bg");
+    let mocha_surface = mocha.surface.expect("mocha surface");
+    let mocha_surface_alt = mocha.surface_alt.expect("mocha surface_alt");
+    let mocha_sep = mocha.separator.expect("mocha separator");
+
+    // 1) Standalone solid pills with transparent bar vs use_theme_bg
+    let mut standalone_cfg = Config {
+        lines: vec![LineConfig {
+            widgets: vec![
+                custom_text(Some("a"), "ALPHA"),
+                custom_text(Some("b"), "BETA"),
+            ],
+            ..LineConfig::default()
+        }],
+        globals: GlobalConfig {
+            default_padding: PaddingSpec::uniform(1),
+            default_separator: Some(" ".to_owned()),
+            start_cap: Some("\u{e0b6}".to_owned()),
+            end_cap: Some("\u{e0b4}".to_owned()),
+            capsule_fill: CapsuleFillMode::Auto,
+            color_level: ColorLevel::Truecolor,
+            palette: Some(mocha.clone()),
+            use_theme_bg: false,
+            ..GlobalConfig::default()
+        },
+        ..Config::default()
+    };
+
+    let opts_on = RenderOptions::default()
+        .with_nerd_font(true)
+        .with_home_dir("/Users/dev");
+    let standalone_transparent = render_status_line(&standalone_cfg, &ctx, &registry, &opts_on);
+    let st_line = &standalone_transparent.lines[0];
+    assert_eq!(st_line.plain, "\u{e0b6} ALPHA \u{e0b4} \u{e0b6} BETA \u{e0b4}");
+    assert_eq!(strip_ansi(&st_line.ansi), st_line.plain);
+    assert_eq!(display_width(&st_line.ansi), st_line.display_width);
+    assert_eq!(
+        st_line
+            .styled_runs
+            .iter()
+            .find(|r| r.text == "ALPHA")
+            .unwrap()
+            .bg,
+        Some(mocha_surface)
+    );
+    let sep_between = st_line
+        .styled_runs
+        .iter()
+        .find(|r| r.widget_index.is_none())
+        .expect("separator between pills");
+    assert_eq!(sep_between.bg, None);
+
+    // Enable use_theme_bg: separators use mocha_bg, pills stay on mocha_surface
+    standalone_cfg.globals.use_theme_bg = true;
+    let standalone_themed = render_status_line(&standalone_cfg, &ctx, &registry, &opts_on);
+    let sth_line = &standalone_themed.lines[0];
+    assert_eq!(
+        sth_line
+            .styled_runs
+            .iter()
+            .find(|r| r.widget_index.is_none())
+            .unwrap()
+            .bg,
+        Some(mocha_bg)
+    );
+    assert_eq!(
+        sth_line
+            .styled_runs
+            .iter()
+            .find(|r| r.text == "ALPHA")
+            .unwrap()
+            .bg,
+        Some(mocha_surface)
+    );
+
+    // 2) Single-symbol parallelogram ribbon under center_mode: literal vs mirror
+    let mut ribbon_cfg = Config {
+        lines: vec![LineConfig {
+            widgets: vec![
+                custom_text(Some("l"), "LEFT"),
+                WidgetInstance::new(widget_ids::FLEX_SPACER),
+                custom_text(Some("r"), "RIGHT"),
+            ],
+            ..LineConfig::default()
+        }],
+        globals: GlobalConfig {
+            default_padding: PaddingSpec::uniform(0),
+            start_cap: Some("\u{e0b8}".to_owned()),
+            end_cap: Some("\u{e0b8}".to_owned()),
+            center_mode: CenterMode::Mirror,
+            color_level: ColorLevel::Truecolor,
+            palette: Some(mocha.clone()),
+            use_theme_bg: true,
+            ..GlobalConfig::default()
+        },
+        ..Config::default()
+    };
+    let ribbon_mir = render_status_line(
+        &ribbon_cfg,
+        &ctx,
+        &registry,
+        &opts_on.clone().with_terminal_width(30),
+    );
+    let rm_line = &ribbon_mir.lines[0];
+    assert_eq!(rm_line.display_width, 30);
+    assert!(rm_line.plain.starts_with("\u{e0b8}LEFT\u{e0b8}"));
+    assert!(rm_line.plain.ends_with("\u{e0ba}RIGHT\u{e0ba}"));
+    // Right-side leading U+E0BA is outward (fg=surface, bg=bar_bg), trailing U+E0BA is cutout (fg=bar_bg, bg=surface)
+    let r_runs: Vec<_> = rm_line
+        .styled_runs
+        .iter()
+        .filter(|r| r.widget_index == Some(2))
+        .collect();
+    assert_eq!(r_runs[0].fg, Some(mocha_surface));
+    assert_eq!(r_runs[0].bg, Some(mocha_bg));
+    assert_eq!(r_runs[2].fg, Some(mocha_bg));
+    assert_eq!(r_runs[2].bg, Some(mocha_surface));
+
+    // Literal keeps U+E0B8 on right side with inward leading cutout
+    ribbon_cfg.globals.center_mode = CenterMode::Literal;
+    let ribbon_lit = render_status_line(
+        &ribbon_cfg,
+        &ctx,
+        &registry,
+        &opts_on.clone().with_terminal_width(30),
+    );
+    assert!(ribbon_lit.lines[0].plain.ends_with("\u{e0b8}RIGHT\u{e0b8}"));
+    let rl_runs: Vec<_> = ribbon_lit.lines[0]
+        .styled_runs
+        .iter()
+        .filter(|r| r.widget_index == Some(2))
+        .collect();
+    assert_eq!(rl_runs[0].fg, Some(mocha_bg));
+    assert_eq!(rl_runs[0].bg, Some(mocha_surface));
+
+    // 3) Full chained Powerline bar with MergeMode, equal-bg pair, FlexSpacer, center_mode: mirror,
+    //    edit_mode ghost chip, narrow-terminal truncation, and Nerd Font Off parity
+    let mut merged_b = custom_text(Some("b"), "B");
+    merged_b.merge = Some(MergeMode::Merge);
+    let mut same1 = custom_text(Some("s1"), "S1");
+    same1.bg = Some(ColorSpec::Basic(BasicColor::Blue));
+    let mut same2 = custom_text(Some("s2"), "S2");
+    same2.bg = Some(ColorSpec::Basic(BasicColor::Blue));
+    let mut hidden_git = WidgetInstance::new(widget_ids::GIT_STATUS);
+    hidden_git.hide_when = vec![HideCondition::NoVcs];
+
+    let chained_cfg = Config {
+        lines: vec![LineConfig {
+            widgets: vec![
+                custom_text(Some("a"), "A"),
+                merged_b,
+                custom_text(Some("c"), "C"),
+                hidden_git,
+                WidgetInstance::new(widget_ids::FLEX_SPACER),
+                same1,
+                same2,
+                custom_text(Some("r"), "R"),
+            ],
+            ..LineConfig::default()
+        }],
+        globals: GlobalConfig {
+            default_padding: PaddingSpec::uniform(0),
+            default_separator: Some(" | ".to_owned()),
+            cap_join: CapJoinMode::Chained,
+            start_cap: Some("\u{e0b6}".to_owned()),
+            end_cap: Some("\u{e0b0}".to_owned()),
+            center_mode: CenterMode::Mirror,
+            color_level: ColorLevel::Truecolor,
+            palette: Some(mocha),
+            use_theme_bg: true,
+            ..GlobalConfig::default()
+        },
+        ..Config::default()
+    };
+
+    // In-Use mode (Nerd Font On, width 40):
+    // Left run: \u{e0b6}AB\u{e0b0}C\u{e0b0} (A+B merged on surface, C on surface_alt)
+    // Right run (mirrored): \u{e0b2}S1\u{e0b3}S2\u{e0b2}R\u{e0b4} (S1==S2 Blue -> mirrored thin \u{e0b3}!)
+    let chained_on = render_status_line(
+        &chained_cfg,
+        &ctx,
+        &registry,
+        &opts_on.clone().with_terminal_width(40),
+    );
+    let cl = &chained_on.lines[0];
+    assert_eq!(cl.display_width, 40);
+    assert_eq!(strip_ansi(&cl.ansi), cl.plain);
+    assert!(cl.plain.starts_with("\u{e0b6}AB\u{e0b0}C\u{e0b0}"));
+    assert!(cl.plain.ends_with("\u{e0b2}S1\u{e0b3}S2\u{e0b2}R\u{e0b4}"));
+    let mir_thin = cl
+        .styled_runs
+        .iter()
+        .find(|r| r.text == "\u{e0b3}")
+        .expect("mirrored thin divider on equal-bg right run");
+    assert_eq!(mir_thin.fg, Some(mocha_sep));
+    assert_eq!(mir_thin.bg, Some(ColorSpec::Basic(BasicColor::Blue)));
+    assert_eq!(mir_thin.widget_index, Some(5));
+
+    // Right S2 -> R boundary points left (U+E0B2) with fg = R.bg (surface), bg = S2.bg (Blue)
+    let s2_runs: Vec<_> = cl
+        .styled_runs
+        .iter()
+        .filter(|r| r.widget_index == Some(6))
+        .collect();
+    let s2_bnd = s2_runs.last().unwrap();
+    assert_eq!(s2_bnd.text, "\u{e0b2}");
+    assert_eq!(s2_bnd.fg, Some(mocha_surface));
+    assert_eq!(s2_bnd.bg, Some(ColorSpec::Basic(BasicColor::Blue)));
+
+    // Verify A+B share surface and C gets surface_alt
+    assert_eq!(
+        cl.styled_runs.iter().find(|r| r.text == "A").unwrap().bg,
+        Some(mocha_surface)
+    );
+    assert_eq!(
+        cl.styled_runs.iter().find(|r| r.text == "B").unwrap().bg,
+        Some(mocha_surface)
+    );
+    assert_eq!(
+        cl.styled_runs.iter().find(|r| r.text == "C").unwrap().bg,
+        Some(mocha_surface_alt)
+    );
+
+    // Edit mode: hidden_git becomes ghost chip breaking chained run cleanly with zero PUA in ghost
+    let chained_edit = render_status_line(
+        &chained_cfg,
+        &ctx,
+        &registry,
+        &opts_on.clone().with_terminal_width(50).with_edit_mode(true),
+    );
+    let ce = &chained_edit.lines[0];
+    assert_eq!(ce.display_width, 50);
+    assert!(ce.plain.contains("\u{25cc} git"));
+    assert!(ce.plain.contains("flex"));
+    let mut prev_end = 0usize;
+    for span in &ce.widget_spans {
+        assert!(span.start_col >= prev_end);
+        assert!(span.start_col < span.end_col);
+        assert!(span.end_col <= ce.display_width);
+        prev_end = span.end_col;
+    }
+
+    // Nerd Font Off: zero BMP PUA in plain & ansi; equal-bg S1/S2 gets "│" on Blue; monotonic hit spans
+    let chained_off = render_status_line(
+        &chained_cfg,
+        &ctx,
+        &registry,
+        &RenderOptions::default()
+            .with_nerd_font(false)
+            .with_terminal_width(40),
+    );
+    let coff = &chained_off.lines[0];
+    assert_eq!(coff.display_width, 40);
+    assert!(
+        !coff
+            .plain
+            .chars()
+            .any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')),
+        "NF off emitted PUA in plain: {:?}",
+        coff.plain
+    );
+    assert!(
+        !coff
+            .ansi
+            .chars()
+            .any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')),
+        "NF off emitted PUA in ansi: {:?}",
+        coff.ansi
+    );
+    assert!(coff.plain.contains("S1│S2"));
+    let mut prev_end_off = 0usize;
+    for span in &coff.widget_spans {
+        assert!(span.start_col >= prev_end_off);
+        assert!(span.start_col < span.end_col);
+        assert!(span.end_col <= coff.display_width);
+        prev_end_off = span.end_col;
+    }
 }
