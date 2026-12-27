@@ -63,10 +63,10 @@ The CLI SHALL provide an `import <path|->` subcommand supporting `--merge` (RFC 
 - **THEN** the unflagged run leaves the broken file untouched and exits with code `1`; the flagged run writes a `.corrupt.<timestamp>.bak` backup, atomically saves the imported configuration, and exits with code `0`
 
 ### Requirement: Subcommand argument error routing under non-TTY stdin
-When a recognized subcommand (`install`, `uninstall`, `export`, `import`) is invoked with invalid arguments or flags under non-TTY `stdin`, the CLI SHALL emit the usage error on `stderr` and exit with code `2` instead of silently exiting `0`, while preserving exit-code-`0` circuit-breaker behavior for non-subcommand piped invocations.
+When a recognized subcommand (`install`, `uninstall`, `export`, `import`, `preview`, `theme`, `caps`, `doctor`) is invoked with invalid arguments or flags under non-TTY `stdin`, the CLI SHALL emit the usage error on `stderr` and exit with code `2` instead of silently exiting `0`, while preserving exit-code-`0` circuit-breaker behavior for non-subcommand piped invocations.
 
 #### Scenario: Invalid subcommand flag in CI exits non-zero with usage error
-- **WHEN** a script invokes `agy-statusline install --unknown-flag` with `stdin` redirected from `/dev/null`
+- **WHEN** a script invokes `agy-statusline install --unknown-flag` or `agy-statusline caps --unknown-flag` with `stdin` redirected from `/dev/null`
 - **THEN** the CLI prints the `clap` error to `stderr` and exits with code `2`
 
 ### Requirement: Non-interactive CLI theme export subcommand
@@ -82,3 +82,10 @@ The CLI SHALL provide `agy-statusline theme import <source|->` auto-detecting di
 #### Scenario: Importing themes, guarding collisions and custom commands, and optionally applying
 - **WHEN** a user runs `agy-statusline theme import <source>` on a new theme, retries on a colliding user preset file without vs with `--force` or `--id`, imports a `custom_command` payload without vs with `--allow-custom-commands`, or passes `--apply` (with optional `--apply-scope` / `--include-title`)
 - **THEN** new themes persist atomically to `<config-dir>/presets/<id>.json` with exit `0`, unflagged collisions or `custom_command` entries leave disk untouched with actionable `stderr` errors and exit `1`, `--apply` saves the updated active config while preserving `_local`, and invalid `theme` flags under non-TTY `stdin` exit `2`
+
+### Requirement: Non-interactive CLI caps subcommand for shape recipes and custom caps
+The CLI SHALL provide `agy-statusline caps` with subcommands `list` (`--json`), `show` (`--json`), `apply <recipe>` (`--center-mode`, `--fill`, `--keep-spacing`), `set` (`--start`, `--end`, `--single`, `--fill`, `--join`, `--center-mode`), and `clear` (`--keep-spacing`), operating without interactive raw mode, keeping `show` strictly read-only, protecting corrupt config files on disk, and persisting mutations atomically while preserving `_local` metadata.
+
+#### Scenario: Running caps list, show, apply, set, and clear end-to-end
+- **WHEN** a user runs `caps list`, `caps apply pill`, `caps show --json`, `caps set --single "\u{e0b0}" --join chained`, and `caps clear` against a valid config file versus a corrupt config file
+- **THEN** valid commands exit `0` with deterministic output, mutations preserve `_local` and palette colors atomically, `show` never writes disk, and mutating commands exit `1` on corrupt configs or unknown recipe IDs without overwriting disk
