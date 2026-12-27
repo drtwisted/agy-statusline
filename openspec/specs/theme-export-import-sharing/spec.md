@@ -38,3 +38,10 @@ The theme importer SHALL auto-detect `agyt1z:` share strings versus JSON documen
 #### Scenario: Detecting collisions and atomically saving to presets directory
 - **WHEN** a valid theme is saved into `<config-dir>/presets/` with a new ID versus an existing user preset file or built-in preset ID
 - **THEN** collision inspection distinguishes new, existing user-file, and built-in-override states, refuses unforced overwrite of an existing user preset file, and writes validated JSON atomically via temp-file rename when permitted
+
+### Requirement: Wave 3 three-phase atomic decomposition
+Wave 3 (`epic-5-themes-and-caps-wave-3-theme-sharing-and-pills`) SHALL decompose into three sequential, independently verifiable Tier 3 phase handoffs preserving the full parent wave prefix: `epic-5-themes-and-caps-wave-3-phase-1-theme-share-codec-and-cli`, `epic-5-themes-and-caps-wave-3-phase-2-builtin-pilled-themes-and-snapshots`, and `epic-5-themes-and-caps-wave-3-phase-3-tui-theme-export-import-modals`.
+
+#### Scenario: Verifying Wave 3 phase handoff scaffolding
+- **WHEN** Wave 3 planning completes and active OpenSpec changes are listed
+- **THEN** all three proposal-only Tier 3 phase changes exist under `openspec/changes/` with `proposal` done, `isPlanningComplete: false`, and concrete file and test verification scopes tied back to `epic-5-themes-and-caps-wave-3-theme-sharing-and-pills`
